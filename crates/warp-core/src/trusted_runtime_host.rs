@@ -5694,6 +5694,16 @@ fn operation_patch_scope_v1(
                 }
                 Some(node)
             }
+            // The replacement equalled the value, so nothing was written and
+            // the reads alone name the target.
+            [] if patch.out_slots.is_empty() => {
+                let node = patch.in_slots.iter().find_map(|slot| match slot {
+                    crate::SlotId::Node(node) => Some(*node),
+                    _ => None,
+                })?;
+                operation_patch_inputs_match_v1(patch, node, crate::AttachmentKey::node_alpha(node))
+                    .then_some(node)
+            }
             _ => None,
         },
         crate::EchoOperationProgram::AnchoredNodeAttachmentCreateIfAbsent {
@@ -11523,6 +11533,44 @@ pub(crate) mod tests {
             rule_id,
             &program,
         ));
+
+        // A replacement that equalled the value wrote nothing. Its reads
+        // name the target, and the Tick's scope still has to be that one.
+        let mut unchanged = patch;
+        unchanged.ops.clear();
+        assert!(
+            !operation_tick_binds_patch_v1(&valid, &unchanged, rule_id, &program),
+            "a patch cannot declare a write it does not make"
+        );
+        unchanged.out_slots.clear();
+        assert!(operation_tick_binds_patch_v1(
+            &valid, &unchanged, rule_id, &program,
+        ));
+        assert!(!operation_tick_binds_patch_v1(
+            &self_consistent_wrong_scope,
+            &unchanged,
+            rule_id,
+            &program,
+        ));
+        let mut without_its_value = unchanged.clone();
+        without_its_value
+            .in_slots
+            .retain(|slot| matches!(slot, crate::SlotId::Node(_)));
+        assert!(!operation_tick_binds_patch_v1(
+            &valid,
+            &without_its_value,
+            rule_id,
+            &program,
+        ));
+        let creation = crate::EchoOperationProgram::anchored_node_attachment_create_if_absent(
+            crate::make_type_id("operation-recovery-node"),
+            attachment_type,
+            7,
+        );
+        assert!(
+            !operation_tick_binds_patch_v1(&valid, &unchanged, rule_id, &creation),
+            "a creation always writes"
+        );
     }
 
     #[test]

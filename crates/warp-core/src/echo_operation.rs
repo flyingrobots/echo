@@ -672,6 +672,10 @@ pub enum EchoOperationProgram {
     EdictEffect(Arc<crate::edict_effects::EffectProgram>),
 
     /// Compare and replace one anchored typed node attachment.
+    ///
+    /// A replacement equal to the value the attachment holds commits and
+    /// writes nothing: its footprint has the attachment as a read, its patch
+    /// is empty, and it makes no other basis for the attachment stale.
     AnchoredNodeAttachmentCompareAndSet {
         /// Required skeleton node type.
         required_node_type: TypeId,

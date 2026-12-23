@@ -163,6 +163,8 @@ state, frontier, or Receipt publication. The transitional direct
 prepare/commit seam can still return noncommitted evidence to trusted host
 tests, but it is not the application lifecycle.
 
+A compare-and-set whose replacement equals the value the attachment holds commits and writes nothing. Its precondition is checked as for any other. Its footprint has the attachment as a read, its patch has no operation and no output slot, and it consumes the budget of a write of that length. So it makes no other basis for the attachment stale, and two of them in one Tick do not conflict. Recovery accepts an empty patch for this program alone and takes the target from the patch's reads.
+
 The create-if-absent profile creates a node and its alpha attachment. It does not create a skeleton edge from the lane root. A detached cell therefore remains outside the reachable-state root hash. Equal roots do not prove equal stores or the absence of a detached write. The retained tick patch and commit identity bind that write; duplicate checks also compare the typed target-value digest. This preserves the [Merkle commit law](../spec/merkle-commit.md).
 
 The native invocation codec has a distinct projected compare-and-set form that
@@ -855,11 +857,11 @@ directly. The variants were the nested and padded-flat split loops from the
 rope cost investigation, 27 split cases per variant. v1 and v2 results were
 byte-identical in all 162 case pairs. The figures are medians across cases:
 
-| Variant | v1 steps | v2 steps | v1 charged bytes | v2 charged bytes | v1 time | v2 time | v1 peak RSS | v2 peak RSS |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| nested, height 8, 64 nodes | 566,162 | 28,063 | 26,585,819 | 72,503 | 5.6 ms | 0.06 ms | 6.3 MB | 5.8 MB |
-| nested, height 16, 256 nodes | 5,666,710 | 60,938 | 255,563,140 | 186,399 | 52.7 ms | 0.14 ms | 7.7 MB | 6.1 MB |
-| flat, height 16, 594 rounds | 8,386,622 | 93,744 | 376,456,935 | 241,824 | 75.2 ms | 0.19 ms | 7.8 MB | 6.4 MB |
+| Variant                      |  v1 steps | v2 steps | v1 charged bytes | v2 charged bytes | v1 time | v2 time | v1 peak RSS | v2 peak RSS |
+| ---------------------------- | --------: | -------: | ---------------: | ---------------: | ------: | ------: | ----------: | ----------: |
+| nested, height 8, 64 nodes   |   566,162 |   28,063 |       26,585,819 |           72,503 |  5.6 ms | 0.06 ms |      6.3 MB |      5.8 MB |
+| nested, height 16, 256 nodes | 5,666,710 |   60,938 |      255,563,140 |          186,399 | 52.7 ms | 0.14 ms |      7.7 MB |      6.1 MB |
+| flat, height 16, 594 rounds  | 8,386,622 |   93,744 |      376,456,935 |          241,824 | 75.2 ms | 0.19 ms |      7.8 MB |      6.4 MB |
 
 Padded fold rounds, which leave the state unchanged, take 41–71% of v1 steps
 and 26–67% of v2 steps across the six variants. Fold semantics are unchanged:
@@ -977,10 +979,10 @@ digest through the verified admission path.
 Construction charges the expression and two text-value steps. Its metadata
 reservation is charged before materialization:
 
-| Constructor | Metadata cells (64 bytes each) | Key bytes | Execution steps |
-| --- | ---: | ---: | ---: |
-| Payloadless | 5 | 8 | 3 |
-| Payload-bearing | 6 | 15 | 3 plus payload expression |
+| Constructor     | Metadata cells (64 bytes each) | Key bytes |           Execution steps |
+| --------------- | -----------------------------: | --------: | ------------------------: |
+| Payloadless     |                              5 |         8 |                         3 |
+| Payload-bearing |                              6 |        15 | 3 plus payload expression |
 
 Both rows also charge the identity and case text lengths; the payload expression
 has its own storage charges. The static type bound reserves the payload-bearing

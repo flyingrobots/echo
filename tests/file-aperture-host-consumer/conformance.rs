@@ -151,6 +151,119 @@ fn a_stale_save_of_identical_bytes_is_obstructed() {
     );
 }
 
+/// A valid save of the bytes the site already holds changes nothing. Two
+/// writers read the site at one coordinate and hold one token. The first
+/// saves what it read and is told the site is unchanged, and the second
+/// then commits on the basis it has.
+///
+/// The runtime decides that, and not a comparison before the submission: the
+/// save is submitted, takes a Tick, and writes nothing.
+#[test]
+fn a_valid_save_of_identical_bytes_is_unchanged_and_leaves_a_competing_basis_valid() {
+    let (mut reference, readme, held) = reference();
+    let unchanged = reference
+        .propose_content(proposal(readme, held, README_AT_GENESIS))
+        .expect("decided");
+    let FileContentDecision::Unchanged { projection } = &unchanged.decision else {
+        panic!("the reference answers Unchanged, got {unchanged:?}");
+    };
+    assert_eq!(projection.basis, held);
+    let edited = reference
+        .propose_content(proposal(readme, held, b"edited\n"))
+        .expect("decided");
+    assert!(
+        matches!(edited.decision, FileContentDecision::Committed { .. }),
+        "the reference still accepts the basis: {edited:?}"
+    );
+
+    let mut runtime = mount();
+    let read = runtime.projection(readme).expect("projection");
+    let unchanged = runtime.propose_content(&proposal(readme, read.basis, README_AT_GENESIS));
+    assert_eq!(
+        unchanged.receipt.decision,
+        FileContentDecision::Unchanged {
+            projection: read.clone()
+        }
+    );
+    let evidence = unchanged
+        .evidence()
+        .expect("the runtime took a Tick for it");
+    assert_eq!(evidence.state_root_after, evidence.state_root_before);
+    assert_eq!(evidence.tick_after, 1);
+
+    let edited = runtime.committed(readme, read.basis, b"edited\n");
+    assert_eq!((edited.origin_tick, edited.tick_after), (0, 2));
+    assert_eq!(runtime.bytes(readme), b"edited\n");
+}
+
+/// The unchanged save is recorded, so a fresh host on the same log recovers
+/// it, and it still made no basis stale.
+#[test]
+fn an_unchanged_save_is_recovered_and_moves_no_basis_after_a_restart() {
+    let dir = wal_dir("unchanged");
+    let files: [(&str, &[u8]); 1] = [(README, README_AT_GENESIS)];
+    let readme = site(README);
+    let (unchanged, edited) = {
+        let mut aperture = RuntimeFileAperture::open(&files, Some(&dir));
+        let read = aperture.projection(readme).expect("projection").basis;
+        let unchanged = aperture
+            .propose_content(&proposal(readme, read, README_AT_GENESIS))
+            .evidence()
+            .expect("the runtime took a Tick for it");
+        (unchanged, aperture.committed(readme, read, b"edited\n"))
+    };
+
+    let mut fresh = RuntimeFileAperture::open(&files, Some(&dir));
+    assert_eq!(
+        fresh.outcome(&unchanged.submission),
+        Retained::Committed(unchanged)
+    );
+    assert_eq!(
+        fresh.outcome(&edited.submission),
+        Retained::Committed(edited)
+    );
+    assert_eq!(fresh.bytes(readme), b"edited\n");
+}
+
+/// A save that changes nothing in the same Tick as another is a reader of
+/// the site. Two of them do not conflict. One beside a save that does change
+/// the site conflicts with it, as any reader does, and one of the two is
+/// refused for its footprint. Neither is told its basis is stale.
+#[test]
+fn an_unchanged_save_is_a_reader_in_its_tick() {
+    let mut aperture = mount();
+    let readme = site(README);
+    let at_genesis = aperture.projection(readme).expect("projection").basis;
+    let main_read = aperture.projection(site(MAIN)).expect("projection").basis;
+    aperture.committed(site(MAIN), main_read, b"fn main() { run() }\n");
+    let later = aperture.projection(readme).expect("projection").basis;
+    let one = aperture
+        .submit(&proposal(readme, at_genesis, README_AT_GENESIS))
+        .expect("submitted");
+    let two = aperture
+        .submit(&proposal(readme, later, README_AT_GENESIS))
+        .expect("submitted");
+    assert_ne!(one, two);
+    aperture.tick();
+    let (Retained::Committed(one), Retained::Committed(two)) =
+        (aperture.outcome(&one), aperture.outcome(&two))
+    else {
+        panic!("two unchanged saves settle in one Tick");
+    };
+    assert_eq!(one.commit_id, two.commit_id);
+    aperture.committed(readme, at_genesis, b"edited\n");
+
+    let (unchanged, held) = same_tick_rivals(b"edited\n", README_AT_GENESIS);
+    let (edited, held_again) = same_tick_rivals(README_AT_GENESIS, b"edited\n");
+    assert_eq!(held, held_again);
+    let refused = [unchanged.refusal(), edited.refusal()];
+    assert_eq!(
+        refused.iter().filter(|refusal| refusal.is_some()).count(),
+        1
+    );
+    assert!(refused.contains(&FOOTPRINT_CONFLICT));
+}
+
 /// A commit to one site does not make a basis for another site stale. The
 /// reads here are taken at genesis and after history exists.
 #[test]

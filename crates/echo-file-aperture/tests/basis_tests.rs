@@ -225,6 +225,48 @@ fn a_read_at_the_same_coordinate_reissues_the_same_token() -> TestResult {
     Ok(())
 }
 
+/// The basis a commit answers with is issued by the commit. The next save can
+/// be made on it with no read in between.
+#[test]
+fn the_basis_a_commit_answers_with_needs_no_read_to_be_valid() -> TestResult {
+    let mut aperture = aperture(SCOPE, b"one")?;
+    let mut basis = read(&mut aperture, FILE)?.basis;
+    for (number, bytes) in (1..).zip([b"two".as_slice(), b"three"]) {
+        let decision = decide(&mut aperture, number, FILE, basis, bytes)?;
+        let FileContentDecision::Committed { projection } = decision else {
+            return Err(format!("a commit, got {decision:?}").into());
+        };
+        basis = projection.basis;
+    }
+    assert_eq!(read(&mut aperture, FILE)?.bytes, b"three");
+    Ok(())
+}
+
+/// A fresh aperture in the same scope that repeats the changes and then reads
+/// the site at the same coordinate issues the token again. Until it reads,
+/// the token is unknown to it. After, it holds the bytes the token was read
+/// at, so a save on it replaces what its writer saw.
+#[test]
+fn a_fresh_aperture_issues_the_same_token_once_it_has_read_there() -> TestResult {
+    let mut old = aperture(SCOPE, b"one")?;
+    save(&mut old, 1, OTHER, b"moved")?;
+    let issued = read(&mut old, FILE)?.basis;
+    drop(old);
+
+    let mut fresh = aperture(SCOPE, b"one")?;
+    save(&mut fresh, 1, OTHER, b"moved")?;
+    assert_eq!(
+        decide(&mut fresh, 2, FILE, issued, b"two")?,
+        refused(FileObstructionReason::UnknownBasis)
+    );
+    assert_eq!(read(&mut fresh, FILE)?.basis, issued);
+    assert!(matches!(
+        decide(&mut fresh, 3, FILE, issued, b"two")?,
+        FileContentDecision::Committed { .. }
+    ));
+    Ok(())
+}
+
 /// The reference keeps nothing when it is dropped. A token from one aperture
 /// is unknown to another whose history is not the same, also in one scope,
 /// and also when both hold the same bytes.
@@ -249,20 +291,25 @@ fn a_token_from_one_aperture_is_unknown_to_a_fresh_one() -> TestResult {
 
 /// The proposal that changed nothing keeps the basis it was made on, also
 /// when that was read at an earlier coordinate. Its receipt offers that basis
-/// for the next proposal, and a retry says the same.
+/// for the next proposal, and a retry says the same. The reading it answers
+/// with is the one that basis was issued with. So a reading taken now, which
+/// has a basis of its own, is never another reading under the same key.
 #[test]
 fn an_unchanged_proposal_keeps_the_basis_it_was_made_on() -> TestResult {
     let mut aperture = aperture(SCOPE, b"one")?;
-    let first = read(&mut aperture, FILE)?.basis;
+    let read_first = read(&mut aperture, FILE)?;
+    let first = read_first.basis;
     save(&mut aperture, 1, OTHER, b"moved")?;
 
     let decision = decide(&mut aperture, 2, FILE, first, b"one")?;
     let retried = decide(&mut aperture, 2, FILE, first, b"one")?;
+    let read_now = read(&mut aperture, FILE)?;
 
     let FileContentDecision::Unchanged { projection } = &decision else {
         return Err(format!("nothing to change, got {decision:?}").into());
     };
-    assert_eq!(projection.basis, first);
+    assert_eq!(projection, &read_first);
+    assert_ne!(projection.reading, read_now.reading);
     assert_eq!(retried, decision);
     assert!(matches!(
         decide(&mut aperture, 3, FILE, first, b"two")?,

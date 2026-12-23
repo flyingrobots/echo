@@ -944,7 +944,8 @@ pub enum FileContentDecision {
     /// The proposal was valid and its bytes equal the site's current content.
     /// Nothing changed, and the basis the proposal was made on stays valid.
     Unchanged {
-        /// The site's projection, which the proposal did not change.
+        /// The reading the proposal's basis was issued with. It still holds,
+        /// because the site was not written since.
         projection: FileContentProjection,
     },
     /// The proposal was refused. Nothing changed.
@@ -1542,22 +1543,19 @@ impl InMemoryFileAperture {
             return obstructed(FileObstructionReason::UnresolvedSite, Revisions::UNVERIFIED);
         };
         let prior = state.revision(binding.causal_site);
-        match self.issued.revision_read(binding.causal_site, basis) {
-            None => {
-                return obstructed(FileObstructionReason::UnknownBasis, Revisions::UNVERIFIED);
-            }
-            Some(read) if read != prior => {
-                return obstructed(FileObstructionReason::StaleBasis, Revisions::stale(read));
-            }
-            Some(_current) => {}
+        let Some(read) = self.issued.read(binding.causal_site, basis) else {
+            return obstructed(FileObstructionReason::UnknownBasis, Revisions::UNVERIFIED);
+        };
+        if read.revision != prior {
+            return obstructed(
+                FileObstructionReason::StaleBasis,
+                Revisions::stale(read.revision),
+            );
         }
         if content_digest == state.content_digest {
-            // The basis the proposal was made on stays the one to use, also
-            // when it was read at an earlier coordinate.
-            let projection = FileContentProjection {
-                basis,
-                ..state.projection(binding, coordinate_of(scope, history))
-            };
+            // The site was not written since the proposal's basis was read,
+            // so that reading still holds, and so does its basis.
+            let projection = state.projection(binding, read.coordinate);
             return Ok((
                 FileContentDecision::Unchanged { projection },
                 Revisions::between(prior, prior),
@@ -1641,8 +1639,12 @@ impl InMemoryFileAperture {
             .map_err(|failure| FileApertureError::UnresolvedFileSite { site_id, failure })?;
         let expected_digest = state.content_digest;
         let observed_digest = snapshot.fingerprint.content_digest;
-        let read = self.issued.revision_read(binding.causal_site, basis);
-        let posture = if read != Some(state.revision(binding.causal_site)) {
+        let current = state.revision(binding.causal_site);
+        let valid = self
+            .issued
+            .read(binding.causal_site, basis)
+            .is_some_and(|read| read.revision == current);
+        let posture = if !valid {
             MaterializationVerificationPosture::BasisNotCurrent
         } else if expected_digest == observed_digest {
             MaterializationVerificationPosture::Verified
@@ -1662,30 +1664,40 @@ impl InMemoryFileAperture {
 /// A site's revision counter cannot advance.
 struct RevisionExhausted;
 
-/// Every basis token an aperture handed out with a reading, and the revision
-/// that reading saw. A basis is valid while its site is at that revision.
+/// The read a basis token was issued for.
+#[derive(Clone, Copy, Debug)]
+struct IssuedRead {
+    causal_site: CausalSiteId,
+    coordinate: FileReadingCoordinate,
+    /// The revision the read saw. The basis is valid while its site is at
+    /// this revision.
+    revision: FileContentRevision,
+}
+
+/// Every basis token an aperture handed out with a reading.
 #[derive(Debug)]
-struct IssuedBases(BTreeMap<FileBasisToken, (CausalSiteId, FileContentRevision)>);
+struct IssuedBases(BTreeMap<FileBasisToken, IssuedRead>);
 
 impl IssuedBases {
     /// Records that `projection`, a reading of `revision`, was handed out.
     fn record(&mut self, projection: &FileContentProjection, revision: FileContentRevision) {
-        self.0
-            .insert(projection.basis, (projection.reading.causal_site, revision));
+        self.0.insert(
+            projection.basis,
+            IssuedRead {
+                causal_site: projection.reading.causal_site,
+                coordinate: projection.reading.coordinate,
+                revision,
+            },
+        );
     }
 
-    /// The revision of `causal_site` that the read `basis` was issued for
-    /// saw. There is none for a token that was never issued, or was issued
-    /// for another site.
-    fn revision_read(
-        &self,
-        causal_site: CausalSiteId,
-        basis: FileBasisToken,
-    ) -> Option<FileContentRevision> {
+    /// The read of `causal_site` that `basis` was issued for. There is none
+    /// for a token that was never issued, or was issued for another site.
+    fn read(&self, causal_site: CausalSiteId, basis: FileBasisToken) -> Option<IssuedRead> {
         self.0
             .get(&basis)
-            .filter(|(issued_for, _)| *issued_for == causal_site)
-            .map(|(_, revision)| *revision)
+            .copied()
+            .filter(|read| read.causal_site == causal_site)
     }
 }
 

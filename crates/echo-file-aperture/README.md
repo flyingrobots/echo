@@ -76,7 +76,7 @@ A token is valid while its site has not been written since that read. That is a 
 `propose_content` answers a `FileContentProposal` with a `FileContentIntentReceipt`. The receipt's `FileContentDecision` is one of three:
 
 - `Committed`: the proposal was valid and changed the content. It carries the site's projection after the change.
-- `Unchanged`: the proposal was valid and its bytes equal the current content. Nothing changed, and the basis it was made on stays valid.
+- `Unchanged`: the proposal was valid and its bytes equal the current content. Nothing changed, and the basis it was made on stays valid. It carries the reading that basis was issued with, which can be of an earlier coordinate than the aperture's current one.
 - `Obstructed`: the proposal was refused and nothing changed. It carries a `FileObstructionReason`: a stale basis, an unknown basis, a footprint conflict, a policy denial, missing evidence or an unresolved site.
 
 A refusal is a decision, so it arrives as `Ok`. A proposal that got no decision is a `FileProposalError`: a malformed request, an infrastructure failure, or an indeterminate settlement, where the proposal was submitted and may have committed. That type has no variant for a refusal, so a caller cannot read one as the other.

@@ -317,6 +317,19 @@ Action parent-state validation indexes verification obligations by exact worldli
 
 Each validation call retains one replay cursor per needed worldline and one transient Tick simulation. Replay-patch applications stay within two history sweeps. This bounds repeated prefix work and private snapshot retention; it does not claim linear elapsed time. State hashing and Tick simulation still depend on graph size. Test-only counters measure applied patches and logical retained data without becoming causal authority.
 
+## Host sessions
+
+A trusted host can issue sessions: identities it hands to its callers, for each of them to number its requests in. The log records that a session was issued, confirmed and closed, and nothing else about it. What a session is for is the host's concern. [File aperture](FileAperture.md#identity-and-retries) is the contract that asks for them. No crate in Echo issues one yet.
+
+Each change is one `session` entry in an `ExecutableOperationContextRetained` record, in a transaction of its own. The entry holds the identity and the state the session is now in: `issued`, `confirmed` or `closed`. The calls are `issue_host_session`, `confirm_host_session`, `close_host_session`, `host_session_state` and `live_host_sessions` on `TrustedRuntimeHost`.
+
+- **Identity.** It is the number of sessions the log had issued before. A host answers with it only once the entry is synced, so a host that stops before it answers leaves an identity the next host finds issued and does not issue again. An issue that ends in an error names no identity. One log never issues an identity twice. Two logs do, and so does a log restored from an older copy, so a host that can meet either adds a name of its own.
+- **No worldline semantics.** A change is not graph state. It moves no worldline's coordinate, writes no provenance and schedules nothing. Like every transaction in the log, it does advance the log's causal-history frontier. That is the basis a causal-anchor request names, so a request made on the basis from before the change is refused as stale.
+- **No authority.** Naming a session proves nothing about the caller. The host decides who may use, confirm or close one.
+- **Bounds.** At most `MAX_LIVE_HOST_SESSIONS`, 1024, are live at once. A closed session takes no room in memory. When the log is full, the host refuses to issue another. It never closes one to make room: the caller of these methods decides whether one that was never confirmed gives way, and closes it.
+- **Failures.** `NotRecorded` means that the host read its log again and the change is not in it. `MayBeRecorded` means that it cannot tell, as after a failed sync. The next host to open the log finds the session changed or as it was. After a failed sync every further call, a read too, is answered `Unavailable` until the log is opened again. That answer says nothing of the call that failed.
+- **Recovery.** It applies the rules a live host applies. A log is refused, and not repaired, when an entry issues an identity out of order, confirms a session that does not wait for it, closes one that is not live, exceeds the bound, or is of a kind or a state this version does not know. An Echo from before this entry refuses a log that holds one.
+
 ## Inspecting a receipt coordinate
 
 `echo-cli --format json wal submission-posture` projects a matching recovered
@@ -480,6 +493,8 @@ The core test names to read first are:
 - `submission_acceptance_rejects_mismatched_retained_material`
 - `tick_transaction_rejects_mismatched_receipt_correlation`
 - `replayable_tick_transaction_rejects_unrelated_state_delta_receipt`
+
+The host-session witnesses live in `crates/warp-core/src/trusted_runtime_host/host_session_tests.rs`, and `host_sessions_leave_every_worldline_where_it_was` is with the runtime witnesses above. Run the first with `cargo test -p warp-core --features trusted_runtime --lib host_session`.
 
 The canonical retained transition codec witnesses live in
 `crates/warp-core/tests/provenance_retention_codec_tests.rs`. They cover every

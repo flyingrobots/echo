@@ -28,16 +28,16 @@ use warp_core::{
     CausalAnchorRootSupportPolicy, CausalAnchorSubject, CausalAnchorSupportError,
     CausalFrontierRef, CausalTickReceiptRef, ContractMutationHandler, ContractOperationKind,
     ContractPackageIdentity, ContractQueryObserver, ContractQueryObserverResult, EngineBuilder,
-    GlobalTick, GraphStore, GraphView, Hash, InboxPolicy, IngressCausalParent, IngressEnvelope,
-    IngressOccurrence, IngressTarget, IntentOutcome, NodeId, NodeRecord, ObservationAt,
-    ObservationCoordinate, ObservationFrame, ObservationPayload, ObservationProjection,
-    ObservationReadBudget, ObservationRequest, ObserverPlanId, OpticAdmissionTicket,
-    OpticArtifactHandle, PatternGraph, PlaybackMode, ProvenanceStore, RuntimeError,
-    RuntimeWalActivationGap, SchedulerKind, TickDelta, TrustedRuntimeHost, TrustedRuntimeHostError,
-    TrustedRuntimeWal, TrustedRuntimeWalConfig, TrustedRuntimeWalError, TrustedRuntimeWalStoreKind,
-    WarpOp, WorldlineId, WorldlineRuntime, WorldlineState, WorldlineTick, WriterHead,
-    WriterHeadKey, CAUSAL_ANCHOR_SCHEMA_VERSION, OPTIC_ADMISSION_TICKET_KIND,
-    OPTIC_ARTIFACT_HANDLE_KIND,
+    GlobalTick, GraphStore, GraphView, Hash, HostSessionState, InboxPolicy, IngressCausalParent,
+    IngressEnvelope, IngressOccurrence, IngressTarget, IntentOutcome, NodeId, NodeRecord,
+    ObservationAt, ObservationCoordinate, ObservationFrame, ObservationPayload,
+    ObservationProjection, ObservationReadBudget, ObservationRequest, ObserverPlanId,
+    OpticAdmissionTicket, OpticArtifactHandle, PatternGraph, PlaybackMode, ProvenanceStore,
+    RuntimeError, RuntimeWalActivationGap, SchedulerKind, TickDelta, TrustedRuntimeHost,
+    TrustedRuntimeHostError, TrustedRuntimeWal, TrustedRuntimeWalConfig, TrustedRuntimeWalError,
+    TrustedRuntimeWalStoreKind, WarpOp, WorldlineId, WorldlineRuntime, WorldlineState,
+    WorldlineTick, WriterHead, WriterHeadKey, CAUSAL_ANCHOR_SCHEMA_VERSION,
+    OPTIC_ADMISSION_TICKET_KIND, OPTIC_ARTIFACT_HANDLE_KIND,
 };
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1063,6 +1063,81 @@ fn filesystem_runtime_wal_recovers_replayable_provenance_after_restart() {
             .expect("recovered provenance should remain readable"),
         1
     );
+}
+
+/// A session has no worldline semantics. The worldline here has one commit,
+/// so a coordinate that moved or was lost would show.
+#[test]
+fn host_sessions_leave_every_worldline_where_it_was() {
+    let wal_root = temp_runtime_wal_dir("host-session-coordinate");
+    let open = || {
+        let (runtime, worldline_id) = runtime();
+        let mut host = TrustedRuntimeHost::new(runtime, empty_engine())
+            .expect("trusted host should initialize");
+        host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(&wal_root))
+            .expect("host should configure filesystem runtime WAL adapter");
+        host.register_contract_package(package())
+            .expect("host should install package");
+        (host, worldline_id)
+    };
+    let (mut host, worldline_id) = open();
+    let submission = host
+        .app()
+        .submit_intent_with_runtime_wal_ack(eint_envelope(worldline_id))
+        .expect("submission should cross the durable ACK boundary");
+    host.stage_installed_contract_submission(submission.submission_id, &admission_ticket(59))
+        .expect("trusted host should stage package-supported ticketed ingress");
+    host.run_until_idle(4)
+        .expect("trusted host should commit the mutation");
+
+    let coordinate = |host: &TrustedRuntimeHost| {
+        let worldline = host
+            .runtime()
+            .worldlines()
+            .get(&worldline_id)
+            .expect("the worldline is registered");
+        (
+            worldline.frontier_tick(),
+            worldline.state().state_root(),
+            host.provenance()
+                .len(worldline_id)
+                .expect("provenance should be readable"),
+        )
+    };
+    let was = coordinate(&host);
+    assert_eq!(was.2, 1, "the worldline has history");
+    let runtime_was = format!("{:?}", host.runtime());
+    let log_frontier_was = host.app().current_causal_anchor_basis().expect("basis");
+
+    let confirmed = host.issue_host_session().expect("issue");
+    assert_eq!(coordinate(&host), was);
+    host.confirm_host_session(confirmed).expect("confirm");
+    assert_eq!(coordinate(&host), was);
+    let closed = host.issue_host_session().expect("issue");
+    host.close_host_session(closed).expect("close");
+    assert_eq!(coordinate(&host), was);
+    assert_eq!(
+        format!("{:?}", host.runtime()),
+        runtime_was,
+        "nothing else of the runtime changed either"
+    );
+    assert_ne!(
+        host.app().current_causal_anchor_basis().expect("basis"),
+        log_frontier_was,
+        "the log's own frontier covers every transaction"
+    );
+    let idle = host.run_until_idle(1).expect("nothing is scheduled");
+    assert_eq!(idle.committed_steps, 0);
+    drop(host);
+
+    let (reopened, _) = open();
+    assert_eq!(coordinate(&reopened), was);
+    assert_eq!(
+        reopened.live_host_sessions(),
+        Ok(vec![(confirmed, HostSessionState::Confirmed)])
+    );
+    drop(reopened);
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
 }
 
 #[test]

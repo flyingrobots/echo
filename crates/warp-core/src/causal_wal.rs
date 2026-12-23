@@ -483,7 +483,8 @@ pub enum WalRecordKind {
     ExternalActionClaimRecorded,
     /// Echo admitted one schema-bound external-action settlement.
     ExternalActionSettlementRecorded,
-    /// Runtime retained an immutable operation observation or request binding.
+    /// Runtime retained an immutable operation observation or request binding,
+    /// a bounded-read grant, or one change to one host session.
     ExecutableOperationContextRetained,
     /// Trusted scheduler recorded a settlement unit that made no application
     /// commit (`ActionAttemptRecorded`, ruling C016 N1): the only frame of its

@@ -18,10 +18,16 @@ use thiserror::Error;
 pub(crate) mod direct_seam;
 #[cfg(test)]
 mod effect_tick_tests;
+#[cfg(test)]
+mod host_session_tests;
+mod host_sessions;
 mod observation_cache;
 mod observed_context;
 mod retained_strands;
 
+pub use host_sessions::{
+    HostSessionError, HostSessionId, HostSessionState, MAX_LIVE_HOST_SESSIONS,
+};
 use observation_cache::ObservationStore;
 pub use observation_cache::{
     EchoBoundedReadObservationFactsV1, EchoBoundedReadObservationLookupV1,

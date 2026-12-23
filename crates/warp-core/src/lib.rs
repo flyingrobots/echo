@@ -559,11 +559,12 @@ pub use trusted_runtime_host::ActionAttemptTamperForTest;
 pub use trusted_runtime_host::{
     EchoBoundedReadAdmissionPairMismatchV1, EchoBoundedReadObservationFactsV1,
     EchoBoundedReadObservationLookupV1, EchoBoundedReadObservationOutcomeKindV1,
-    EchoOperationContextErrorV1, EvidenceCatalogPosture, RuntimeWalActivationGap,
-    TrustedRuntimeApp, TrustedRuntimeHost, TrustedRuntimeHostError, TrustedRuntimeHostParts,
-    TrustedRuntimeHostRunReport, TrustedRuntimeWal, TrustedRuntimeWalConfig,
-    TrustedRuntimeWalError, TrustedRuntimeWalRecovery, TrustedRuntimeWalStoreKind,
-    WitnessedCausalAnchorAdmission, DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1,
+    EchoOperationContextErrorV1, EvidenceCatalogPosture, HostSessionError, HostSessionId,
+    HostSessionState, RuntimeWalActivationGap, TrustedRuntimeApp, TrustedRuntimeHost,
+    TrustedRuntimeHostError, TrustedRuntimeHostParts, TrustedRuntimeHostRunReport,
+    TrustedRuntimeWal, TrustedRuntimeWalConfig, TrustedRuntimeWalError, TrustedRuntimeWalRecovery,
+    TrustedRuntimeWalStoreKind, WitnessedCausalAnchorAdmission,
+    DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1, MAX_LIVE_HOST_SESSIONS,
 };
 pub use tx::TxId;
 pub use warp_state::{WarpInstance, WarpState};

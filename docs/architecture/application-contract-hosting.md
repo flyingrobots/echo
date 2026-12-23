@@ -1285,6 +1285,8 @@ request to its submission, after acceptance; a retry completes a missing link,
 and `echo_operation_request_outcome_v1` reads the request's outcome through it.
 This link is the prerequisite for retiring contexts (#854).
 
+The same record kind holds the changes to a trusted host's sessions, which are independent of any observation or request. [Host sessions](../topics/WAL.md#host-sessions) owns them.
+
 Observation preconditions execute in Echo's operation preparation, against the
 state the scheduler will commit from. Their resource reads enter the native
 footprint and patch input slots. The operation's admitted budget covers those

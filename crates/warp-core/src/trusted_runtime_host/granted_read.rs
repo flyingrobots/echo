@@ -31,15 +31,38 @@ pub const MAX_GRANTED_ATOM_READ_BYTES: usize = 1024 * 1024;
 pub struct GrantedAtomRead {
     /// The atom the node held: its type and its bytes.
     pub atom: AtomPayload,
-    /// The basis of the read. A compare-and-set of this node is accepted on
-    /// it for as long as nothing has written the node since.
+    /// The basis of the read, for a compare-and-set of this node.
+    ///
+    /// The runtime takes it as current for an Action submitted to the writer
+    /// head it was read under, and to no other, in two cases:
+    ///
+    /// - The worldline has not advanced since the read. An obstruction that a
+    ///   Tick records advances it too.
+    /// - The worldline has advanced, the node is in its root warp, and history
+    ///   shows that no Tick since the read wrote the node or its atom. A Tick
+    ///   that created, replaced or deleted a whole warp instance, or whose
+    ///   patch is not retained, leaves that unknown.
+    ///
+    /// Otherwise the Action is obstructed with `BasisChanged`. So for a node
+    /// of a child warp every advance ends the basis, also one that wrote only
+    /// other nodes.
+    ///
+    /// A current basis is not an accepted operation. The operation still
+    /// checks the grant, its node type, its atom type, its size limit and its
+    /// budget, and this read checks none of them for it. It returns an atom of
+    /// any type, which an operation for another type refuses. A rival that
+    /// writes the node in the same Tick can also be the one that commits.
     pub evaluation_basis: EchoOperationEvaluationBasisV1,
     /// The identity of the grant the read was made under.
     pub authority_grant_identity: Hash,
 }
 
 /// Why a read under a grant returned no atom.
+///
+/// More answers may follow: whether a caller can be told that a node exists
+/// which it may not read is not decided.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum GrantedAtomReadError {
     /// The grant does not give the caller an atom at this node.
     ///
@@ -55,8 +78,8 @@ pub enum GrantedAtomReadError {
         limit: usize,
     },
     /// The runtime could not name the basis of a read. This is no denial, and
-    /// it says nothing of the node.
-    #[error("the runtime could not resolve the basis of the read: {0}")]
+    /// it says nothing of the node. The source says what failed.
+    #[error("the runtime could not resolve the basis of the read")]
     Runtime(#[source] Box<RuntimeError>),
 }
 
@@ -85,9 +108,21 @@ impl TrustedRuntimeHost {
     /// worldline. This is decided before the runtime's state is looked at.
     ///
     /// The read runs no Tick, writes nothing to the log and moves nothing.
-    /// It hashes the state to name the basis, so its cost grows with the
-    /// state. A denial for lack of authority does not, so the time an answer
-    /// takes can differ where the answers do not.
+    ///
+    /// It answers from the state this host has applied, and does not ask
+    /// whether the log is usable. So it still answers after the log failed,
+    /// and what it answers is no evidence of how a failed Tick was settled.
+    /// When the sync of a commit marker fails, the host takes the Tick back
+    /// and reads the old bytes, and the next host to open the log can find the
+    /// commit there and read the new ones.
+    ///
+    /// Naming the basis needs the state root. A state that retains the root of
+    /// its last commit gives it without hashing. One that does not, as at
+    /// genesis, is hashed as far as the root reaches by every authorized read,
+    /// also by one that ends in [`GrantedAtomReadError::Denied`] or
+    /// [`GrantedAtomReadError::TooLarge`]. A denial for lack of authority
+    /// never hashes it, so the time an answer takes can differ where the
+    /// answers do not.
     ///
     /// # Errors
     ///

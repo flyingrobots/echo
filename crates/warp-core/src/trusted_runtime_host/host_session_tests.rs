@@ -22,10 +22,10 @@ use crate::{make_node_id, make_type_id, EngineBuilder, GraphStore, NodeRecord};
 use HostSessionState::{Closed, Confirmed, Issued};
 
 /// A directory this test made, which goes when the test ends.
-struct LogDir(PathBuf);
+pub(super) struct LogDir(pub(super) PathBuf);
 
 impl LogDir {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         for ordinal in 0_u64.. {
             let path = std::env::temp_dir().join(format!("echo-host-session-{label}-{ordinal}"));
             match fs::create_dir(&path) {

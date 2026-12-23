@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
-//! Reads under a grant: who gets the atom, and what everybody else is told.
-//! That a compare-and-set accepts the basis, and that a read leaves a log and
-//! a worldline with history as they were, is in
+//! Reads under a grant: who gets the atom, what everybody else is told, and
+//! how far the basis of a read carries. That a read leaves a log and a
+//! worldline with history as they were is in
 //! `tests/file-aperture-host-consumer/granted_read.rs`.
 #![allow(
     clippy::unwrap_used,
@@ -13,13 +13,19 @@
 
 use std::error::Error;
 
+use super::host_session_tests::LogDir;
 use super::*;
+use crate::causal_wal::{FilesystemWalFaultPlan, FilesystemWalFaultTarget};
 use crate::{
-    echo_operation_anchored_node_application_basis_v1, make_head_id, make_node_id, make_type_id,
-    make_warp_id, AtomPayload, AttachmentValue, EchoBoundedReadAuthorizationV1,
-    EchoBoundedReadCapabilityV1, EchoOperationBudgetV1, EngineBuilder, GraphStore, InboxPolicy,
-    NodeKey, NodeRecord, PlaybackMode, WorldlineId, WorldlineRuntime, WorldlineState, WriterHead,
-    WriterHeadKey,
+    echo_operation_action_envelope_v1, echo_operation_anchored_node_application_basis_v1,
+    echo_operation_atom_value_digest_v1, echo_operation_package_id_v1,
+    echo_operation_target_profile_identity_v1, make_head_id, make_node_id, make_type_id,
+    make_warp_id, AtomPayload, AttachmentKey, AttachmentValue, EchoBoundedReadAuthorizationV1,
+    EchoBoundedReadCapabilityV1, EchoOperationBudgetV1, EchoOperationInvocation,
+    EchoOperationObstructionKindV1, EchoOperationProgram, EchoOperationSemanticClosure,
+    EngineBuilder, ExecutableOperationPackage, GraphStore, InboxPolicy, IngressTarget, NodeKey,
+    NodeRecord, PlaybackMode, WarpInstance, WarpState, WorldlineId, WorldlineRuntime,
+    WorldlineState, WriterHead, WriterHeadKey,
 };
 
 const CONTENT: &[u8] = b"the content";
@@ -250,6 +256,11 @@ fn a_failure_of_the_runtime_is_no_denial_and_does_not_depend_on_the_node() {
                 if matches!(**error, RuntimeError::UnknownHead(_))),
             "{error:?}"
         );
+        let source = error.source().expect("what failed").to_string();
+        assert!(
+            !error.to_string().contains(&source),
+            "{error} says {source}"
+        );
         (format!("{error:?}"), error.to_string())
     };
     assert_eq!(failure("file"), failure("absent"));
@@ -286,4 +297,346 @@ fn the_policy_admits_the_grant_it_names_and_no_other() {
     assert!(!host.admits_authority_grant(&listed));
     denial(host.read_atom_under_grant(&listed, head(), node("file")));
     denial(host.read_atom_under_grant(&[8; 32], head(), node("file")));
+}
+
+const OPERATION: &str = "granted-read.Replace.v1";
+
+/// The two worldlines of [`operating_host`], and what `file` holds in the
+/// root warp and in the child warp of each.
+const WORLDLINES: [([u8; 32], &[u8], &[u8]); 2] = [
+    ([1; 32], b"first root", b"first child"),
+    ([2; 32], b"second root", b"second child"),
+];
+
+fn in_child(label: &str) -> NodeKey {
+    NodeKey {
+        warp_id: make_warp_id("child"),
+        local_id: make_node_id(label),
+    }
+}
+
+/// A second writer head of the first worldline.
+fn other_head() -> WriterHeadKey {
+    WriterHeadKey {
+        head_id: make_head_id("second"),
+        ..head()
+    }
+}
+
+/// A root warp with a portal to a child warp. Both have a node `file`.
+fn two_warps(in_root: &[u8], in_child: &[u8]) -> (WarpState, GraphStore) {
+    let record = NodeRecord {
+        ty: make_type_id("node"),
+    };
+    let mut store = GraphStore::new(make_warp_id("warp"));
+    for present in ["root", "file", "other", "foreign", "portal"] {
+        store.insert_node(make_node_id(present), record.clone());
+    }
+    let foreign = AtomPayload::new(make_type_id("another type"), CONTENT.to_vec().into());
+    for (holder, value) in [
+        ("file", atom(in_root.to_vec())),
+        ("other", atom(CONTENT.to_vec())),
+        ("foreign", AttachmentValue::Atom(foreign)),
+        ("portal", AttachmentValue::Descend(make_warp_id("child"))),
+    ] {
+        store.set_node_attachment(make_node_id(holder), Some(value));
+    }
+    let mut inner = GraphStore::new(make_warp_id("child"));
+    for present in ["child root", "file"] {
+        inner.insert_node(make_node_id(present), record.clone());
+    }
+    inner.set_node_attachment(make_node_id("file"), Some(atom(in_child.to_vec())));
+    let mut state = WarpState::new();
+    state.upsert_instance(
+        WarpInstance {
+            warp_id: make_warp_id("warp"),
+            root_node: make_node_id("root"),
+            parent: None,
+        },
+        store.clone(),
+    );
+    state.upsert_instance(
+        WarpInstance {
+            warp_id: make_warp_id("child"),
+            root_node: make_node_id("child root"),
+            parent: Some(AttachmentKey::node_alpha(node("portal"))),
+        },
+        inner,
+    );
+    (state, store)
+}
+
+/// A host over two worldlines that can run a compare-and-set, with a grant
+/// for all of both.
+struct Operating {
+    host: TrustedRuntimeHost,
+    grant: Hash,
+    operation: InstalledEchoOperation,
+}
+
+fn operating_host(log: TrustedRuntimeWalConfig) -> Operating {
+    let budget = EchoOperationBudgetV1::new(64, 65_536, 65_536);
+    let mut runtime = WorldlineRuntime::new();
+    for (worldline, in_root, in_child) in WORLDLINES {
+        let (state, _) = two_warps(in_root, in_child);
+        runtime
+            .register_worldline(
+                WorldlineId::from_bytes(worldline),
+                WorldlineState::new(state, node("root")).unwrap(),
+            )
+            .unwrap();
+    }
+    let second_worldline = WriterHeadKey {
+        worldline_id: WorldlineId::from_bytes([2; 32]),
+        ..head()
+    };
+    for (key, default) in [
+        (head(), true),
+        (other_head(), false),
+        (second_worldline, true),
+    ] {
+        runtime
+            .register_writer_head(WriterHead::with_routing(
+                key,
+                PlaybackMode::Play,
+                InboxPolicy::AcceptAll,
+                None,
+                default,
+            ))
+            .unwrap();
+    }
+    let (_, store) = two_warps(WORLDLINES[0].1, WORLDLINES[0].2);
+    let engine = EngineBuilder::new(store, make_node_id("root")).build();
+    let mut host = TrustedRuntimeHost::new(runtime, engine).unwrap();
+    host.enable_runtime_wal(log).unwrap();
+
+    let package = ExecutableOperationPackage::new(
+        OPERATION,
+        "granted-read.Obstruction/v1",
+        EchoOperationSemanticClosure::new(
+            [1; 32],
+            [2; 32],
+            [3; 32],
+            [5; 32],
+            "granted-read.Schema.v1",
+            [6; 32],
+            "granted-read.Lawpack.v1",
+            [7; 32],
+        ),
+        echo_operation_target_profile_identity_v1(),
+        PROFILE,
+        budget,
+        EchoOperationProgram::anchored_node_attachment_compare_and_set(
+            make_type_id("node"),
+            make_type_id("content"),
+            1024,
+        ),
+    )
+    .to_canonical_bytes()
+    .unwrap();
+    let admission = EchoOperationAdmissionPolicy::exact(
+        echo_operation_package_id_v1(&package).as_hash(),
+        OPERATION,
+        PROFILE,
+        budget,
+    );
+    let admitted = host
+        .admit_echo_operation_package(&admission, package)
+        .unwrap();
+    let operation = host
+        .install_admitted_echo_operation_package(admitted)
+        .unwrap();
+
+    let whole =
+        WORLDLINES.map(
+            |(worldline, _, _)| EchoBoundedReadAuthorizationV1::WholeWorldline {
+                worldline_id: WorldlineId::from_bytes(worldline),
+            },
+        );
+    let document = EchoBoundedReadGrantV1::new(READ.to_vec(), whole.to_vec()).unwrap();
+    let grant = document.identity();
+    host.install_bounded_read_admission_v1(
+        EchoOperationInvocationAdmissionPolicy::new(PROFILE, grant, budget),
+        document,
+    )
+    .unwrap();
+    Operating {
+        host,
+        grant,
+        operation,
+    }
+}
+
+impl Operating {
+    fn read(&self, head: WriterHeadKey, node: NodeKey) -> GrantedAtomRead {
+        self.host
+            .read_atom_under_grant(&self.grant, head, node)
+            .unwrap()
+    }
+
+    /// Submits a compare-and-set of `node` to `head` on the basis of `read`.
+    fn submit(&mut self, head: WriterHeadKey, node: NodeKey, read: &GrantedAtomRead) -> Hash {
+        let invocation = EchoOperationInvocation::anchored_node_attachment_compare_and_set(
+            self.operation.package_id(),
+            self.operation.operation_coordinate(),
+            read.evaluation_basis,
+            read.authority_grant_identity,
+            EchoOperationBudgetV1::new(64, 65_536, 65_536),
+            node,
+            echo_operation_atom_value_digest_v1(read.atom.type_id, &read.atom.bytes),
+            b"replaced".to_vec(),
+        )
+        .to_canonical_bytes()
+        .unwrap();
+        let target = IngressTarget::ExactHead { key: head };
+        let envelope = echo_operation_action_envelope_v1(target, invocation).unwrap();
+        self.host
+            .app()
+            .submit_intent_with_runtime_wal_ack(envelope)
+            .unwrap()
+            .submission_id
+    }
+
+    /// As [`Self::submit`], settled by one Tick. `None` when it committed.
+    fn refusal(
+        &mut self,
+        head: WriterHeadKey,
+        node: NodeKey,
+        read: &GrantedAtomRead,
+    ) -> Option<EchoOperationObstructionKindV1> {
+        let submission = self.submit(head, node, read);
+        self.host.tick_once().unwrap();
+        match self.host.echo_operation_action_outcome_v1(&submission) {
+            Some(EchoOperationActionOutcomeV1::Committed(_)) => None,
+            Some(EchoOperationActionOutcomeV1::Obstructed(refused)) => Some(refused.kind()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn write_another_node(&mut self) {
+        let other = self.read(head(), node("other"));
+        assert_eq!(self.refusal(head(), node("other"), &other), None);
+    }
+
+    fn root_hashes(&self) -> usize {
+        let frontier = self.host.runtime().worldlines().get(&head().worldline_id);
+        frontier
+            .unwrap()
+            .state()
+            .state_root_computation_count_for_test()
+    }
+}
+
+#[test]
+fn a_node_is_read_in_its_own_warp_of_the_heads_own_worldline() {
+    let operating = operating_host(TrustedRuntimeWalConfig::in_memory());
+    for (worldline, in_root, in_the_child) in WORLDLINES {
+        let head = WriterHeadKey {
+            worldline_id: WorldlineId::from_bytes(worldline),
+            ..head()
+        };
+        for (key, bytes) in [(node("file"), in_root), (in_child("file"), in_the_child)] {
+            let read = operating.read(head, key);
+            assert_eq!(&read.atom.bytes[..], bytes);
+            let basis = operating
+                .host
+                .echo_operation_evaluation_basis_v1(
+                    head,
+                    echo_operation_anchored_node_application_basis_v1(
+                        key,
+                        make_type_id("content"),
+                        bytes,
+                    ),
+                )
+                .unwrap();
+            assert_eq!(read.evaluation_basis, basis);
+        }
+    }
+}
+
+/// Another node's commit leaves the basis of a root-warp node valid. For a
+/// node of a child warp any Tick of the worldline ends it.
+#[test]
+fn a_basis_in_a_child_warp_ends_with_the_next_commit_of_its_worldline() {
+    let changed = Some(EchoOperationObstructionKindV1::BasisChanged);
+    for (key, after_another_commit) in [(node("file"), None), (in_child("file"), changed)] {
+        let mut at_once = operating_host(TrustedRuntimeWalConfig::in_memory());
+        let read = at_once.read(head(), key);
+        assert_eq!(at_once.refusal(head(), key, &read), None);
+
+        let mut later = operating_host(TrustedRuntimeWalConfig::in_memory());
+        let read = later.read(head(), key);
+        later.write_another_node();
+        assert_eq!(later.refusal(head(), key, &read), after_another_commit);
+    }
+}
+
+#[test]
+fn a_basis_is_refused_under_another_writer_head_than_it_was_read_under() {
+    let mut operating = operating_host(TrustedRuntimeWalConfig::in_memory());
+    let read = operating.read(other_head(), node("file"));
+    assert_eq!(
+        operating.refusal(head(), node("file"), &read),
+        Some(EchoOperationObstructionKindV1::BasisChanged)
+    );
+}
+
+/// The read returns an atom of any type. An operation replaces only its own.
+#[test]
+fn an_atom_of_another_type_is_read_and_the_operation_still_refuses_it() {
+    let mut operating = operating_host(TrustedRuntimeWalConfig::in_memory());
+    let read = operating.read(head(), node("foreign"));
+    assert_eq!(read.atom.type_id, make_type_id("another type"));
+    assert_eq!(
+        operating.refusal(head(), node("foreign"), &read),
+        Some(EchoOperationObstructionKindV1::AttachmentTypeMismatch)
+    );
+}
+
+/// The commit is in the log, and the host that failed to sync it took it back.
+#[test]
+fn after_a_failed_sync_the_live_host_and_the_next_one_read_different_bytes() {
+    let log = LogDir::new("granted-read");
+    let open = || operating_host(TrustedRuntimeWalConfig::filesystem(&log.0));
+    let mut live = open();
+    let before = live.read(head(), node("file"));
+    live.submit(head(), node("file"), &before);
+    live.host
+        .inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
+            FilesystemWalFaultTarget::CommitMarkerSync,
+        ))
+        .unwrap();
+    live.host.tick_once().unwrap_err();
+    assert_eq!(live.read(head(), node("file")), before);
+    drop(live);
+
+    let next = open().read(head(), node("file"));
+    assert_eq!(&next.atom.bytes[..], b"replaced");
+}
+
+/// Only a state without the root of a last commit is hashed, and then for
+/// every authorized read, whatever its answer.
+#[test]
+fn an_authorized_read_hashes_the_state_only_when_no_commit_left_its_root() {
+    let (host, grant) = reader();
+    let hashes = || {
+        let frontier = host.runtime().worldlines().get(&head().worldline_id);
+        frontier
+            .unwrap()
+            .state()
+            .state_root_computation_count_for_test()
+    };
+    let at_first = hashes();
+    for (reads, label) in (1..).zip(["file", "absent", "over"]) {
+        drop(host.read_atom_under_grant(&grant, head(), node(label)));
+        assert_eq!(hashes(), at_first + reads, "{label}");
+    }
+    denial(host.read_atom_under_grant(&grant, head(), node("unlisted")));
+    assert_eq!(hashes(), at_first + 3);
+
+    let mut operating = operating_host(TrustedRuntimeWalConfig::in_memory());
+    operating.write_another_node();
+    let after_commit = operating.root_hashes();
+    operating.read(head(), node("file"));
+    assert_eq!(operating.root_hashes(), after_commit);
 }

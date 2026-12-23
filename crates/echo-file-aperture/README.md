@@ -216,7 +216,7 @@ The binding does not give Echo the capability a proposal carries. Echo treats an
 
 A proposal runs one Tick, and a Tick is one scheduler pass over the whole host. Echo applies its admission policy in that pass, not when an Action is submitted, and the same pass settles every other submission still pending.
 
-Its tests of the binding are in two modules, and a failure means something different in each. A third, `granted_read.rs`, does not test the binding. It shows with `trusted_runtime` alone that Echo's own read of a node under a grant returns the bytes and a basis a later save is accepted on, gives every read without authority one answer, and leaves the runtime and its log as they were. The intended contract is [the accepted contract](../../docs/topics/FileAperture.md#the-accepted-contract) in the file-aperture topic, which uses this package as characterization evidence.
+Its tests of the binding are in two modules, and a failure means something different in each. A third, `granted_read.rs`, does not test the binding. It shows with `trusted_runtime` alone that Echo's own read of a node under a grant returns the bytes and a basis on which the runtime then commits a save of that file, also after a save of another file, gives every read without authority one answer, and leaves the runtime and its log as they were. The intended contract is [the accepted contract](../../docs/topics/FileAperture.md#the-accepted-contract) in the file-aperture topic, which uses this package as characterization evidence.
 
 ### Conformance
 

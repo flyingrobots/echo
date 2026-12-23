@@ -7,7 +7,7 @@
 - **Describes:** `flyingrobots/echo` at `b8468ab7b`. Every line number refers to that commit, and paths without a directory are in `crates/warp-core/src`.
 - **Informs:** decision 7 of the WAL v2 RFC, as the owner amended it on 2026-12-23, [flyingrobots/echo#1789](https://github.com/flyingrobots/echo/issues/1789)
 - **Continues:** [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206), which first reported that a reopened host has another tick than the live one
-- **Would supersede, once accepted and implemented:** the parity rule in [ADR 0025](../adr/0025-scheduler-owned-executable-operation-actions.md) and in decision 6 of [the scheduler specification](../spec/scheduler-warp-core.md), and rule 6 of ruling C016 N1 in [One admission path](one-admission-path.md)
+- **Would change, once accepted:** the meaning of `GlobalTick` in [Fixed timestep](../invariants/FIXED-TIMESTEP.md) and in the reading ABI, the parity rule in [ADR 0025](../adr/0025-scheduler-owned-executable-operation-actions.md) and in decision 6 of [the scheduler specification](../spec/scheduler-warp-core.md), and rule 6 of ruling C016 N1 in [One admission path](one-admission-path.md)
 - **Related:** [Fixed timestep](../invariants/FIXED-TIMESTEP.md), [Merkle commit](../spec/merkle-commit.md), [WAL](../topics/WAL.md)
 
 ## 1. The problem
@@ -31,30 +31,44 @@ No unusual host is needed. `run_until_idle` returns only after a pass that found
 
 ## 2. What was reproduced
 
-The Silent Scheduler Experiment is in `crates/warp-core/tests/executable_operation_pipeline/silent_scheduler.rs`. It runs nine workloads on a real host with a real filesystem log, each with 0, 1, 2 and 1000 silent passes at one place and with random numbers of passes at every place from four fixed seeds, all of it with and without restarts. It compares each run with the one that has no silent pass and no restart.
+The Silent Scheduler Experiment is in `crates/warp-core/tests/executable_operation_pipeline/silent_scheduler.rs`. It runs twelve workloads on a real host with a real filesystem log. Each runs with 0, 1, 2 and 1000 silent passes at one place and with random numbers of passes at every place from four fixed seeds, all of it with and without restarts. Each run is compared with the one that has no silent pass and no restart.
 
-| What is compared                                           | A silent pass changes it                                                                | A restart after silent passes, except for refusals (see below) |
-| ---------------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| Order of admission, when two categories wait               | Yes, for an odd number                                                                  | Goes back to the order without silent passes                   |
-| Decisions and final state, when the two do not commute     | Yes, for an odd number                                                                  | Go back too                                                    |
-| Worldline commits and tick receipts                        | Yes, with the order. Also for an even number, from the second Action on (see section 3) | Go back too                                                    |
-| Operation receipts, causal receipt references              | Yes, always                                                                             | Go back too                                                    |
-| Runtime state frontier (seen through the frontiers' root)  | Yes, always                                                                             | Goes back too                                                  |
-| WAL commit digests                                         | Yes, always                                                                             | Differ in any case, since a restart starts a new writer epoch  |
-| Simulation time that an application keeps in its own state | No                                                                                      | No                                                             |
+Three separate causes came out.
 
-In eight of the nine workloads a restart adds no difference of its own to the causal results. It removes the effect of the passes, and gives exactly the results of the run without them. The defect is that a process that lives on and one that restarts disagree.
+**The parity chooses the category.** An odd number of silent passes reverses two waiting categories, as in section 1. In that workload the final commit is `4da1919f` without a silent pass, `52ce3ef3` after one, `e9bc8986` after two and `2aebaf90` after 1000.
 
-The ninth, with refusals, shows that the passes need not be silent. A pass that only refuses a request at admission records the refusal and not its tick. A restart keeps the refusal and forgets the pass, so there it reverses the order even with no silent pass at all.
+**The tick in a basis chooses the winner inside a category.** An Action names the commit it was formed on, with that commit's tick. The request's id hashes that name, and settlement decides in the order of the ids (`echo_operation/settlement.rs:119`). Take k silent passes, then a commit, then two Actions `X` and `Y` that compare and set the same node:
 
-In the workload of section 1 the final commit is `4da1919f` without a silent pass, `52ce3ef3` after one, `e9bc8986` after two and `2aebaf90` after 1000. After one pass and a restart it is `4da1919f` again. The state is the same in all but the second.
+| Silent passes before the parent commit | 0   | 1   | 2   | 3   | 4   | 6   | 8   | 1000 |
+| -------------------------------------- | --- | --- | --- | --- | --- | --- | --- | ---- |
+| Winner, if the process lives on        | Y   | X   | Y   | X   | Y   | X   | X   | X    |
+| Winner, after a restart                | Y   | Y   | Y   | Y   | Y   | Y   | Y   | Y    |
 
-Four further findings came out of the same tests:
+Here the count matters and not its parity. There is only one category, so no rule about categories repairs it.
+
+**A restart forgets what was waiting.** The log holds that a native request was accepted, and not that it was staged. After a restart Actions are admitted again by the next pass, while native work waits until the host stages it. With both waiting when the process stops, the live host runs `N` first and refuses `A`. The restarted one runs `A` first. No silent pass is involved. A host that stages everything again before its first pass gets the live order.
+
+What a restart does otherwise: the tick goes back to the largest recorded one, and the results are exactly those of the run without silent passes. There is one exception. A pass that only refuses a request at admission records the refusal and not its tick, so a restart keeps the refusal and forgets the pass.
+
+| What is compared                                       | Changed by silent passes                                                 |
+| ------------------------------------------------------ | ------------------------------------------------------------------------ |
+| Which category runs first                              | By an odd number                                                         |
+| Which of two Actions wins                              | By any number, as the hash falls                                         |
+| Decisions and final state                              | With either of the two                                                   |
+| Worldline commits and tick receipts                    | With either, and for each Action formed on a later commit, in every case |
+| Operation receipts, receipt references, the frontier   | Always                                                                   |
+| WAL commit digests                                     | Always. A restart changes them too, since it starts a new writer epoch   |
+| Simulation time that an application keeps in its state | Never                                                                    |
+
+Further findings from the same tests:
 
 - **Another worldline decides too.** The counter belongs to the whole runtime, so one commit on worldline 2 reverses the order on worldline 1.
-- **A choice that yields nothing can starve the other category.** A pass whose Actions are all void records nothing. If the process restarts after each such pass, the tick is even each time, the Actions are chosen each time, and the other request never runs.
-- **A silent pass can keep a host from opening a log.** Recovery refuses a host whose `GlobalTick` is above the recovered one (`trusted_runtime_host.rs:3409`). One silent pass on a new host is enough.
-- **A recorded refusal can keep a log from opening.** This has nothing to do with passes. An Action that names a value its basis never held is refused with `PreconditionMismatch`, and the refusal is recorded. A host then refuses the whole log with "Action basis disagrees with reconstructed causal state" (`trusted_runtime_host.rs:6384-6389`), each time. Nothing is lost: the records stay whole and readable, and the same log opens once that check allows for such a refusal. The file aperture cannot send such a request today. It needs its own issue.
+- **Void work can starve the other category.** A pass whose Actions are all void records nothing. If the process restarts after each such pass, the Actions are chosen each time, and the native request never runs.
+- **Void work can starve its own category.** With a budget of one, a request that is void each time keeps every Action with a larger id waiting, also in a process that lives on. An abort does not do this, since its violator is terminal.
+- **A silent pass can keep a host from opening a log** (`trusted_runtime_host.rs:3409`).
+- **A recorded refusal can keep a log from opening.** This has nothing to do with passes. An Action that names a value its basis never held is refused with `PreconditionMismatch`, and the refusal is recorded. A host then refuses the whole log (`trusted_runtime_host.rs:6384-6389`), each time. Nothing is lost: the records stay whole and readable, and the same log opens once that check allows for such a refusal. The file aperture cannot send such a request today. It needs its own issue.
+
+**The file aperture.** Its saves are Actions, so the second cause applies to them. Two saves put into one pass by hand showed it: the winner changed with the number of silent passes, and not after a reopen. Its public calls decide each save before they take the next one, so no call reaches this today. That is a property of the calls and not of the runtime below them. The identities of saves do depend on silent passes today.
 
 ## 3. How the tick reaches the commit identity
 
@@ -80,142 +94,137 @@ This also means that the tick cannot be taken out of one hash alone. The basis i
 
 The jobs are: **pass**, a count of scheduler passes; **policy**, the state of a fairness rule; **order**, a position in history; **group**, which units shared a pass; **identity**, a part of a digest or a key.
 
-| Use                                                                                                                              | Job today                   | What depends on it                                                         | What it becomes                                                                             |
-| -------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Advance once per completed pass, `coordinator.rs:5807`, `:6401`. A failed pass is undone and does not advance                    | pass                        | Everything below                                                           | `SchedulerPass`, in the process only                                                        |
-| Category choice, `coordinator.rs:5846`, `head_inbox.rs:1246`                                                                     | policy                      | Order of admission, decisions, state                                       | The head's fairness state                                                                   |
-| Run id, `coordinator.rs:4731`, and through it the fault id, `:4742`                                                              | pass, identity              | Fault records in memory                                                    | `SchedulerPass` and an identity of the process. Never causal                                |
-| Overflow of the counter, `coordinator.rs:5807-5814`                                                                              | pass                        | A runtime fault                                                            | The same for `SchedulerPass`; it no longer stops causal work for good, as a restart ends it |
-| Strand settlement, one step per decision, `settlement.rs:1015`                                                                   | order, policy (by accident) | Tick of the imported entry, and the parity of the next contest             | No counter. The entry has its worldline tick                                                |
-| Direct commit by the host, `trusted_runtime_host/direct_seam.rs:91`                                                              | order, policy (by accident) | The same                                                                   | No counter. It takes no turn, since it leaves no inbox                                      |
-| Evaluation basis, `echo_operation.rs:3731`, `:3759`, resolved at `coordinator.rs:160`                                            | identity                    | Request bytes, ingress and submission ids, the next commit                 | Removed. The worldline tick and the commit already name the parent                          |
-| Check that a stale basis is real, `echo_operation.rs:6273`; checks in recovery, `trusted_runtime_host.rs:7048`, `:7069`, `:7178` | identity                    | Refusal of a forged basis                                                  | Commit, state root and worldline tick are compared, as now                                  |
-| Causal receipt reference, `causal_receipt.rs:58`, and its indexes, `coordinator.rs:2140`                                         | identity, order             | Causal parents of an intent, lookup of receipts, submission id             | Removed. The commit and the worldline tick after it remain                                  |
-| Operation receipt, `echo_operation.rs:9561`; decision coordinate, `:6896`, `action_record.rs:1309`                               | identity, group             | Receipt digest                                                             | Removed from the semantic part. Round and category go to the execution part                 |
-| Attempt record, `action_record.rs:2035`, `:2101`                                                                                 | identity, order, group      | Member-binding digest, recovery checks                                     | Replaced by round and category                                                              |
-| Order check across the log, `trusted_runtime_host.rs:7977`                                                                       | order                       | Refusal of a reordered log                                                 | The rounds of each head increase by one                                                     |
-| Recovery of the counter, `coordinator.rs:3198-3228`, `trusted_runtime_host.rs:1964`, `:3390`                                     | pass                        | The next choice after a restart                                            | Recovery folds the fairness state from the units                                            |
-| Activation check, `trusted_runtime_host.rs:3409`                                                                                 | pass                        | Refusal to open a log                                                      | Compares the fairness state, never passes                                                   |
-| Provenance entry and patch header, `provenance_codec.rs:122`, `:361`                                                             | order, group                | State delta digest, WAL payload                                            | Removed from both                                                                           |
-| Runtime state frontier, `trusted_runtime_host.rs:12692`                                                                          | identity                    | Root of the affected frontiers, WAL commit digest                          | Removed. It already covers the commit and the worldline tick                                |
-| Boundary digest of a tick record, `braid_shell.rs:1400`, `:1422`                                                                 | identity                    | Braid shells and members                                                   | Removed. The commits are covered already                                                    |
-| Order in which recovered read observations are evicted, `observation_cache.rs:153`                                               | order                       | Which observations stay in the cache                                       | Position in the log                                                                         |
-| Coordinate of a reading: `commit_global_tick` and `observed_after_global_tick`, `observation.rs:2002-2098`                       | group, pass                 | The artifact hash covers both (`:2104`)                                    | Removed from the hash. The pass may stay beside the reading as telemetry                    |
-| Identity of a neighborhood site, `neighborhood.rs:523-524`                                                                       | identity                    | A silent pass renames the site although nothing in it changed              | Removed from the identity                                                                   |
-| Query identity, `observation.rs:2255`                                                                                            | none                        | It already leaves `observed_after_global_tick` out, and a test guards that | Unchanged. The commit tick leaves it with the basis                                         |
-| Scheduler status in the ABI, `echo-wasm-abi/src/kernel_port.rs:497-501`                                                          | pass                        | Hosts that show the scheduler                                              | `SchedulerPass`. This is the use the counter is right for                                   |
-| Output of `warp-cli` and of the Edict operation runner                                                                           | group                       | People                                                                     | Worldline tick, and the round where there is one                                            |
+| Use                                                                                                                              | Job today                   | What depends on it                                                         | What it becomes                                                                                                    |
+| -------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Advance once per completed pass, `coordinator.rs:5807`, `:6401`. A failed pass is undone and does not advance                    | pass                        | Everything below                                                           | `SchedulerPass`, in the process only                                                                               |
+| Category choice, `coordinator.rs:5846`, `head_inbox.rs:1246`                                                                     | policy                      | Order of admission, decisions, state                                       | A rule without a tick (section 7)                                                                                  |
+| Order inside a category, through the ids: `echo_operation/settlement.rs:119`, `head_inbox.rs` (pending work is kept by id)       | policy (by accident)        | Which of two requests wins                                                 | The ids no longer cover a tick                                                                                     |
+| Run id, `coordinator.rs:4731`, and through it the fault id, `:4742`                                                              | pass, identity              | Fault records in memory                                                    | `SchedulerPass` and an identity of the process. Never causal                                                       |
+| Overflow of the counter, `coordinator.rs:5807-5814`                                                                              | pass                        | A runtime fault                                                            | The same for `SchedulerPass`; it no longer stops causal work for good, as a restart ends it                        |
+| Strand settlement, one step per decision, `settlement.rs:1015`                                                                   | order, policy (by accident) | Tick of the imported entry, and the parity of the next contest             | No counter. The entry has its worldline tick                                                                       |
+| Direct commit by the host, `trusted_runtime_host/direct_seam.rs:91`                                                              | order, policy (by accident) | The same                                                                   | No counter. It takes no turn, since it leaves no inbox                                                             |
+| Evaluation basis, `echo_operation.rs:3731`, `:3759`, resolved at `coordinator.rs:160`                                            | identity                    | Request bytes, ingress and submission ids, the next commit                 | Removed. The worldline tick and the commit already name the parent                                                 |
+| Check that a stale basis is real, `echo_operation.rs:6273`; checks in recovery, `trusted_runtime_host.rs:7048`, `:7069`, `:7178` | identity                    | Refusal of a forged basis                                                  | Commit, state root and worldline tick are compared, as now                                                         |
+| Causal receipt reference, `causal_receipt.rs:58`, and its indexes, `coordinator.rs:2140`                                         | identity, order             | Causal parents of an intent, lookup of receipts, submission id             | Removed. The commit and the worldline tick after it remain                                                         |
+| Operation receipt, `echo_operation.rs:9561`; decision coordinate, `:6896`, `action_record.rs:1309`                               | identity, group             | Receipt digest                                                             | Removed from the semantic part. A turn goes to the execution part                                                  |
+| Attempt record, `action_record.rs:2035`, `:2101`                                                                                 | identity, order, group      | Member-binding digest, recovery checks                                     | Removed. A turn takes its place, if turns are kept                                                                 |
+| Order check across the log, `trusted_runtime_host.rs:7977`                                                                       | order                       | Refusal of a reordered log                                                 | The position in the log, and the chain of each worldline                                                           |
+| Recovery of the counter, `coordinator.rs:3198-3228`, `trusted_runtime_host.rs:1964`, `:3390`                                     | pass                        | The next choice after a restart                                            | Nothing, or with a value per head the fold of the units                                                            |
+| Activation check, `trusted_runtime_host.rs:3409`                                                                                 | pass                        | Refusal to open a log                                                      | Compares causal state, never passes                                                                                |
+| Provenance entry and patch header, `provenance_codec.rs:122`, `:361`                                                             | order, group                | State delta digest, WAL payload                                            | Removed from both                                                                                                  |
+| Runtime state frontier, `trusted_runtime_host.rs:12692`                                                                          | identity                    | Root of the affected frontiers, WAL commit digest                          | Removed. It already covers the commit and the worldline tick                                                       |
+| Boundary digest of a tick record, `braid_shell.rs:1400`, `:1422`                                                                 | identity                    | Braid shells and members                                                   | Removed. The commits are covered already                                                                           |
+| Order in which recovered read observations are evicted, `observation_cache.rs:153`                                               | order                       | Which observations stay in the cache                                       | Position in the log                                                                                                |
+| Coordinate of a reading: `commit_global_tick` and `observed_after_global_tick`, `observation.rs:2002-2098`                       | group, pass                 | The artifact hash covers both (`:2104`)                                    | Removed from the hash. The pass may stay beside the reading as telemetry                                           |
+| Payloads of head and snapshot readings, `observation.rs:1299-1313`                                                               | group                       | The payload, and with it the artifact hash                                 | Removed. They hold the worldline tick and the commit                                                               |
+| Keys that group or match recovered members, `trusted_runtime_host.rs:2902`, `:4594`, `:6756`                                     | group                       | Members of one unit are found again                                        | The head, the commit and the worldline tick, which are in the keys already. An attempt needs its sequence or round |
+| Identity of a neighborhood site, `neighborhood.rs:523-524`                                                                       | identity                    | A silent pass renames the site although nothing in it changed              | Removed from the identity                                                                                          |
+| Query identity, `observation.rs:2255`                                                                                            | none                        | It already leaves `observed_after_global_tick` out, and a test guards that | Unchanged. The commit tick leaves it with the basis                                                                |
+| Scheduler status in the ABI, `echo-wasm-abi/src/kernel_port.rs:497-501`                                                          | pass                        | Hosts that show the scheduler                                              | `SchedulerPass`. This is the use the counter is right for                                                          |
+| Output of `warp-cli` and of the Edict operation runner                                                                           | group                       | People                                                                     | Worldline tick                                                                                                     |
 
 A test-only use is not listed. In the row for boundary digests and those for site identities the finding comes from reading the code and has no test yet.
 
 ## 5. Definitions
 
 - **`SchedulerPass`** counts how often this process ran the scheduler. It starts at zero in every process. It is telemetry, it is in no log and in no digest, and nothing but telemetry reads it.
-- **`AdmissionRound`** counts the units that one writer head took from its inbox and that were recorded. A unit is recorded when it is written as a commit or as an attempt.
+- **`AdmissionRound`**, if turns are kept, counts the units that one writer head took from its inbox and that were recorded. A unit is recorded when it is written as a commit or as an attempt.
 - **`WorldlineTick`** is the position of a commit on one worldline. Its meaning does not change.
 - **Simulation time** is application state. A transition changes it, and nothing else does. Echo keeps no counter for it. [Fixed timestep](../invariants/FIXED-TIMESTEP.md) already says how an application derives it.
 
-The law: **a scheduler pass that records nothing changes nothing that a causal decision can see.** That includes the category of the next unit, every identity except those of telemetry, and what a restart finds.
+The law: **a scheduler pass that records nothing changes nothing that a causal decision can see.** That includes the category of the next unit, the winner between two requests, every identity except those of telemetry, and what a restart finds.
 
-## 6. The fairness rule
+## 6. Four options, against the three causes
 
-### State and scope
+Two of them were tried as patches on the unchanged experiment and then taken back. The trials say what the options do to the workloads. They are not implementations.
 
-Each writer head has one value: `last`, the category of its last recorded unit, or none. The category to try first is the other one. A head without a unit begins with Actions, as an even tick does today.
+| Option                                                     | Parity chooses the category | Tick chooses the winner | Restart forgets staging | Changes the format | Tried |
+| ---------------------------------------------------------- | --------------------------- | ----------------------- | ----------------------- | ------------------ | ----- |
+| (a) take the tick out of the basis                         | no                          | **repairs**             | no                      | yes                | yes   |
+| (b) do not advance the tick on a pass that records nothing | **repairs**                 | **repairs**             | no                      | no                 | yes   |
+| (c) decide inside a category in the order of acceptance    | no                          | order only, not the ids | no                      | the rule of replay | no    |
+| (d) both categories in every pass, Actions first           | **repairs**                 | no                      | mostly                  | with WAL v2        | no    |
+| A fairness value per writer head, computed from the log    | **repairs**                 | no                      | no                      | no                 | no    |
 
-```text
-for each runnable head, in canonical order:
-    waiting := the categories that have a unit to offer
-    if waiting is empty: continue
-    first := if both wait: the category that is not `last`, else the one that waits
-    for category in [first, then the other if it waits]:
-        evaluate its unit
-        if it is recorded, as a commit or as an attempt:
-            last := category; round := round + 1
-            break
-```
+### (a) Take the tick out of the basis
 
-`round` is not needed to choose. It lets a reader of the log check that no unit of a head is missing or out of order.
+The worldline tick, the commit and the state root still name the parent. In the trial the winner no longer changed, and neither did any commit of a workload without a contest between categories. The identity of a request then depends on nothing but its own history, not even on other worldlines. It is a break of the request encoding and of everything that hashes it, so it belongs with WAL v2. It changes no meaning of a Tick: a field leaves that only repeated what the commit already says.
 
-### What moves the state
+### (b) Do not advance the tick on a pass that records nothing
 
-| Event                                                                         | Recorded                   | Moves the state                            |
-| ----------------------------------------------------------------------------- | -------------------------- | ------------------------------------------ |
-| A commit from the inbox, also one in which every member was refused           | Yes                        | Yes                                        |
-| An attempt, also one whose members all stay pending because the unit aborted  | Yes                        | Yes, to Actions                            |
-| A unit in which every member is void                                          | No                         | No                                         |
-| A refusal at admission. It is durable, but the request never reached an inbox | As a refusal, not a unit   | No                                         |
-| A pass without work                                                           | No                         | No                                         |
-| A direct commit by the host, or an entry that strand settlement appends       | Yes, but not from an inbox | No                                         |
-| A pass that fails and is undone, or whose record cannot be written            | No                         | No, it is undone with the rest of the pass |
+The tick then counts passes that recorded a commit or an attempt. The log holds each such value, so the recovered tick equals the live one. In the trial every violation was gone in eleven of twelve workloads, the identities included. Only the interrupted contest was left. Of the other tests of `warp-core`, `warp-wasm` and the file aperture's runtime, one failed: `reopen_restores_the_global_tick_of_durable_attempts` runs a pass that records nothing and expects the tick to move.
 
-### Nothing starves
+An earlier version of this page rejected (b). That was wrong: it is the only option that repairs both choices without a new format.
 
-**Claim.** Take a head that stays runnable, a category `d` that has a unit to offer in every pass, and passes that do not fail. After at most one recorded unit of the other category, `d` is evaluated in every pass until one of its units is recorded.
+**It changes the meaning of `GlobalTick`, openly.** Today it is a coordinate of every completed pass. It would become a coordinate of passes that recorded something. Three statements change with it: `SchedulerStatus.latest_cycle_global_tick` ("even if no commit occurred"), the rows of [Fixed timestep](../invariants/FIXED-TIMESTEP.md), and ADR 0025 ("advances once per scheduler pass"). Hosts that read passes from it need a counter of their own, or the silent passes become invisible. The experiment's `traces` obligation fails in the trial for exactly that reason.
 
-**Proof.** Suppose the head tries the other category first. If that unit is recorded, `last` is the other category, so the next pass tries `d` first. If it is void, the same pass evaluates `d`. Now suppose the head tries `d` first. Either the unit is recorded, which ends the wait, or it is void. Then `last` does not become `d`, so `d` is not passed over for a turn it did not use. The other category may be recorded in that pass, and the next pass again tries `d` first. ∎
+It has three limits. The tick still belongs to the whole runtime, so work on one worldline still renames requests on another and moves their contests. That is repeatable, since the work is in the log, but it is not local. An entry of strand settlement moves the tick without being in the runtime log; no writer puts one there today. And a pass of void work no longer changes the parity, so **void work would starve the other category in a process that lives on.** (b) must not ship without the next rule.
 
-**The second step is not optional.** With `last` alone, a category whose units are all void would be chosen again in every pass, and the other would wait forever, also without a restart. Today's parity avoids that only while the process lives.
+**The turn passes on when it is void.** If a head's Actions are all void and nothing is recorded, the same pass offers the other category. Only Actions can be void, so one direction is enough. Together with (b) this was tried as well: 27 added lines, the same repairs, and the native request ran in the first pass.
 
-**Restarts change nothing.** `last` changes exactly when a unit is recorded, and recovery computes it from the same units. The process that lives on and the one that restarts hold the same value at each position in the log. If the process stops before the record is durable, the unit did not happen, and the same category is tried again.
+### (c) Decide in the order of acceptance
 
-The claim has three limits. It says nothing about order within a category: ingress ids decide there, and under a budget a steady flow of smaller ids can hold back a larger one, as today. It assumes that the pass ends, so a head that faults is outside it. And `d` being evaluated does not mean that its request succeeds.
+The log has that order, it is fair, and nobody can choose it by trying ids. It would repair the winner without a new byte. But Echo forbids it: "The runtime must not use arrival order" ([canonical inbox sequencing](../spec/canonical-inbox-sequencing.md), decision 4), and "Arrival order cannot decide scheduler order" ([ADR 0016](../adr/0016-continuum-transport-identity.md)). The reason holds here. Two hosts that receive the same set of requests in another order would come to different histories, where a content order gives one. It would also change the rule by which recovery replays existing batches, and commit identities would still depend on silent passes. The hash is not the fault. The fault is that the hash covers a runtime coordinate, and (a) and (b) remove that.
 
-### Several heads
+### (d) Both categories in every pass
 
-The comment in `head_inbox.rs` asks for one counter for the whole runtime. The reason was a real defect in the rule before it, which used the parity of the **worldline** tick. Two heads that each commit once per pass move a shared worldline by two, so each head sees the same parity forever. Commit `4086a353b` replaced the worldline tick by the global one.
+Actions first, then the other category, in one transaction. No head needs a fairness value, nothing starves the other category, and no turn has to be explained in the log. An interrupted contest comes out the same, unless new Actions arrive before the host has staged the native work again. The price is a fixed priority: in every contest the Action wins. Today's log refuses two tick transactions in one pass, so it needs WAL v2 and the decision on [flyingrobots/echo#819](https://github.com/flyingrobots/echo/issues/819). It does nothing about the winner inside a category, so it needs (a) or (b) beside it.
 
-A value per head does not have this problem, because no other head can move it. It also removes the coupling between worldlines.
+### A fairness value per writer head
 
-Between heads, Echo needs no fairness state. A pass visits every runnable head, so none waits for another. Two limits remain, and neither is new:
+Each head keeps the category of its last recorded unit and tries the other one first. Recovery computes the value from the recorded units. No other head can move it, which the comment in `head_inbox.rs` was afraid of: the parity of the **worldline** tick failed because two heads move it by two in each pass (commit `4086a353b`).
 
-- Heads on one worldline run in a fixed order. The later head always sees the commit of the earlier one, so its requests are the ones that go stale. That is priority, not starvation.
-- A filesystem log refuses a pass that would write two tick transactions (`trusted_runtime_host.rs:2952`). Two heads with work at the same time are therefore refused as a whole, in every pass, until one of them has none. If this is ever solved by serving one head per pass, the choice of the head becomes consequential, and needs a recorded state like the one above. Writing all units of a pass in one transaction needs none, and is what this page recommends.
+**No category starves.** Take a head that stays runnable, a category `d` with a unit to offer in every pass, and passes that do not fail. If the other category is tried first and recorded, the next pass tries `d` first. If it is void, the same pass offers `d`. If `d` is tried first and is void, the value does not change, so `d` is tried first again. So after at most one recorded unit of the other category, `d` is evaluated in every pass until one of its units is recorded. ∎
 
-## 7. How the state becomes durable
+An earlier version of this page proposed this as the first change. It repairs only the first cause. It is the right rule once the tick has gone and (d) is not taken.
 
-It already is. Each recorded unit shows its category: an attempt is always of Actions, and a commit from an inbox names its submissions, whose envelopes are in the log and all have one kind. Recovery folds them in log order. No record is written for a pass that recorded nothing, and none for the state itself.
+### Neither repairs what was waiting
 
-That holds while recovery reads the whole log, as it does today. A checkpoint that stands for a part of the log has to carry `last` and `round` of every head.
+Whether a request waits depends on acts of the host that the log does not show: staging, installing a policy, installing a grant. The WAL has record kinds for tickets and staged ingress (`causal_wal.rs:432-434`), and nothing writes them. Until something does, a host that wants the live order has to install its packages and policies and stage all accepted native work before its first pass. That is a duty of the host, and no check enforces it.
 
-WAL v2 should also write the round, the category and whether both categories waited into each unit. The first two let recovery check the fold and refuse a contradiction. The third cannot be derived: whether a request was waiting also depended on staging, on grants and on which heads were runnable. Without it, a reader cannot tell a turn that was given up from a rule that was broken.
+### Order and starvation inside a category
 
-## 8. The three commitments
+This stays as it is in every option above. The smallest ids go first, and under a budget a steady flow of smaller ids can hold back a larger one. The case with void work has a repair without any state: a void request does not use up the budget of its pass, so the next id is evaluated. It was not tried, and it lets one pass evaluate more than its budget.
+
+## 7. The proposal
+
+**First step, now, without a new format.**
+
+1. The tick does not advance on a pass that records neither a commit nor an attempt.
+2. A turn whose Actions are all void passes to the other category in the same pass.
+3. `SchedulerPass` counts all passes of the process for operators.
+
+It repairs the order of categories, the winner between Actions and the commit identities, for silent passes and for passes that only refuse at admission. It also repairs the starvation of one category by void work of the other, and the host that cannot open a log after a silent pass. It meets the acceptance that [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206) has had from the start, that a reopened host has the live tick, without recording a pass. The estimate is 6 hours.
+
+It does **not** repair the interrupted contest, starvation inside a category, or the influence of other worldlines. The tick stays in every record and digest.
+
+**With WAL v2.**
+
+1. The tick leaves the basis (a) and every other causal record. What it does there today moves to the worldline tick, the position in the log and `SchedulerPass`.
+2. The choice of the category gets a rule of its own, since no tick is left for it: (d) if a pass can be one transaction, or else the value per head.
+3. Staging becomes a record, so that recovery knows what was waiting.
+
+If the owner does not want the meaning of the tick to change, even openly and for a time, the value per head can come first. It then repairs the first cause only, and two Actions still have a winner that depends on silent passes until WAL v2.
+
+## 8. What a unit has to say
+
+A reader of the log should be able to tell a turn that was given up from a rule that was broken. "Both categories waited" is not enough for that: the same category twice in a row is lawful if the other one was void, and a violation if it was not.
+
+With a value per head, each unit therefore says why the category whose turn it was did not run: it ran, nothing of it was waiting, or it had only void work. The round of the head and the category are written beside it, and recovery compares both with what it computes. The reason cannot be computed. It is the word of the host that ran the pass, because void can come from a failed allocation (`echo_operation.rs:7347-7361`), which leaves no other trace.
+
+For the same cause no rule makes the choice repeatable in every sense. **Recovery** repeats it, because it replays recorded units and chooses nothing. **Another host** that runs the same requests can meet a void where this one did not, and then its history differs. With (d) the question of the turn disappears, and only this last point stays.
+
+## 9. The three commitments
 
 | Commitment | Covers                                                                                                                                                                                               | Does not cover                                 | Today                                                                      |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------- |
-| Semantic   | The laws in force (rules, packages, policy), the causal parents, the admitted inputs, each decision, the patch and the resulting state                                                               | Ticks of the runtime, rounds, stores           | Worldline commit v3, once the basis and the receipt reference hold no tick |
-| Execution  | The semantic commitment, or for an attempt its parent and members; the writer head, the round, the category, whether both waited; the consumed budgets; and the head's previous execution commitment | Silent passes, the process, where it is stored | Mixed into operation receipts, attempts and coordinates                    |
+| Semantic   | The laws in force (rules, packages, policy), the causal parents, the admitted inputs, each decision, the patch and the resulting state                                                               | Ticks of the runtime, turns, stores            | Worldline commit v3, once the basis and the receipt reference hold no tick |
+| Execution  | The semantic commitment, or for an attempt its parent and members; the writer head; the turn as in section 8, if there are turns; the consumed budgets; and the head's previous execution commitment | Silent passes, the process, where it is stored | Mixed into operation receipts, attempts and coordinates                    |
 | Storage    | The records that carry the two above; the store and its lineage, the writer epoch, the segment, the position, and the previous storage commitment                                                    | Nothing below needs it                         | WAL commit digest, without the store                                       |
 
-Each level names the one below it, and none names the one above. A semantic commitment can be checked without knowing how the work was scheduled, and an execution commitment without knowing which store holds it. Storage provenance is checked on its own, and does not enter an identity that two stores should agree on.
+Each level names the one below it, and none names the one above. Storage provenance is checked on its own, and does not enter an identity that two stores should agree on.
 
-**The order of admission stays in the semantic commitment**, through the parents. It has to: `A` before `N` is another history than `N` before `A`. What leaves is the reason for the order. Two hosts that receive the same requests in different contests can still end in different histories. This design makes the choice repeatable; it does not make all choices equal.
-
-## 9. What happens to identities and existing logs
-
-Two changes have to be kept apart.
-
-**The admission rule** changes no format and no digest. Existing logs open as before, since recovery replays recorded units and does not choose again. The next contest after opening may go the other way than parity would have sent it.
-
-**Taking the tick out of identities** changes the request encoding, the ids that hash it, the receipt references, the operation outcome, the attempt record, the provenance entry, the frontier digest and the reading ABI. Under [One Current Version](../../AGENTS.md#one-current-version) all of them are replaced at once with new domains and magics, and the golden vectors with them. An older log is refused by name and left as it is. The owner's statement of 2026-10-19 that no saved history has to be kept was made before the file aperture wrote logs, so it needs to be confirmed, as the WAL v2 RFC asks as well.
-
-It is one break if it happens together with WAL v2, and two if it does not.
-
-### What WAL v2 depends on
-
-| Part of the format                                                               | Depends on this design                                    |
-| -------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| Record header, trailer, lengths, the frontier file, segments, order of the syncs | No. They can be decided now                               |
-| Payload of a submission                                                          | Yes: the request holds a basis                            |
-| Payload of a tick: receipt reference, provenance entry, operation outcome        | Yes: the tick leaves                                      |
-| Payload of an attempt                                                            | Yes: round, category and the waiting bit replace the tick |
-| Root of the affected frontiers, and through it the commit digest                 | Yes: the runtime state frontier hashes the tick           |
-| A checkpoint, when there is one                                                  | Yes: `last` and `round` of every head                     |
-
-**The answer to decision 7** is neither of the two that it offers. Passes that record nothing are not written, and `GlobalTick` is not redefined to skip them. They stop mattering, because nothing causal reads a count of passes. The semantic and execution parts of a unit can then be rebuilt from the requests, the parent and the head's state.
-
-One value keeps that from being complete. The sequence number of an attempt advances before the write and is never taken back (`trusted_runtime_host.rs:2848-2851`), so a failed write leaves a gap that a restart does not. The gap is deliberate. It keeps two attempts apart when the first write is uncertain. It has to be decided together with the freezing of the writer after a failed write in WAL v2, after which the round can take its place.
+**The order of admission stays in the semantic commitment**, through the parents. It has to: `A` before `N` is another history than `N` before `A`. What leaves is the reason for the order.
 
 ## 10. Telemetry
 
@@ -223,43 +232,51 @@ Operators keep what they have, and more plainly named. `SchedulerPass` counts pa
 
 Telemetry may be written to a file of its own. It is never written to the causal log.
 
-## 11. The smallest first change
+## 11. Existing logs and WAL v2
 
-**There is one that is safe before the rest:** the rule of section 6 with the fold of section 7, and nothing else. `admit_partitioned` takes the head's `last` instead of the tick, the scheduler offers the other category after a void unit, the value is part of the pass's checkpoint, and `enable_runtime_wal` sets it from the recovered units. `GlobalTick` stays where it is in every record and digest.
+The first step changes no format and no digest. Existing logs open as before, since recovery replays recorded units and chooses nothing. They hold ticks with gaps, and no check forbids those.
 
-It touches `head_inbox.rs`, `coordinator.rs`, `trusted_runtime_host.rs`, their tests, the scheduler specification and none of the files that need a provider promotion. The estimate is 8 hours. It empties `admission-order`, `state` and `decisions` in the experiment's list of known violations. `semantic-commitments` stays until the tick leaves the identities.
+Taking the tick out changes the request encoding, the ids that hash it, the receipt references, the operation outcome, the attempt record, the provenance entry, the frontier digest and the reading ABI. Under [One Current Version](../../AGENTS.md#one-current-version) all of them are replaced at once, with new domains, magics and golden vectors. An older log is refused by name and left as it is. The owner's statement of 2026-10-19 that no saved history has to be kept was made before the file aperture wrote logs, so it needs to be confirmed. It is one break if it happens together with WAL v2, and two if it does not.
 
-Leaving out the second step to make it smaller would trade this defect for a worse one, as section 6 shows.
+| Part of the format                                                               | Depends on this design                                                                  |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Record header, trailer, lengths, the frontier file, segments, order of the syncs | No. They can be decided now                                                             |
+| How many tick units a transaction holds                                          | Yes: (d) and [#819](https://github.com/flyingrobots/echo/issues/819) need more than one |
+| Payload of a submission                                                          | Yes: the request holds a basis                                                          |
+| Payload of a tick: receipt reference, provenance entry, operation outcome        | Yes: the tick leaves                                                                    |
+| Payload of an attempt                                                            | Yes: the tick leaves, and a turn may come                                               |
+| A record of staging                                                              | Yes: it is new                                                                          |
+| Root of the affected frontiers, and through it the commit digest                 | Yes: the runtime state frontier hashes the tick                                         |
+| A checkpoint, when there is one                                                  | Only with a value per head: it carries the value and the round                          |
 
-## 12. Alternatives
+**The answer to decision 7** follows from this. Passes that record nothing are not written. In the first step the tick is defined so that they do not count, and says so. With WAL v2 nothing causal reads a tick any more.
 
-**Do not advance `GlobalTick` when a pass recorded nothing.** This is the strongest one. It is a few lines, it changes no format, and it repairs the order **and** the commit identities at once, since the counter then follows from the log. It loses on three points. It changes what a Tick means without saying so, and hosts that read the scheduler status would see it. The choice on one worldline, and the identities there, would still depend on commits on another. And a category whose units are void would keep the parity where it is and starve the other one, so it needs the second step of section 6 anyway. It is a sound emergency repair if the identities must be stable before WAL v2.
+One value still keeps a rebuilt log from being equal in every byte. The sequence number of an attempt advances before the write and is never taken back (`trusted_runtime_host.rs:2848-2851`), so a failed write leaves a gap that a restart does not. The gap is deliberate: it keeps two attempts apart when the first write is uncertain. It has to be decided together with the freezing of the writer after a failed write.
 
-**Record every pass.** The counter would be durable, the rule could stay, and an auditor could see each pass. An idle host that runs 60 passes per second would write and sync 60 records per second, to preserve the fact that nothing happened.
+## 12. Also considered
 
-**Serve both categories in every pass, Actions first.** This needs no fairness state at all: nothing to store, recover or verify, and nothing can starve. A filesystem log refuses it today, because the pass would write two tick transactions, and the work of one pass doubles. If WAL v2 can write all units of a pass in one transaction, this deserves another look before the fairness state enters the format.
+**Record every pass.** The counter would be durable and every rule could stay. An idle host that runs 60 passes per second would write and sync 60 records per second, to preserve the fact that nothing happened.
 
-**Prefer one category always.** No state, and starvation of the other one as soon as the first has a steady flow.
+**Prefer one category always, without serving the other in the same pass.** The other one starves as soon as the first has a steady flow.
 
-**One round for the whole runtime, counting recorded units.** It is durable, and it keeps worldlines coupled.
-
-**Use the worldline tick.** It is durable too, and it is the rule that failed with two heads.
+**Use the worldline tick for the parity.** It is durable and local, and it is the rule that failed with two heads.
 
 ## 13. Decisions for the owner
 
-1. **Do the first change now,** before WAL v2? Recommended: yes. It has no format cost and it repairs the wrong decisions.
-2. **Take the tick out of the identities in the same break as WAL v2?** Recommended: yes, and freeze the outer format without waiting for it.
-3. **Write round, category and the waiting bit into each unit?** Recommended: yes. The first two are redundant while the whole log is kept, and are there to be checked.
-4. **All units of a pass in one transaction on a filesystem log?** Recommended: yes, in WAL v2. If so, decide between this design and "both categories in every pass" before the payloads are frozen.
-5. **What becomes of the name `GlobalTick`?** Recommended: it is removed. Keeping it for telemetry would leave its old meaning in every reader's mind.
-6. **The attempt sequence:** keep it, or let the round replace it once a failed write freezes the writer? Recommended: decide it with WAL v2.
+1. **May `GlobalTick` stop counting passes that record nothing, openly and before WAL v2?** Recommended: yes, with the void rule and `SchedulerPass` in the same change. It is a change of semantics. The other way repairs less.
+2. **Take the tick out of the requests and all causal records in the same break as WAL v2?** Recommended: yes. The outer format need not wait.
+3. **All units of a pass in one transaction, and both categories in every pass?** Recommended: yes to both. It needs no fairness state, serves [#819](https://github.com/flyingrobots/echo/issues/819), and gives Actions a fixed priority. If that priority is not wanted, take the value per head.
+4. **Record staging?** Recommended: yes, in WAL v2. Until then the documentation names it as a duty of the host.
+5. **Keep the content order inside a category?** Recommended: yes. Acceptance order contradicts a rule that Echo has for good reason.
+6. **What becomes of the name `GlobalTick`?** Recommended: it goes with WAL v2.
+7. **The attempt sequence:** decide it with the freezing of the writer in WAL v2.
 
 ## 14. Evidence and its limits
 
-The experiment fails when an obligation is broken that is not on its list, and also when a repair leaves its entry behind. An implementation empties the list and does not touch the comparison. The tests named `known_defect_*` describe today's behavior and are replaced then.
+The experiment fails when an obligation is broken that is not on its list, and also when a repair leaves its entry behind. A repair empties entries, and points the pass count at a new counter in one marked line. It does not touch the comparison. The tests named `known_defect_*` describe today's behavior and are replaced when it changes. One of them is the negative control: in every contested pass of one workload the parity of the tick alone predicts the category.
 
-The parity is the negative control: in every contested pass of every run, the parity of the tick alone predicts the category that ran.
+`fairness` allows a category two turns in a row when the other one had only void work. The first step can still break it in one case: after a void turn the parity can give the native category a second turn although the Action is no longer void. No workload has that case, so the experiment would not show it. A value per head, or (d), rules it out.
 
 `ECHO_SILENT_SCHEDULER_OUT=<file>` writes the raw observations. [The adapter to Axio](scheduler-time-model/README.md) derives eight obligations from them in another language and has Axio's evaluator judge them.
 
-Not covered: state roots of the fixture nodes that are not reachable from the root, which a root does not cover, so the tests compare the stored atoms as well; strand settlement as a source of transitions, since no writer puts such an entry into the runtime log; restarts between two passes of a contest that has begun; passes that stop halfway; and the two consequences for reading and site identities, which were read and not run.
+Not covered: options (c), (d) and the value per head, which were compared by reading; state roots of the fixture nodes that are not reachable from the root, which a root does not cover, so the tests compare the stored atoms as well; strand settlement as a source of transitions; passes that stop halfway; and the consequences for reading and site identities, which were read and not run.

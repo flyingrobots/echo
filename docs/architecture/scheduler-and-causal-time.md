@@ -54,7 +54,7 @@ Four further findings came out of the same tests:
 - **Another worldline decides too.** The counter belongs to the whole runtime, so one commit on worldline 2 reverses the order on worldline 1.
 - **A choice that yields nothing can starve the other category.** A pass whose Actions are all void records nothing. If the process restarts after each such pass, the tick is even each time, the Actions are chosen each time, and the other request never runs.
 - **A silent pass can keep a host from opening a log.** Recovery refuses a host whose `GlobalTick` is above the recovered one (`trusted_runtime_host.rs:3409`). One silent pass on a new host is enough.
-- **A recorded refusal can keep a log from opening.** This has nothing to do with passes. An Action that names a value its basis never held is refused with `PreconditionMismatch`, and the refusal is recorded. Recovery then refuses the whole log with "Action basis disagrees with reconstructed causal state" (`trusted_runtime_host.rs:6384-6389`). It needs its own issue, and it is more urgent than anything else on this page, because one wrong request makes a store unusable.
+- **A recorded refusal can keep a log from opening.** This has nothing to do with passes. An Action that names a value its basis never held is refused with `PreconditionMismatch`, and the refusal is recorded. A host then refuses the whole log with "Action basis disagrees with reconstructed causal state" (`trusted_runtime_host.rs:6384-6389`), each time. Nothing is lost: the records stay whole and readable, and the same log opens once that check allows for such a refusal. The file aperture cannot send such a request today. It needs its own issue.
 
 ## 3. How the tick reaches the commit identity
 

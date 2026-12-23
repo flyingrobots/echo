@@ -9409,6 +9409,10 @@ mod bounded_read_old_parent;
 #[path = "executable_operation_pipeline/committed_decision_coordinate.rs"]
 mod committed_decision_coordinate;
 
+#[cfg(feature = "host_test")]
+#[path = "executable_operation_pipeline/silent_scheduler.rs"]
+mod silent_scheduler;
+
 /// An occurrence does not exempt an Action from being one canonical
 /// invocation. Both ways to wrap one refuse the same bytes the same way.
 #[test]

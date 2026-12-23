@@ -1015,11 +1015,17 @@ fn json_ids(ids: &[Id]) -> String {
 }
 
 fn json_row(workload: &Workload, schedule: &Schedule, run: &Observed) -> String {
+    let contested = run
+        .contested
+        .iter()
+        .map(|(tick, category)| format!("[{tick},\"{category}\"]"))
+        .collect::<Vec<_>>()
+        .join(",");
     let mut out = String::new();
     write!(
         out,
         "{{\"workload\":{:?},\"schedule\":{:?},\"silent\":{},\"restarts\":{},\"admission\":{:?},\
-         \"contested\":{},\"decisions\":{:?},\"commits\":{},\"tick_receipts\":{},\"receipts\":{},\
+         \"contested\":[{contested}],\"decisions\":{:?},\"commits\":{},\"tick_receipts\":{},\"receipts\":{},\
          \"state_roots\":{},\"final_state\":{},\"clock\":{},\"passes\":{},\"global_tick\":{},\
          \"commit_global_ticks\":{:?},\"frontiers\":{},\"wal_commits\":{}}}",
         workload.name,
@@ -1027,14 +1033,6 @@ fn json_row(workload: &Workload, schedule: &Schedule, run: &Observed) -> String 
         run.silent,
         run.restarts,
         run.admission,
-        format!(
-            "[{}]",
-            run.contested
-                .iter()
-                .map(|(tick, category)| format!("[{tick},\"{category}\"]"))
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
         run.decisions,
         json_ids(&run.commits),
         json_ids(&run.tick_receipts),

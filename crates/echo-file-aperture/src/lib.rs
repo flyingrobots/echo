@@ -781,7 +781,7 @@ pub struct FileContractVersion(u32);
 impl FileContractVersion {
     /// The version this crate states, and the one
     /// [`FileContentProposal::new`] stamps on a request.
-    pub const CURRENT: Self = Self(2);
+    pub const CURRENT: Self = Self(3);
 
     /// Wraps a version number, such as one read from a request built
     /// elsewhere.
@@ -948,11 +948,12 @@ pub enum FileObstructionReason {
     UnknownBasis,
     /// Another proposal settled in the same step wrote the same site.
     FootprintConflict,
-    /// Policy refused the proposal.
+    /// Policy refused an operation that was admitted with authority: the host
+    /// granted another authority before the operation was decided.
     ///
-    /// A proposal without authority is an attempt and not an operation. The
-    /// denial settles nothing, so its caller must not acknowledge the number
-    /// the proposal named.
+    /// It settles the operation like every other reason here, and its caller
+    /// acknowledges the number as usual. A proposal that has no authority when
+    /// it arrives is no operation, and gets [`FileProposalError::Denied`].
     PolicyDenied,
     /// Evidence the decision needs is not available.
     MissingEvidence,
@@ -962,8 +963,9 @@ pub enum FileObstructionReason {
 
 /// Echo's answer to a content proposal.
 ///
-/// A refusal is a decision. A proposal that got no decision is a
-/// [`FileProposalError`], which has no variant for a refusal.
+/// The refusal of an operation is a decision, and it settles the operation. A
+/// proposal that got no decision is a [`FileProposalError`]. A denied proposal
+/// is one of those, because it is no operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileContentDecision {
     /// The proposal was valid and changed the site's content.
@@ -1016,8 +1018,7 @@ impl FileContentDecision {
 /// it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileContentIntentReceipt {
-    /// The identity of the operation this receipt answers. A denial repeats
-    /// it and settles nothing under it.
+    /// The identity of the operation this receipt answers and settles.
     pub operation_id: FileOperationId,
     /// File site targeted by the content intent.
     pub site_id: FileSiteId,
@@ -1062,10 +1063,23 @@ impl FileContentIntentReceipt {
 
 /// Why a content proposal got no decision.
 ///
-/// None of these is a refusal. A refusal is
+/// None of these settles an operation. The refusal of an operation does: it is
 /// [`FileContentDecision::Obstructed`], and it arrives in a receipt.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FileProposalError {
+    /// The caller has no authority for the proposal. It is an attempt and not
+    /// an operation: nothing was submitted or remembered for it.
+    ///
+    /// It says nothing about an earlier submission under the operation ID the
+    /// proposal named. That one may have committed.
+    ///
+    /// The number is not finished, and an acknowledgement must not count it
+    /// as such. A caller that knows that every proposal it made under the
+    /// number was denied may give the number to any other proposal. One that
+    /// got another answer under it, or does not know, sends the same input
+    /// again once it has authority, and never other input.
+    #[error("the request was denied")]
+    Denied,
     /// The request is malformed. Nothing was submitted for it.
     #[error("malformed file content proposal: {0}")]
     MalformedRequest(#[source] FileApertureError),
@@ -1727,13 +1741,15 @@ impl InMemoryFileAperture {
     /// This reference supports [`FileContractVersion::CURRENT`] and no
     /// other. The authority is decided next. An aperture that was bound with
     /// [`InMemoryFileAperture::bound_to`] denies a proposal that claims
-    /// another capability, as [`FileObstructionReason::PolicyDenied`]. That
-    /// denial is not the decision of the operation the proposal names: it
-    /// takes no operation ID and no acknowledgement, and nothing is
-    /// remembered of it. An aperture that was not bound enforces nothing.
+    /// another capability, as [`FileProposalError::Denied`]. Such a proposal
+    /// is no operation: it takes no operation ID and no acknowledgement, and
+    /// nothing is remembered of it. An aperture that was not bound enforces
+    /// nothing.
     ///
     /// # Errors
     ///
+    /// Returns [`FileProposalError::Denied`] when the aperture is bound to
+    /// another authority than the proposal claims.
     /// Returns [`FileProposalError::MalformedRequest`] when the proposal
     /// names a contract version this aperture does not support, when the
     /// proposed bytes are too long for deterministic encoding, when the
@@ -1745,7 +1761,7 @@ impl InMemoryFileAperture {
     /// [`FileProposalError::WindowFull`] when its session has too many
     /// operations its caller is not finished with.
     /// Returns [`FileProposalError::InfrastructureFailure`] when the site has
-    /// no revision left to advance to. None of these is a refusal.
+    /// no revision left to advance to. None of these is a decision.
     pub fn propose_content(
         &mut self,
         proposal: FileContentProposal,
@@ -1780,9 +1796,7 @@ impl InMemoryFileAperture {
         // Before anything the proposal names is looked at. What it claims
         // without authority is no operation, so nothing is recorded of it.
         if self.bound_to.is_some_and(|granted| granted != capability) {
-            let reason = FileObstructionReason::PolicyDenied;
-            let denial = FileContentDecision::Obstructed { reason };
-            return Ok(decided(denial, Revisions::NOT_LOOKED_AT));
+            return Err(FileProposalError::Denied);
         }
         let byte_len = ensure_len_fits(bytes.len()).map_err(FileProposalError::MalformedRequest)?;
         let input = OperationInput {
@@ -2068,13 +2082,6 @@ impl Revisions {
     /// aperture can verify.
     const UNVERIFIED: Self = Self {
         prior: FileEvidence::Unavailable(FileEvidenceGap::UnverifiedBasis),
-        settled: FileEvidence::Unavailable(FileEvidenceGap::Refused),
-    };
-
-    /// Those of a denial. The basis was not looked at, so nothing is said of
-    /// it.
-    const NOT_LOOKED_AT: Self = Self {
-        prior: FileEvidence::Unavailable(FileEvidenceGap::NotReported),
         settled: FileEvidence::Unavailable(FileEvidenceGap::Refused),
     };
 

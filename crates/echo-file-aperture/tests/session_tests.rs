@@ -424,10 +424,9 @@ fn a_denied_proposal_leaves_the_aperture_as_it_was() -> TestResult {
             b"two",
         )?;
         attempt.capability = UNGRANTED;
-        let denial = aperture.propose_content(attempt);
         assert_eq!(
-            obstructed(&denial),
-            Some(FileObstructionReason::PolicyDenied)
+            aperture.propose_content(attempt),
+            Err(FileProposalError::Denied)
         );
         assert_eq!(format!("{aperture:?}"), before);
     }

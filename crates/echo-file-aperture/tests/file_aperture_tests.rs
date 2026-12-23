@@ -333,12 +333,13 @@ fn an_observation_moves_the_coordinate_only_when_it_changes_something() -> TestR
     Ok(())
 }
 
-/// A proposal that got no decision is an error, and the error type has no
-/// way to say "refused". The match has no wildcard on purpose: a new variant
+/// A proposal that got no decision is an error. A denial is one of them,
+/// because it decides no operation, and it carries nothing. The match has no wildcard on purpose: a new variant
 /// does not compile until it is classified here.
 #[test]
-fn a_proposal_error_is_never_a_refusal() {
+fn a_proposal_error_is_never_a_decision() {
     let errors = [
+        FileProposalError::Denied,
         FileProposalError::MalformedRequest(FileApertureError::LengthOverflow),
         FileProposalError::InfrastructureFailure {
             detail: "the log is unavailable".to_owned(),
@@ -358,6 +359,7 @@ fn a_proposal_error_is_never_a_refusal() {
     let kinds: Vec<&str> = errors
         .iter()
         .map(|error| match error {
+            FileProposalError::Denied => "denied",
             FileProposalError::MalformedRequest(_) => "malformed request",
             FileProposalError::InfrastructureFailure { .. } => "infrastructure failure",
             FileProposalError::IndeterminateSettlement { .. } => "indeterminate settlement",
@@ -369,6 +371,7 @@ fn a_proposal_error_is_never_a_refusal() {
     assert_eq!(
         kinds,
         [
+            "denied",
             "malformed request",
             "infrastructure failure",
             "indeterminate settlement",
@@ -509,15 +512,15 @@ fn a_retry_of_an_obstructed_operation_returns_the_same_obstruction() -> TestResu
     Ok(())
 }
 
-/// The contract version is a number, and this crate states version 2.
+/// The contract version is a number, and this crate states version 3.
 #[test]
 fn the_current_contract_version_is_the_documented_number() {
-    assert_eq!(FileContractVersion::CURRENT.as_u32(), 2);
+    assert_eq!(FileContractVersion::CURRENT.as_u32(), 3);
     assert_eq!(
-        FileContractVersion::from_u32(2),
+        FileContractVersion::from_u32(3),
         FileContractVersion::CURRENT
     );
-    assert_eq!(FileContractVersion::CURRENT.to_string(), "2");
+    assert_eq!(FileContractVersion::CURRENT.to_string(), "3");
 }
 
 /// A request carries the capability or session it is made under. The

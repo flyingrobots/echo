@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
-//! What the answers to a read say, and which of them the reference gives.
+//! What the answers to a read say, and which of them the reference gives. A
+//! denied proposal says as little.
 
 use echo_file_aperture::{
     CausalSiteId, FileAperture, FileApertureError, FileApertureIncarnation, FileBindingFailure,
-    FileBindingScope, FileDiscoveryError, FileReadError, FileSiteBinding, FileSiteId,
-    HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
+    FileBindingScope, FileDiscoveryError, FileProposalError, FileReadError, FileSiteBinding,
+    FileSiteId, HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
 };
 use std::collections::BTreeSet;
 use std::fmt::{Debug, Display};
@@ -22,12 +23,13 @@ fn printed(answer: &(impl Debug + Display)) -> [String; 3] {
 }
 
 /// A denial has nowhere to put a site, a reason or whether a file is there.
-/// This is all it prints, for both requests.
+/// This is all it prints, for a read, for a discovery and for a proposal.
 #[test]
 fn a_denial_prints_nothing_of_what_was_asked_for() {
     let want = ["Denied", "Denied", "the request was denied"];
     assert_eq!(printed(&FileDiscoveryError::Denied), want);
     assert_eq!(printed(&FileReadError::Denied), want);
+    assert_eq!(printed(&FileProposalError::Denied), want);
 }
 
 /// A log line is enough to tell a denial, an absence, a storage failure and

@@ -166,12 +166,13 @@ const ABOUT_AUTHORITY_TO_READ: [&str; 4] = [
 ];
 
 /// The cases about authority to propose, in the order of [`cases`].
-const ABOUT_AUTHORITY_TO_PROPOSE: [&str; 5] = [
+const ABOUT_AUTHORITY_TO_PROPOSE: [&str; 6] = [
     "a_proposal_without_authority_gets_one_denial_whatever_it_names",
     "a_denied_proposal_takes_no_operation_id",
     "a_denied_proposal_moves_no_window_and_forgets_nothing",
     "a_denied_proposal_is_not_settled_and_cannot_be_acknowledged",
     "an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id",
+    "a_denied_retry_does_not_free_the_number_of_its_operation",
 ];
 
 /// The names of the cases that [`failures`] counts as passed without having
@@ -233,6 +234,7 @@ cases![
     a_denied_proposal_moves_no_window_and_forgets_nothing,
     a_denied_proposal_is_not_settled_and_cannot_be_acknowledged,
     an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id,
+    a_denied_retry_does_not_free_the_number_of_its_operation,
     // Typed outcomes.
     a_proposal_on_the_current_basis_that_changes_content_is_committed,
     a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved,
@@ -1027,37 +1029,20 @@ fn claiming(capability: FileCapabilityRef, proposal: &FileContentProposal) -> Fi
     }
 }
 
-/// `denial`, as the answer to `proposal`: the fields of a receipt that repeat
-/// what its caller sent are those of `proposal`, and every other one is as it
-/// was.
-fn repeating(
-    denial: &FileContentIntentReceipt,
-    proposal: &FileContentProposal,
-) -> FileContentIntentReceipt {
-    FileContentIntentReceipt {
-        operation_id: proposal.operation_id,
-        site_id: proposal.site_id,
-        previous_basis: proposal.basis,
-        input_digest: FileContentDigest::for_bytes(&proposal.bytes),
-        ..denial.clone()
-    }
-}
-
-/// Sends `proposal`, which has to be denied.
-fn denied<A: FileAperture>(
-    run: &mut Run<A>,
-    proposal: &FileContentProposal,
-) -> Result<FileContentIntentReceipt, Box<dyn Error>> {
-    let receipt = run.send(proposal)?;
-    let want = obstructed(FileObstructionReason::PolicyDenied);
-    ensure_eq!(receipt.decision, want, "a proposal without authority");
-    Ok(receipt)
+/// Sends `proposal`, which has to be denied. The denial is one value, so it
+/// has nowhere to say anything of what the proposal named.
+fn denied<A: FileAperture>(run: &mut Run<A>, proposal: &FileContentProposal) -> CaseResult {
+    ensure_eq!(
+        run.send(proposal),
+        Err(FileProposalError::Denied),
+        "a proposal without authority"
+    );
+    Ok(())
 }
 
 /// What a caller without authority is told does not depend on what it names:
-/// a site, a token, an operation, a session or an acknowledgement. The
-/// receipt repeats what the caller sent, and the rest of it is the same each
-/// time. Nothing at the site moves, and neither does the coordinate.
+/// a site, a token, an operation, a session or an acknowledgement. Nothing at
+/// the site moves, and neither does the coordinate.
 fn a_proposal_without_authority_gets_one_denial_whatever_it_names<S: Subject>(
     subject: &S,
 ) -> CaseResult {
@@ -1098,13 +1083,9 @@ fn a_proposal_without_authority_gets_one_denial_whatever_it_names<S: Subject>(
         attempts.push(run.save(operation(session, 1), FILE, now, b"three")?);
     }
 
-    let mut one = None;
     for _ in 0..2 {
         for attempt in &attempts {
-            let attempt = claiming(ungranted, attempt);
-            let answer = denied(&mut run, &attempt)?;
-            let one = one.get_or_insert_with(|| answer.clone());
-            ensure_eq!(answer, repeating(one, &attempt), "one denial for all");
+            denied(&mut run, &claiming(ungranted, attempt))?;
         }
     }
     ensure_eq!(run.read(FILE)?, held, "the reading after them");
@@ -1205,12 +1186,43 @@ fn an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id<S: S
     let refused = writer.save(2, ABSENT, basis, b"two")?;
     for admitted in [save, refused] {
         let attempt = claiming(ungranted, &admitted);
-        let before = denied(&mut writer.run, &attempt)?;
+        denied(&mut writer.run, &attempt)?;
         let settled = writer.run.send(&admitted)?;
-        ensure_eq!(denied(&mut writer.run, &attempt)?, before, "a denial again");
+        denied(&mut writer.run, &attempt)?;
         ensure_eq!(writer.run.send(&admitted)?, settled, "a retry");
     }
     ensure_eq!(writer.read(FILE)?.bytes, b"two", "the site after them");
+    Ok(())
+}
+
+/// A denied retry says nothing of the operation it was sent for, so it frees
+/// no number. A caller that takes it for "nothing happened" and gives the
+/// number to other content is told of the reuse, and its first save had
+/// landed. Sent again with authority, the first input gets its first receipt,
+/// and that settles the number.
+fn a_denied_retry_does_not_free_the_number_of_its_operation<S: Subject>(subject: &S) -> CaseResult {
+    let Some(ungranted) = subject.ungranted() else {
+        return Ok(());
+    };
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let save = writer.save(1, FILE, basis, b"two")?;
+    let first = writer.run.send(&save)?;
+    ensure!(committed(&first), "got {:?}", first.decision);
+    denied(&mut writer.run, &claiming(ungranted, &save))?;
+
+    let now = writer.read(FILE)?.basis;
+    let other = writer.save(1, FILE, now, b"three")?;
+    ensure_eq!(
+        writer.run.send(&other),
+        reused(save.operation_id),
+        "a reuse"
+    );
+    ensure_eq!(writer.read(FILE)?.bytes, b"two", "the site after it");
+    ensure_eq!(writer.run.send(&save)?, first, "the same input again");
+    let next = writer.save(2, FILE, now, b"three")?.acknowledging(1);
+    let receipt = writer.run.send(&next)?;
+    ensure!(committed(&receipt), "got {:?}", receipt.decision);
     Ok(())
 }
 
@@ -1230,12 +1242,9 @@ fn the_same_operation_id_under_another_capability_is_never_answered_as_a_retry<S
     let mut other = save.clone();
     other.capability = FileCapabilityRef::from_bytes(save.capability.as_bytes().map(|byte| !byte));
     let answer = writer.run.send(&other);
-    let denied = answer
-        .as_ref()
-        .is_ok_and(|receipt| receipt.decision == obstructed(FileObstructionReason::PolicyDenied));
     ensure!(
-        denied || answer == reused(other.operation_id),
-        "a reuse or a policy denial, got {answer:?}"
+        answer == Err(FileProposalError::Denied) || answer == reused(other.operation_id),
+        "a reuse or a denial, got {answer:?}"
     );
     ensure_eq!(seen(&writer.read(FILE)?), seen(&held), "the site after it");
     ensure_eq!(writer.run.send(&save)?, first, "a retry of the first");
@@ -1605,7 +1614,7 @@ fn a_request_built_with_the_current_contract_version_is_accepted<S: Subject>(
 fn a_request_in_an_unsupported_contract_version_is_malformed_and_decides_nothing<S: Subject>(
     subject: &S,
 ) -> CaseResult {
-    for number in [0, 1, u32::MAX] {
+    for number in [0, 1, 2, u32::MAX] {
         let version = FileContractVersion::from_u32(number);
         let mut writer = Writer::open(subject)?;
         let read = writer.read(FILE)?;
@@ -1631,7 +1640,7 @@ fn a_request_in_an_unsupported_contract_version_is_malformed_and_decides_nothing
 fn an_unsupported_contract_version_is_reported_before_anything_else_is_read<S: Subject>(
     subject: &S,
 ) -> CaseResult {
-    let version = FileContractVersion::from_u32(1);
+    let version = FileContractVersion::from_u32(2);
     let mut writer = Writer::open(subject)?;
     let basis = writer.read(FILE)?.basis;
     writer.commit(1, FILE, b"two")?;

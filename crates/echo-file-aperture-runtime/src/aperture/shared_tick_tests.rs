@@ -297,11 +297,6 @@ fn a_denial_is_the_same_while_a_proposal_waits_and_the_log_cannot_be_written() {
     let waiting = proposal(&mut aperture, 1, FILE, b"two");
     let mut attempt = proposal(&mut aperture, 2, OTHER, b"theirs");
     attempt.capability = ANOTHER;
-    let denial = aperture.propose_content(&attempt).unwrap();
-    assert_eq!(
-        denial.decision.obstruction(),
-        Some(FileObstructionReason::PolicyDenied)
-    );
     let submission = submit_alone(&mut aperture, &waiting);
     let mut same = waiting.clone();
     same.capability = ANOTHER;
@@ -311,10 +306,10 @@ fn a_denial_is_the_same_while_a_proposal_waits_and_the_log_cannot_be_written() {
         for path in &log {
             fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
         }
-        assert_eq!(aperture.propose_content(&attempt).unwrap(), denial);
-        let told = aperture.propose_content(&same).unwrap();
-        assert_eq!(told.decision, denial.decision);
-        assert_eq!(told.runtime, denial.runtime);
+        for attempt in [&attempt, &same] {
+            let answer = aperture.propose_content(attempt);
+            assert_eq!(answer, Err(FileProposalError::Denied));
+        }
         let settlement = aperture.runtime.settlement(&submission, b"two");
         assert!(matches!(settlement, Ok(None)), "{settlement:?}");
     }
@@ -354,18 +349,18 @@ fn a_refusal_that_was_accepted_and_not_decided_keeps_its_reason_after_a_restart(
 /// The operation was admitted, and the host granted another authority before
 /// its Tick. Echo's policy refuses it there, and that is its one settlement.
 /// While the grant is another one its owner gets the denial everybody gets.
-/// Once it is back the owner gets the settlement, which names a submission.
+/// Once it is back the owner gets the settlement: a decision in a receipt that
+/// names a submission, which it can acknowledge like any other.
 #[test]
 fn an_operation_whose_grant_ended_before_its_tick_is_refused_once_and_for_good() {
     let (directory, made) = closed_with_one_undecided("grant-ended", 1, b"two");
     let mut aperture = RuntimeFileAperture::open(&directory, ANOTHER).unwrap();
-    let denial = aperture.propose_content(&made).unwrap();
-    assert_eq!(denial.runtime.submission.available(), None);
     let mut elsewhere = made.clone();
     elsewhere.site_id = ABSENT;
-    let same = aperture.propose_content(&elsewhere).unwrap();
-    assert_eq!(same.decision, denial.decision);
-    assert_eq!(same.runtime, denial.runtime);
+    for attempt in [&made, &elsewhere] {
+        let answer = aperture.propose_content(attempt);
+        assert_eq!(answer, Err(FileProposalError::Denied));
+    }
     drop(aperture);
 
     let mut first = None;

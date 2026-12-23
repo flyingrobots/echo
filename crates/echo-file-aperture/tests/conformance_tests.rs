@@ -10,10 +10,10 @@ use echo_file_aperture::{
     CausalSiteId, FileAperture, FileApertureError, FileApertureIncarnation, FileBasisToken,
     FileBindingFailure, FileBindingScope, FileCapabilityRef, FileContentDecision,
     FileContentDigest, FileContentIntentReceipt, FileContentProjection, FileContentProposal,
-    FileContentRevision, FileContractVersion, FileDiscoveryError, FileEvidence,
+    FileContentRevision, FileContractVersion, FileDiscoveryError, FileEvidence, FileEvidenceGap,
     FileObstructionReason, FileOperationId, FileProposalError, FileReadError, FileReadingKey,
-    FileSessionError, FileSessionId, FileSessionLimits, FileSiteBinding, FileSiteId,
-    HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
+    FileRuntimeEvidence, FileSessionError, FileSessionId, FileSessionLimits, FileSiteBinding,
+    FileSiteId, HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -436,6 +436,7 @@ fn the_cases_an_aperture_without_a_policy_skips_are_named() {
             "a_denied_proposal_moves_no_window_and_forgets_nothing",
             "a_denied_proposal_is_not_settled_and_cannot_be_acknowledged",
             "an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id",
+            "a_denied_retry_does_not_free_the_number_of_its_operation",
         ])
     );
     assert_eq!(named(skipped(&Policy::Kept)), Ok(Vec::new()));
@@ -511,6 +512,10 @@ faults![
     RecordsADenial,
     /// A denied proposal's acknowledgement is taken.
     TakesTheAcknowledgementOfADenial,
+    /// A denial is answered with a receipt, like the decision of an operation.
+    AnswersADenialWithAReceipt,
+    /// A denied retry frees its number: the operation is forgotten.
+    ForgetsAnOperationWhoseRetryIsDenied,
 ];
 
 /// The reference with one fault put in front of it.
@@ -521,6 +526,8 @@ struct Faulty {
     opened: Vec<FileSessionId>,
     /// How often a fault that numbers things has done so.
     count: u64,
+    /// The operations a denied retry freed.
+    freed: BTreeSet<FileOperationId>,
     /// The first receipt each operation got.
     first: BTreeMap<FileOperationId, FileContentIntentReceipt>,
     /// The tokens handed out for each site.
@@ -548,6 +555,7 @@ impl Subject for Fault {
             inner: Reference.open(files, limits)?,
             opened: Vec::new(),
             count: 0,
+            freed: BTreeSet::new(),
             first: BTreeMap::new(),
             issued: BTreeSet::new(),
             behind: BTreeMap::new(),
@@ -578,7 +586,19 @@ impl Faulty {
     fn before_the_denial(
         &mut self,
         proposal: &FileContentProposal,
-    ) -> Result<Option<FileObstructionReason>, FileProposalError> {
+    ) -> Result<Option<FileContentIntentReceipt>, FileProposalError> {
+        let refusal = |reason| {
+            Ok(Some(FileContentIntentReceipt {
+                operation_id: proposal.operation_id,
+                site_id: proposal.site_id,
+                previous_basis: proposal.basis,
+                input_digest: FileContentDigest::for_bytes(&proposal.bytes),
+                decision: FileContentDecision::Obstructed { reason },
+                prior_revision: FileEvidence::Unavailable(FileEvidenceGap::NotReported),
+                settled_revision: FileEvidence::Unavailable(FileEvidenceGap::Refused),
+                runtime: FileRuntimeEvidence::unavailable(FileEvidenceGap::NoRuntime),
+            }))
+        };
         let operation_id = proposal.operation_id;
         let token = (proposal.site_id, proposal.basis);
         match self.fault {
@@ -588,10 +608,23 @@ impl Faulty {
                 ))
             }
             Fault::LooksUpTheSiteFirst if self.inner.resolve(proposal.site_id).is_err() => {
-                Ok(Some(FileObstructionReason::UnresolvedSite))
+                refusal(FileObstructionReason::UnresolvedSite)
             }
             Fault::LooksUpTheTokenFirst if !self.issued.contains(&token) => {
-                Ok(Some(FileObstructionReason::UnknownBasis))
+                refusal(FileObstructionReason::UnknownBasis)
+            }
+            Fault::AnswersADenialWithAReceipt => refusal(FileObstructionReason::PolicyDenied),
+            Fault::RecordsADenial => {
+                let _ = self.inner.propose_content(FileContentProposal {
+                    site_id: FileSiteId::from_bytes([0; 32]),
+                    capability: CAPABILITY,
+                    ..proposal.clone()
+                });
+                Ok(None)
+            }
+            Fault::ForgetsAnOperationWhoseRetryIsDenied => {
+                self.freed.insert(operation_id);
+                Ok(None)
             }
             Fault::TakesTheAcknowledgementOfADenial => {
                 // It names an operation past every window, so it is decided
@@ -770,18 +803,23 @@ impl FileAperture for Faulty {
     ) -> Result<FileContentIntentReceipt, FileProposalError> {
         let (operation_id, basis) = (proposal.operation_id, proposal.basis);
         let site_id = proposal.site_id;
-        let mut instead = None;
         if proposal.capability != CAPABILITY {
-            instead = self.before_the_denial(&proposal)?;
-            if self.fault == Fault::RecordsADenial {
-                proposal.site_id = FileSiteId::from_bytes([0; 32]);
-                instead = Some(FileObstructionReason::PolicyDenied);
+            if let Some(told) = self.before_the_denial(&proposal)? {
+                return Ok(told);
             }
-            if matches!(
-                self.fault,
-                Fault::RecordsADenial | Fault::EnforcesNoCapability
-            ) {
+            if self.fault == Fault::EnforcesNoCapability {
                 proposal.capability = CAPABILITY;
+            }
+        } else if self.freed.contains(&operation_id) {
+            // Its number is a new operation's, in a session of its own.
+            if let Ok(session) = self.inner.open_session() {
+                self.inner.confirm_session(session).map_err(|error| {
+                    FileProposalError::InfrastructureFailure {
+                        detail: error.to_string(),
+                    }
+                })?;
+                proposal.operation_id = FileOperationId::new(session, NonZeroU64::MIN);
+                proposal.acknowledged_through = 0;
             }
         }
         match self.fault {
@@ -822,9 +860,6 @@ impl FileAperture for Faulty {
         receipt.operation_id = operation_id;
         receipt.previous_basis = basis;
         receipt.site_id = site_id;
-        if let Some(reason) = instead {
-            receipt.decision = FileContentDecision::Obstructed { reason };
-        }
         self.answer(&mut receipt, before);
         self.first
             .entry(operation_id)

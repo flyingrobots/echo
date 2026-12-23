@@ -221,6 +221,8 @@ impl RuntimeFileAperture {
     ///
     /// # Errors
     ///
+    /// - [`FileProposalError::Denied`] when the policy does not admit the
+    ///   capability. It says nothing of an earlier submission.
     /// - [`FileProposalError::MalformedRequest`] for another contract
     ///   version, an operation that was submitted with other input, or more
     ///   than [`MAX_CONTENT_BYTES`]. Nothing is submitted.
@@ -240,9 +242,7 @@ impl RuntimeFileAperture {
         }
         // Everything below looks at what the proposal names.
         if !self.runtime.admits(proposal.capability) {
-            let nothing = FileRuntimeEvidence::unavailable(FileEvidenceGap::NotSubmitted);
-            let denial = refusal(FileObstructionReason::PolicyDenied);
-            return Ok(receipt(proposal, denial, nothing));
+            return Err(FileProposalError::Denied);
         }
         let occurrence = (
             operation_key(proposal.operation_id),

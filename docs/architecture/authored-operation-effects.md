@@ -195,7 +195,8 @@ Echo learns no application vocabulary. A proposal is nodes, edges, and atoms.
   the invocation (`crates/warp-core/src/echo_operation.rs`).
 - It also admits an authored effect program whose package carries an
   `effect_profile`, on a host whose policy is an effect host policy. Without
-  either one it refuses the invocation as `ExecutionUnavailable`. The patch
+  the profile it refuses the invocation as `EffectProfileMetadataMissing`, and
+  without the policy as `ExecutionUnavailable`. The patch
   derived from the program's proposal commits in a scheduler Tick, as
   [Effects in the Tick, second step](one-admission-path.md#effects-in-the-tick-second-step-flyingrobotsecho1258)
   specifies. The tests are `an_admitted_effect_commits_in_one_tick`

@@ -246,7 +246,10 @@ def inspect(state, omit=()):
                     return REFUSED
                 if len(rest) >= HEAD and h(rest[:40])[:8] != rest[40:HEAD]:
                     return REFUSED
-                if rest[HEAD:80] != previous[: max(0, len(rest) - HEAD)]:
+                due = previous + pack("<QI", commits + 1, frames)
+                if rest[HEAD:92] != due[: max(0, len(rest) - HEAD)]:
+                    return REFUSED
+                if len(rest) > R - 32 and not h(rest[: R - 32]).startswith(rest[R - 32 :]):
                     return REFUSED
                 begins = begins or (number, offset)
                 break
@@ -430,6 +433,26 @@ def one_transaction():
         ("gap-in-front", bytes(R) + B[R:]),
     ):
         yield refused(f"tail-{name}", [A + tail], AT_A, A)
+    # The same mistakes in a record that also ends too early. They are known
+    # from the place where the first wrong field begins to differ.
+    for name, whole, seen_at in (
+        ("another-store", transaction(2, link(A), 1, OTHER_STORE)[:R], 32),
+        ("another-parent", transaction(2, link(C), 1)[:R], 49),
+        ("another-transaction", record(FRAME, 3, link(A), 3, 0, 1), 81),
+        ("wrong-frame-first", record(FRAME, 3, link(A), 2, 1, 1), 89),
+        ("commit-without-frames", record(COMMIT, 3, link(A), 2, 0, 1), 5),
+        ("damaged-digest", flip(B[:R], 8 * 96), 97),
+        ("a-later-mark", record(FRAME, 3, link(A), 2, 0, 2), 40),
+    ):
+        for size in range(seen_at, R):
+            yield refused(f"cut-tail-{name}-{size}", [A + whole[:size]], AT_A, A)
+    second = B[:R]
+    for name, whole, seen_at in (
+        ("another-transaction", record(FRAME, 4, link(second), 3, 1, 1), 81),
+        ("count-wrong", record(COMMIT, 4, link(second), 2, 2, 1), 89),
+    ):
+        for size in range(seen_at, R):
+            yield refused(f"cut-second-{name}-{size}", [A + second + whole[:size]], AT_A, A)
     for name, wrong in (
         ("other-parent", transaction(2, link(C), 1)),
         ("other-store", transaction(2, link(A), 1, OTHER_STORE)),
@@ -699,7 +722,15 @@ NO_STORE = ("ABSENT", "UNFINISHED")
 CLOSED = ("REFUSE", *NO_STORE)
 
 
-def observe(recovery, omit=()):
+def without_frontier(state, omit=()):
+    """A wrong recovery that leaves no frontier, for use after an interruption."""
+    action, steps = recover(state, omit)
+    if action not in CLOSED:
+        steps.append(("frontier lost", dict(steps[-1][1], floor={"cache": b"", "disk": b"", "name": "kept"})))
+    return action, steps
+
+
+def observe(recovery, omit=(), resumed=None):
     """Runs a recovery on every case, again on what it left, again after a
     power loss, and again after an interruption at each of its steps. Where
     there is no store, it also creates one and interrupts that."""
@@ -711,10 +742,12 @@ def observe(recovery, omit=()):
         interrupted, runs = {}, 0
         for step, reached in steps[:-1]:
             for image in broken_off(reached):
-                second, last_steps = recovery(image, omit)
+                second, last_steps = (resumed or recovery)(image, omit)
                 end = last_steps[-1][1]
-                lasting = [shown(i) for i in power_losses(end)] == [shown(end)]
-                outcome = [second, log_of(end), [a.hex() for a, _ in end["aside"]], lasting]
+                third, once_more = recovery(end, omit)
+                outcome = {"action": second, "after": shown(end), "again": third,
+                           "after_again": shown(once_more[-1][1]),
+                           "after_power_loss": [shown(i) for i in power_losses(end)]}
                 interrupted[json.dumps(outcome)] = outcome
                 runs += 1
         created = []
@@ -736,10 +769,37 @@ def raw(rows):
     return json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("ascii")
 
 
+def without_empty(segments):
+    """The segments as a key, without empty ones at the end."""
+    kept = list(segments)
+    while kept and not kept[-1]:
+        kept.pop()
+    return tuple(kept)
+
+
+def resumed_well(seen, end, history, tails, frontiers):
+    """Whether what a recovery left after an interruption is as good as what
+    an uninterrupted one leaves. A power loss may have taken what was never
+    acknowledged, so the log may be shorter than in `end`."""
+    segments, floor, aside = read(seen["after"])
+    log, whole = "".join(filter(None, segments)), "".join(filter(None, read(end)[0]))
+    return (
+        seen["action"] not in CLOSED and seen["again"] == "OPEN"
+        and log.startswith(history) and whole.startswith(log)
+        # The frontier that belongs to this log, by how the cases were built.
+        and floor == frontiers.get(without_empty(segments))
+        and read(seen["after_again"]) == read(seen["after"])
+        and seen["after_power_loss"] == [seen["after"]]
+        and all(a in aside for a in tails)
+        and all(whole.startswith(log + a) or any(t.startswith(a) for t in read(end)[2]) for a in aside))
+
+
 def adapt(rows, subject=None):
     """Compares the observations with the cases as they were built. This code
     is trusted: Axio evaluates its claims and never sees a log."""
     expected = {name: rest for name, *rest in cases()}
+    frontiers = {without_empty(read(shown(after))[0]): after["floor"]["cache"].hex()
+                 for _, _, action, after in expected.values() if action not in CLOSED}
     laws = dict.fromkeys(LAWS, True)
     laws["inventory"] = [row["case"] for row in rows] == list(expected)
     for row in rows:
@@ -760,14 +820,12 @@ def adapt(rows, subject=None):
         # on the disk. If a failed sync had left a gap on the disk, a power
         # loss before the segment was written again ends in a refusal.
         tails = [a for a, _ in end["aside"] if any(f and f[1].endswith(a) for f in row["before"]["segments"])]
-        for second, log, aside, lasting in row["interrupted"]:
-            if second == "REFUSE" and row["case"].endswith("-gap"):
+        for seen in row["interrupted"]:
+            if seen["action"] == "REFUSE" and row["case"].endswith("-gap"):
                 continue
-            if second == "UNFINISHED" and row["before"]["floor"][1] == UNFINISHED.hex():
+            if seen["action"] == "UNFINISHED" and row["before"]["floor"][1] == UNFINISHED.hex():
                 continue  # its creation was not finished on the disk
-            laws["interruption"] &= (
-                second not in CLOSED and lasting and log.startswith(history)
-                and log_of(after).startswith(log) and all(a in aside for a in tails))
+            laws["interruption"] &= resumed_well(seen, end, history, tails, frontiers)
         # A creation that stops leaves no store, or an empty one.
         for step, decisions, _ in row["created"]:
             laws["interruption"] &= set(decisions) <= {*NO_STORE, "OPEN"}
@@ -822,7 +880,7 @@ def wrong_recoveries():
     yield "does-not-sync-the-parent", recover, ("parent",), fails("durability", "interruption")
     yield "cuts-without-a-copy", recover, ("copy",), fails("preservation", "durability", "interruption")
     yield "trusts-a-copy-it-finds", recover, ("copy again",), fails("durability", "interruption")
-    yield "ignores-the-mark", recover, ("mark",), fails(*decides, "durability")
+    yield "ignores-the-mark", recover, ("mark",), fails(*decides, "durability", "interruption")
     yield "like-v1", recover_like_v1, (), fails(*decides, "ack-floor", "durability")
 
 
@@ -961,6 +1019,8 @@ def main(argv):
     }
     for name, recovery, omit, expected in wrong_recoveries():
         receipts[name] = judge(name, adapt(observe(recovery, omit)), expected)
+    name = "loses-the-frontier-after-an-interruption"
+    receipts[name] = judge(name, adapt(observe(recover, (), without_frontier)), fails("interruption"))
     for name, bundle, expected in wrong_evidence(rows):
         receipts[name] = judge(name, bundle, expected)
     files["control-receipts.json"] = canonicalize_bytes(receipts)

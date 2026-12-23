@@ -3,20 +3,47 @@
 
 # How the file-aperture contract names files
 
-- **Status:** Proposed. **Not accepted and not implemented.** The owner accepts or amends it under flyingrobots/echo#1770. Nothing here describes what Echo does unless it says "today".
-- **Date:** 2026-12-23
+- **Status:** Accepted by the owner under flyingrobots/echo#1770, [with amendments](#the-owners-ruling). **Not implemented.** Nothing here describes what Echo does unless it says "today".
+- **Date:** Proposed, amended and accepted on 2026-12-23
 - **Depends on:** [File aperture](../topics/FileAperture.md), and [action validity across ticks](../topics/GeneratedRules.md#action-validity-across-ticks).
 - **Related:** [The direct read of one atom](one-admission-path.md#the-direct-read-of-one-atom), and [ADR 0024](../adr/0024-anchored-node-creation-from-absence.md), whose creation program this adds a program beside.
 
-## Recommendation
+## The owner's ruling
+
+The owner accepted this record on 2026-12-23. He ruled (a) on decisions 1 to 3 and 5 to 7, (b) on decision 4 and (c) on decision 8, [listed below](#the-decisions), with these amendments:
+
+> Preserve binding generations across removal and recreation. Prevent stale operations from affecting replacement files. Require atomic replacement with appropriate preconditions on every affected binding and content revision.
+>
+> Add the missing historical-read task, including basis-relative authority. Preserve existing unnamed workspace content and identities pending an explicit migration decision. Proceed with the naming design and show me the resulting issue drafts as proposed.
+
+He added:
+
+> A stale operation against `foo` must not accidentally apply to a completely different file that subsequently acquired the name `foo`.
+>
+> A replacement must validate the expected destination binding and the appropriate content revision before committing.
+>
+> Historical observation must respect the requested causal basis and applicable authority.
+>
+> Explicitly amend C009 and preserve the meaning and identity of existing grants.
+
+| Amendment                      | Where it is worked in                                                                                                                             |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Binding generations            | [The generation of a name](#the-generation-of-a-name)                                                                                             |
+| Stale operations               | [Operations from before a name was made again](#operations-from-before-a-name-was-made-again)                                                     |
+| Preconditions on a replacement | [What each change affects](#what-each-change-affects), and [a save of a file and a save at a name](#a-save-of-a-file-and-a-save-at-a-name)        |
+| Historical reads               | [Reading the past](#reading-the-past)                                                                                                             |
+| Unnamed content                | [Files without names](#files-without-names)                                                                                                       |
+| Ruling C009                    | [What generic core needs](#what-generic-core-needs), and [the amendment itself](one-admission-path.md#amendment-of-2026-12-23-the-label-discover) |
+
+## The design
 
 **Each name is one record. One new fixed runtime operation decides a change to at most three records, all or nothing.** A name's record stays when the name is vacated, and says that it holds nothing. A file's record stays when the file is removed, keeps its content, and is marked as ended.
 
-Creation and rename need the new operation in any shape that links a new file to the state root. A removal needs it [in this design](#why-a-removal-writes-the-name). So it comes before all three. A prototype of it works (P12 to P16).
+Creation and rename need the new operation in any shape that links a new file to the state root. A removal needs it [in this design](#why-a-removal-writes-the-name). So it comes before all three. A prototype of it works (P12 to P18).
 
 ## What the runtime does today
 
-Everything here was read or run at `0a6a1eb41`. Paths are under `crates/warp-core/src/` unless they say otherwise. P1 to P16 are throwaway tests, described under [Evidence](#evidence). Three terms:
+Everything here was read or run at `0a6a1eb41`. Paths are under `crates/warp-core/src/` unless they say otherwise. P1 to P18 are throwaway tests, described under [Evidence](#evidence). Three terms:
 
 - **Atom:** the typed bytes that a node, which is one record, holds.
 - **Causal site:** Echo's own identity for a file's content, whatever the file is called.
@@ -44,7 +71,7 @@ Everything here was read or run at `0a6a1eb41`. Paths are under `crates/warp-cor
 | An authored effect                        | Any unrelated commit refuses it, and a file above 64 KiB does not fit in it. Fixing both is more work than the fixed operation.                                                                                                                                                                                                             |
 | Each file's record says which name it has | Writing the file's record alone would move it, so an ordinary rename needs no new operation. A rename over another file does, because it ends that file in the same step. Nothing links a new file to the root.                                                                                                                             |
 
-What speaks against the recommendation: it gives the runtime a wider kind of write, and it leaves a record behind for every name and file that ever existed, with the content of each file. The state root is computed over them all.
+What speaks against the design: it gives the runtime a wider kind of write, and it leaves a record behind for every name and file that ever existed, with the content of each file. The state root is computed over them all.
 
 ## The records
 
@@ -62,12 +89,12 @@ flowchart LR
 An arrow is an edge that is made with the record it leads to and never changes. It keeps the record under the state root and says nothing else. **What a name holds is in its record, and only there.** After a rename a file is still linked from the name it was created under.
 
 - **A name** is a label in a group: 1 to 1,024 bytes that the contract compares and does not interpret. What a separator, `..` or letter case means is the host's to present.
-- **A name's record** is identified by its group and label. It holds the label, what the name leads to (a file, a group or nothing), and a counter that every write increases. So no state of it ever returns.
+- **A name's record** is identified by its group and label. It holds the label, what the name leads to (a file, a group or nothing), and its [generation](#the-generation-of-a-name).
 - **A file** is a causal site. The identity of a new one is derived from the operation ID, which is never used for two inputs. So a retry names the same file, and two proposals never do.
-- **A file's record** holds the content and nothing else, as today. A file is ended by giving its node another type, which is final. The content stays where it is and can be read by its causal site. That reading says that the file has ended, and gives no basis ([decision 8](#decisions-for-the-owner)).
+- **A file's record** holds the content and nothing else, as today. A file is ended by giving its node another type, which is final. The content stays where it is and can be read by its causal site. That reading says that the file has ended, and gives no basis ([decision 8](#the-decisions)).
 - **A group** is what a directory becomes. The names in it are linked from the name that holds it, and those in the root group from the worldline's root. It never ends.
 
-The three identities stay apart. The file is the logical content. The name's record is the namespace binding. A `FileSiteBinding` joins a mount's host object to a file and is private to that mount (flyingrobots/echo#1767, flyingrobots/echo#1768). No change to a name declares, moves or ends one. An observation of host material never makes, moves or ends a name.
+The three identities stay apart. The file is the logical content. The name's record is the namespace binding. A `FileSiteBinding` joins a mount's host object to a file and is private to that mount. Ending one and moving one exist since flyingrobots/echo#1767 and flyingrobots/echo#1768, in the in-memory reference and not in the runtime binding ([binding lifetimes](../topics/FileAperture.md#binding-lifetimes)). No change to a name declares, moves or ends one. A host whose file sites are paths therefore moves its own binding after a rename, which makes its own older bases stale. Other mounts' bases are not touched. An observation of host material never makes, moves or ends a name.
 
 **No file has two names.** A creation gives a new file its one name. A rename takes the name away where it gives another. A removal and a replacement take it away and end the file. No request gives an existing file a further name, or gives an ended file a name again. The aperture crate keeps this rule, because the runtime does not know what the records mean.
 
@@ -84,22 +111,77 @@ One request can carry tokens from different reads: a workspace sees a name when 
 | Changes to the format          | Up to three coordinates in an operation, each with its own rule | An envelope around all content, and a new genesis version                                                                                                                                                                                           | None for content                                                                                         |
 | Receipt of an identical save   | As today                                                        | It would carry a token for a read nobody made. The binding builds it from the submitted coordinate (`crates/echo-file-aperture-runtime/src/runtime.rs:364`, `aperture.rs:349-353` there), so the read's coordinate would have to travel as evidence | As today                                                                                                 |
 
-**The third is recommended.** Every request has at most one content basis, so one coordinate is enough. The content is the operation's first record, and today's rule covers it: P16 shows that content which was changed and restored is refused, that an unrelated commit does no harm, and that a name may have been read later than the content. The coordinate then vouches for the content only, and is no evidence of when the name was read. A request without a content basis uses the current coordinate. A name's old digest is refused as `PreconditionMismatch` (P10), which the binding already reports as stale (`runtime.rs:344` there). Content proposals stay exactly as they are.
+**The design uses the third.** Every request has at most one content basis, so one coordinate is enough. The content is the operation's first record, and today's rule covers it: P16 shows that content which was changed and restored is refused, that an unrelated commit does no harm, and that a name may have been read later than the content. The coordinate then vouches for the content only, and is no evidence of when the name was read. A request without a content basis uses the current coordinate. A name's old digest is refused as `PreconditionMismatch` (P10), which the binding already reports as stale (`runtime.rs:344` there). Content proposals stay exactly as they are.
+
+### The generation of a name
+
+Every write of a name's record increases its generation: each creation, removal, replacement by a new file, and rename to or from it. The generation is in the record and so in its digest. A name's basis is a basis for one generation, and "held F" or "held nothing" at another generation is another basis.
+
+It is kept for as long as the worldline is. No request deletes a name's record, and a name that is made again continues its record and its count. It is under the state root and recovers with it. If vacant records are ever dropped, which nothing here does, their generations have to be kept some other way.
+
+It is not a `FileBindingVersion`. That one counts the bindings of a causal site to host file sites, belongs to one aperture, and starts again when an aperture without storage does.
+
+### Operations from before a name was made again
+
+`foo` holds F at generation 1. F is removed, which is generation 2. `foo` is then made again with a new file G at generation 3. G may hold the same bytes as F. P17 submits each of these at that point, and G, its content and `foo` stay as they are.
+
+| Operation, and its basis                                | Why it cannot reach G                                                              |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| A save of F                                             | It names F, which has ended. It is stale.                                          |
+| A save at `foo`, on generation 1 and F's content        | F has ended, and the generation is another. Stale.                                 |
+| A removal of `foo`, on generation 1 and F's content     | The same.                                                                          |
+| A replacement of F by a new file, on the same           | The same.                                                                          |
+| A rename of `foo` to another name, on generation 1      | The generation is another. Stale.                                                  |
+| A rename of another file over F at `foo`, on the same   | F has ended, and the generation is another. Stale.                                 |
+| A creation at `foo`, on the vacancy of generation 2     | The generation is another. Stale, also when `foo` is vacant again at generation 4. |
+| A rename of another file to the free `foo`, on the same | The same.                                                                          |
+
+Four more do not depend on the generation:
+
+- **An operation that was decided before** gets its first receipt again, and nothing is decided.
+- **One that was in the log undecided** at a crash is decided at the next open by the same conditions.
+- **A save through a host binding.** If the host now binds its file site to G, a token of F is a token of another causal site and is refused (`crates/echo-file-aperture-runtime/src/aperture.rs:257`). If F was renamed instead of removed, the save goes to F under its new name and never to G.
+- **A read of the past** at generation 1 answers with F.
 
 ## The changes
 
 Each is one request with one operation ID, and one commit or none. "Name basis" and "content basis" are tokens of a reading. In every row an unknown token is `Obstructed` as an unknown basis, a missing capability is `Obstructed` as a policy denial, and a rival in the same Tick can be a footprint conflict instead of a stale basis. A request that names one name twice, or removes, renames or replaces a group, is malformed.
 
-| Change                          | Basis                                                    | Request                                | Refused as stale when                                                             | Recovery shows                                            |
-| ------------------------------- | -------------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| Creation                        | The name held nothing                                    | Name, bytes or "a group"               | The name was written since, also with identical bytes, also if it is vacant again | The name with the new file and its bytes, or neither      |
-| Removal                         | The name held file F, and F's content                    | Name                                   | The name was written, or F was saved                                              | The name holds nothing and F has ended, or both as before |
-| Replacement that keeps the file | F's content                                              | The content proposal that exists today | F was saved, or has ended                                                         | The new bytes or the old                                  |
-| Replacement by a new file       | The name held F, and F's content                         | Name, bytes                            | The name was written, or F was saved                                              | The name with the new file and F ended, or both as before |
-| Rename to a free name           | The old name held F, the new one held nothing            | Both names                             | Either name was written                                                           | F under exactly one of the two names                      |
-| Rename over file T              | The old name held F, the new one held T, and T's content | Both names                             | Either name was written, or T was saved                                           | F under the new name and T ended, or all three as before  |
+| Change                    | Basis                                                    | Request                                | Refused as stale when                                                             | Recovery shows                                            |
+| ------------------------- | -------------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| Creation                  | The name held nothing                                    | Name, bytes or "a group"               | The name was written since, also with identical bytes, also if it is vacant again | The name with the new file and its bytes, or neither      |
+| Removal                   | The name held file F, and F's content                    | Name                                   | The name was written, or F was saved                                              | The name holds nothing and F has ended, or both as before |
+| Save of a file            | F's content                                              | The content proposal that exists today | F was saved, or has ended                                                         | The new bytes or the old                                  |
+| Save at a name            | The name held F, and F's content                         | Name, bytes                            | The name was written, or F was saved                                              | The new bytes or the old                                  |
+| Replacement by a new file | The name held F, and F's content                         | Name, bytes                            | The name was written, or F was saved                                              | The name with the new file and F ended, or both as before |
+| Rename to a free name     | The old name held F, the new one held nothing            | Both names                             | Either name was written                                                           | F under exactly one of the two names                      |
+| Rename over file T        | The old name held F, the new one held T, and T's content | Both names                             | Either name was written, or T was saved                                           | F under the new name and T ended, or all three as before  |
 
 A committed receipt names the file and carries a new basis for each name it wrote.
+
+### What each change affects
+
+The owner requires a precondition on every binding and every content revision a change affects. Each is checked in the commit that makes the change.
+
+| Change                    | Bindings affected                               | Content revisions affected        | Preconditions                                                       |
+| ------------------------- | ----------------------------------------------- | --------------------------------- | ------------------------------------------------------------------- |
+| Creation                  | The name                                        | None. The file is new             | The name's generation. The new file's record is absent              |
+| Removal                   | The name                                        | F ends                            | The name's generation, F's content                                  |
+| Save of a file            | None. It names a file and no name               | F's                               | F's content                                                         |
+| Save at a name            | The name is the destination, and is not written | F's                               | The name's generation, F's content                                  |
+| Replacement by a new file | The name                                        | F ends                            | The name's generation, F's content. The new file's record is absent |
+| Rename to a free name     | Both names                                      | None. F's content does not change | Both generations                                                    |
+| Rename over file T        | Both names                                      | T ends                            | Both generations, T's content                                       |
+
+A rename does not check that F is live. It need not, because every change that ends a file also writes the name that held it, so the old name's generation would be another. By decision 3 it does not check F's content either.
+
+### A save of a file and a save at a name
+
+A save of a file carries no name, so it has no destination binding to validate. A program that writes through a file it has open makes one. By decision 3, a rename does not refuse it.
+
+A program that puts new content at a path has a destination. By the amendment that is a save **at a name**, or a replacement by a new file, and it carries the name's basis. In the example of decision 3, A opened `x` and B renamed it to `y`. If A now replaces `x`, the request is refused as stale and nothing goes to `y`. If A writes through the open file, the save goes to F at `y`. P18 shows both.
+
+**A host has to propose what the program asked for.** It must not turn a replacement at a path into a save of a file to avoid the refusal. The contract offers no request that names a name and leaves its basis out.
 
 ### The cases by name
 
@@ -117,13 +199,29 @@ A committed receipt names the file and carries a new basis for each name it wrot
 
 A removal can be built from what exists: compare-and-set the file to bytes that say it has ended, and observe the name. P9 shows that this is refused after a rival save or rename, conflicts with either in one Tick, and recovers. The name then still leads to the ended file, and reads as vacant.
 
-It is not recommended, because the name's basis stays valid. A rename on a basis from before the removal still commits (P11). Over a file T, it would end T in favour of a file that is gone. To prevent that, a rename would have to depend on F as well, and a save of F would then refuse it. Listing names would also load each file's record, content included. It would also write over the content that flyingrobots/echo#1773 wants readable, or write it again inside an envelope. With both records written, the name's record answers alone, and every older basis ends by itself. The price is that flyingrobots/echo#1773 waits for the new operation.
+The design does not do that, because the name's basis stays valid. A rename on a basis from before the removal still commits (P11). Over a file T, it would end T in favour of a file that is gone. To prevent that, a rename would have to depend on F as well, and a save of F would then refuse it. Listing names would also load each file's record, content included. It would also write over the content that flyingrobots/echo#1773 wants readable, or write it again inside an envelope. With both records written, the name's record answers alone, and every older basis ends by itself. The price is that flyingrobots/echo#1773 waits for the new operation.
 
 ### What a denial tells
 
 **Authority is decided first, for the whole request.** A caller needs the capability to discover for every name in it and the capability to propose, before any name, group, token or operation ID is looked up. If one is missing there is one denial, which does not say which. Otherwise a caller who may only propose could learn that a name is vacant: a token derived like `FileBasisToken::derive` (`crates/echo-file-aperture/src/lib.rs:335`) can be computed, and "stale" and "unknown" are different answers. Today the binding looks up the operation ID, the site and the token first (`crates/echo-file-aperture-runtime/src/aperture.rs:232-263`), and the runtime decides authority at admission. That order has to change.
 
+**A name's record is not file content.** Core sees a vacant name as a present record, and what the name leads to is in the record's content. So the labels of a grant do not carry over by themselves: under `Discover` alone core would say "present" for a name that holds nothing, and under `ReadAtoms` alone it would hand out a record that says "nothing". The aperture translates. It asks core whether the caller's grant discovers the name's record, then reads the record on its own authority, and answers with a file, a group or nothing, and the basis. A caller without `Discover` gets the denial, also with `ReadAtoms`. The file's content still needs `ReadAtoms` for the file's record. Core's own read under a grant is for the trusted host, and a host must not pass a name's record on through it.
+
 A listing leaves out what its caller may not discover, with no count and no error. It is a reading and never a basis: "nothing else is in this group" cannot be proposed on. Answers are equal, and the time they take may differ, as for the direct read.
+
+### Reading the past
+
+Every read above is of the current state. A historical read names a coordinate of the worldline and answers for that coordinate and no other: what a name held then, or a file's content then. It gives no basis to propose on.
+
+- **The basis.** The answer names the coordinate it was made at. If the log does not hold what is needed to rebuild that state, the read fails and says so. It never answers with the nearest state it has. Core can rebuild a worldline at a tick (`provenance_store.rs:2196`), and nothing offers that under a grant.
+- **The authority.** It is decided first, for the coordinate that is asked for. Authority over the current state is not authority over the past, and a name or file that is visible now says nothing about what was there before. `ReadAtoms` opens only the current state today. Letting it open the past as well would change what grants that exist mean, so the past needs an authority of its own. The topic already lists the authority to inspect historical evidence apart from the others. How a grant states it, and for which coordinates, is for the owner to decide in the task for it.
+- **A denial** is the same for a coordinate that does not exist, one that is out of scope, and a record that was absent.
+
+### Files without names
+
+The files of an aperture that exists today have content and causal sites and no names. They keep both. They are read and saved as today.
+
+Nothing names them silently: not opening the aperture, not a path the host knows, not equal bytes. Nothing makes them again under a name either. A creation at the path of such a file would do that, because Echo sees a vacant name. So **an aperture has names only if its genesis says so**, and one without them refuses every request that carries a name, with a reason that says why. Giving names to such an aperture is an explicit later decision of the owner.
 
 ### After a crash
 
@@ -148,8 +246,9 @@ P14 shows it for the prototype: an injected failure at each of the four frames o
 | Replace | The record has the fixed types and the expected digest                  | The atom                                                              |
 | Put     | The record is in the state the invocation names: absent, or this digest | As for create, or as for replace                                      |
 | End     | The record has the fixed types and the expected digest                  | Another fixed node type. The atom stays                               |
+| Keep    | The record has the fixed types and the expected digest                  | Nothing                                                               |
 
-"Put" is a compare-and-set in which absence is a state. With it a fresh name and a vacated one need no separate packages, and there are six instead of nine. **Core does not know that a name is vacant.** "Put" would also replace a name that still holds a file, and that file would lose its name without being ended. So the aperture has to check that the token it was given stands for a vacant name before it submits. A file is always created by "create", so no package can overwrite one by mistake. Each package is still one closed law, as ADR 0024 requires.
+"Put" is a compare-and-set in which absence is a state. With it a fresh name and a vacated one need no separate packages, and there are seven. **Core does not know that a name is vacant.** "Put" would also replace a name that still holds a file, and that file would lose its name without being ended. So the aperture has to check that the token it was given stands for a vacant name before it submits. A file is always created by "create", so no package can overwrite one by mistake. Each package is still one closed law, as ADR 0024 requires.
 
 | Package               | Slots                                                   |
 | --------------------- | ------------------------------------------------------- |
@@ -157,6 +256,7 @@ P14 shows it for the prototype: an injected failure at each of the four frames o
 | Create a group        | Put the name                                            |
 | Remove                | End the file, replace the name                          |
 | Replace by a new file | End the old file, replace the name, create the new file |
+| Save at a name        | Replace the file's content, keep the name               |
 | Rename                | Replace the old name, put the new one                   |
 | Rename over a file    | End the file that loses its name, replace both names    |
 
@@ -167,17 +267,21 @@ A content proposal keeps today's compare-and-set.
 - **The edge.** The footprint reads the parent's node, and writes the edge and the outgoing range of the parent and the edge's type. The range must be declared, because it is how a reader of the range learns of an insertion. Two writes of one range conflict (`footprint.rs:419`). So each edge gets a type derived from the record it leads to, and each range has at most one member. P8 shows both: with one shared type one of two creations gets a conflict, and with a type each both commit, also beside a write to the parent's atom. The node of the parent is not declared as written. The guard for native rules asks for that (`footprint_guard.rs:231-240`), and authored effects do not (`edict_effects/derive.rs:169-185`). It would make all creations in one group conflict. The price is that no single range holds a whole group. A listing reads all edges of the parent in one state, which is enough because it is never a basis. No reader misses a creation in its own Tick today. A native rule never shares a commit with an operation (`head_inbox.rs:1235`), and an effect declares the ranges it reads. One check of an effect covers all edges of a node, for a content-addressed one it adopts (`edict_effects/derive/checks.rs:115`). So a package must not name a content-addressed type as its parent's.
 - **Refusals.** A digest that does not match, an observation that changed, and a node of the ended type are all stale. Today the binding reports the last two as faults (`crates/echo-file-aperture-runtime/src/runtime.rs:347`).
 
-**2. A read that can answer "absent" and names the node's type.** The type tells that a file has ended. A grant gains a capability to discover a record. Under it a read of a covered key says that the record is absent and names the basis. Without it the answer stays `Denied`. A grant for a whole worldline already covers records created later (`echo_operation/bounded_read_grant.rs:76`). The format allows at most one capability label today (`:34` and `:43` there), so this needs a second version of the format. It also amends ruling C009, which fixes [what a read grant holds and how it is checked](one-admission-path.md#the-bounded-read-grant-read-capability-and-authorized-aperture).
+**2. A read that can answer "absent" and names the node's type.** The type tells that a file has ended. A grant gains a second capability label, `Discover`. Under it a read of a covered key tells whether the record is present or absent, and names the basis. `ReadAtoms` gives the content and tells of no absence: without `Discover` that answer stays `Denied`, as today. A grant without capabilities confers none. A grant for a whole worldline already covers records created later (`echo_operation/bounded_read_grant.rs:76`).
+
+The label joins the format that exists, and there is no second version. That format is an array of labels, limited to one today (`:34` and `:43` there). Raising the limit to two leaves every existing grant with its bytes, its identity and its meaning. A host that does not know the label refuses the grant. This amends ruling C009, which fixes what a read grant holds. [The amendment](one-admission-path.md#amendment-of-2026-12-23-the-label-discover) is recorded with that ruling.
 
 Both are stated in records, node types, atoms, edges, keys and grants. Neither mentions a file, name, path, directory or mode.
 
-## Decisions for the owner
+## The decisions
 
-|     | Question                                                   | Options and consequences                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Recommendation                                                                                                                                                                       |
+The options are as the owner saw them. The last column is his ruling. The amendments narrow two of them: a save at a name carries the name's basis, whatever decision 3 (a) says of a save by replacement, and the capability of decision 7 joins the present grant format.
+
+|     | Question                                                   | Options and consequences                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Ruled                                                                                                                                                                                |
 | --- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 1   | Which shape?                                               | **(a)** One record for each name, with the new operation. **(b)** One record for each directory: false conflicts, and a creation needs the operation anyway. **(c)** Effects: unrelated commits refuse them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | (a)                                                                                                                                                                                  |
 | 2   | What does a removal depend on?                             | **(a)** The name and the content: it never wins over a save it did not see, and a later save is refused. **(b)** The name alone: cheaper, and it can hide a save (P6).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | (a), as flyingrobots/echo#1773 asks                                                                                                                                                  |
-| 3   | Do a rename and a save of the same file affect each other? | **(a)** No. B renames `x` to `y`, then A saves "x" by replacement, and the save goes to F, which is now at `y`. Nothing is lost, and `x` stays vacant although A just saved it. **(b)** Yes: each makes the other stale, and work is refused that loses nothing. **(c)** The save may carry the name's basis. Then the rename refuses it, and A learns of it. WARP DRIVE would ask for this, for a program that opens and saves by path. Today's observation is enough when the name was read no later than the content (P9).                                                                                                                                                                                                                                                                     | (a), and (c) when a host asks for it                                                                                                                                                 |
+| 3   | Do a rename and a save of the same file affect each other? | **(a)** No. B renames `x` to `y`, then A saves "x" by replacement, and the save goes to F, which is now at `y`. Nothing is lost, and `x` stays vacant although A just saved it. **(b)** Yes: each makes the other stale, and work is refused that loses nothing. **(c)** The save may carry the name's basis. Then the rename refuses it, and A learns of it. WARP DRIVE would ask for this, for a program that opens and saves by path. Today's observation is enough when the name was read no later than the content (P9).                                                                                                                                                                                                                                                                     | (a). For a save at a name the amendment requires (c)                                                                                                                                 |
 | 4   | Does Echo hold directories?                                | **(a)** Not at all: a label is a whole path. Then `a` and `a/b` can both be files, which no mount can show. **(b)** As groups that can be made and listed, and not removed, renamed or replaced. **A name that holds a group can never hold a file again.** When two workspaces both create `docs`, the second is refused, and has to propose everything beneath it again, in the first one's group. **(c)** Fully. That needs "this group is empty" and "this move makes no cycle" as conditions, which nothing here provides.                                                                                                                                                                                                                                                                   | (b)                                                                                                                                                                                  |
 | 5   | Does Echo hold modes and symbolic links?                   | **(a)** Refuse both for now. A host has to report what it cannot propose, such as a lost executable bit. Both can come later without a migration: a mode as a record beside the file, whose absence means "not stated", and a symbolic link as one more thing a name can lead to. **(b)** Add them now, with a meaning somebody has to define.                                                                                                                                                                                                                                                                                                                                                                                                                                                    | (a)                                                                                                                                                                                  |
 | 6   | Can a caller replace a file by a new one in one decision?  | **(a)** Yes. It is how a caller chooses a new identity explicitly. **(b)** No: removal, then creation, and a rival can take the name in between.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | (a)                                                                                                                                                                                  |
@@ -187,14 +291,14 @@ Both are stated in records, node types, atoms, edges, keys and grants. Neither m
 ## Not settled here
 
 - **The prototype has no form of its own.** It travels inside the bytes of today's operation. Its canonical form, packages, admission and budget rules are not tried, and neither is the "put" slot as one kind.
-- **History.** flyingrobots/echo#1773 and flyingrobots/echo#1774 ask that a file's history stays readable. Its evidence is kept. A granted read of an earlier revision does not exist and is not proposed here.
+- **History.** flyingrobots/echo#1773 and flyingrobots/echo#1774 ask that a file's history stays readable. Its evidence is kept. A granted read of an earlier revision does not exist yet. [Reading the past](#reading-the-past) says what it has to keep, and how a grant states authority over the past is open.
 - **Growth.** Nothing drops a vacant name, or an ended file and its content. No bound is stated, and the cost in the state root was not measured.
 - **Authority to propose is as wide as the grant.** Admission compares a grant's identity (`echo_operation.rs:5420`), and does not ask which record a proposal writes.
-- **Apertures that exist** have files and no names. Whether they are given names or created again is open. Their content needs no change.
+- **How [files without names](#files-without-names) get names**, if they do.
 
 ## Evidence
 
-The tests are in no branch. They were run at `0a6a1eb41` in a separate worktree, and all passed. They drive a trusted runtime host. P1 to P11 run on core as it is, except P8, which adds an edge to a creation. P12 to P16 run a prototype of the new operation, about 250 lines in `echo_operation.rs`, its evaluator and one new file. Settlement and recovery needed no change. P7 runs below the host.
+The tests are in no branch. They were run at `0a6a1eb41` in a separate worktree, and all passed. They drive a trusted runtime host. P1 to P11 run on core as it is, except P8, which adds an edge to a creation. P12 to P18 run a prototype of the new operation, about 260 lines in `echo_operation.rs`, its evaluator and one new file. Settlement and recovery needed no change. P7 runs below the host.
 
 |          | Shows                                                                                                                                                                                                                                       |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -210,5 +314,7 @@ The tests are in no branch. They were run at `0a6a1eb41` in a separate worktree,
 | P14      | [What a stop leaves](#after-a-crash)                                                                                                                                                                                                        |
 | P15      | The rename of P13 with T ended by its type: T's content is kept and recovers, and a later save of T is refused                                                                                                                              |
 | P16      | [One coordinate, from the content](#how-long-a-basis-holds)                                                                                                                                                                                 |
+| P17      | [The eight stale operations](#operations-from-before-a-name-was-made-again), each refused, with records and state root unchanged                                                                                                            |
+| P18      | [A save at a name](#a-save-of-a-file-and-a-save-at-a-name) is refused after a rename and conflicts with one in the same Tick. A save of the file commits after it                                                                           |
 
 Tests in the repository that show the rest: `a_restored_value_does_not_corroborate_its_origin_and_recovery_agrees` and `filesystem_wal_recovers_a_create_from_absence_commit` in `crates/warp-core/tests/executable_operation_pipeline_tests.rs`, `a_deferred_effect_on_an_old_parent_is_refused_stale` in `trusted_runtime_host/effect_tick_tests.rs`, and `after_a_failed_sync_the_live_host_and_the_next_one_read_different_bytes` in `trusted_runtime_host/granted_read_tests.rs`.

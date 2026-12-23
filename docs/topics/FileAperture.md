@@ -5,7 +5,7 @@
 
 **Status:** Current boundary and accepted contract. The contract in [The accepted contract](#the-accepted-contract) is decided and implemented in part; [What exists today](#what-exists-today) says which part.
 **Depends on:** [WARP optics](WarpOptics.md) for what a reading is, and [Obstructions](Obstructions.md) for what a typed refusal is.
-**Related:** [Runtime constellation](RuntimeConstellation.md) owns the ownership map this page's boundary sits in, and the condition that retires the WARP DRIVE scaffold. [How the file-aperture contract names files](../architecture/file-names.md) is a proposed design for names, which is not accepted and not part of this contract.
+**Related:** [Runtime constellation](RuntimeConstellation.md) owns the ownership map this page's boundary sits in, and the condition that retires the WARP DRIVE scaffold. [How the file-aperture contract names files](../architecture/file-names.md) is the accepted design for names. It is not implemented, and nothing on this page describes it as current.
 
 A file aperture lets a host that works in files read content Echo holds as causal history, and propose changes to it. The host sees files, bytes and saves. Echo sees sites, readings and admitted operations. This page records how one becomes the other.
 

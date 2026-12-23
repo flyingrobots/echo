@@ -3155,6 +3155,16 @@ The work is not free: the grant structure, the paired installer, the worldline p
 
 **Acceptance requirement, with its check.** The implementation must leave `FixedOperation` invocation bytes, policy identities and receipt bytes and identities unchanged. The check: compute fixed-operation invocation and receipt bytes and policy and receipt identities for the existing fixed-operation tests before and after the change and compare, including fixed-operation processing on a host with no bounded-read grant installed, then run the existing focused tests of the files that name `EchoOperationInvocationAdmissionPolicy` (`git grep -l "EchoOperationInvocationAdmissionPolicy" -- crates tests xtask` lists 14 at `4ee5a563`).
 
+### The direct read of one atom
+
+This is not part of ruling C009. It describes a second use of the grant, added for flyingrobots/echo#1752.
+
+`TrustedRuntimeHost::read_atom_under_grant` returns the atom of one node at the frontier of a writer head's worldline, with the evaluation basis a later compare-and-set is made on. It takes the grant by its identity, as an invocation does. The installed policy must admit that identity, and the installed grant must hold `ReadAtoms` and authorize the node by step 4 of [Admission](#admission). Nothing of the runtime's state is looked at before that is decided.
+
+It is beside the bounded read and not a form of it. A `BoundedRead` evaluates an authored program as an Action: a Tick settles it, the log records it, its charge is counted against a semantic budget, and its observation is retained in a bounded cache. The direct read evaluates no program, so it has no charge and no observation. It runs no Tick, and it records and retains nothing. An application result of an authored program is at most 64 KiB, and the direct read returns up to 1 MiB (`MAX_GRANTED_ATOM_READ_BYTES`). It has no commit authority and gives no evidence that a later host could check: what it returns is a basis, which admission and evaluation check when an invocation names it.
+
+Two answers differ from the bounded read's on purpose. A missing `ReadAtoms` is a violation in the evaluation of a bounded read, and an unauthorized aperture is an admission refusal that names the aperture's digest. The direct read answers both with one denial, and gives the same one for a node that does not exist or holds no atom, so the caller learns nothing about the node. Replacing the policy or the grant takes effect on the next direct read, because no read outlives its call.
+
 ## Coverage of a bounded read's atom dependencies (ruling C014)
 
 **Ruling C014 of 2026-11-30, for flyingrobots/echo#1102.** Claude made it under the owner's delegation of 2026-11-30, which covers this decision including K6, after independent counsel (codex) reviewed it in three rounds, the first blind; counsel approved K1, K2, K4 and K5, and its round-3 findings on K3 and K6 are applied as counsel directed. The owner may overrule it. It amends rulings C006 and C007 where marked; it changes no adopted decision O1 to O14 and no ruling the owner made. Code is cited at Echo `66307c28`. The Ambyte specification ("SPEC") is cited at `flyingrobots/amblicit` commit `7e8eb3c070a8de6770248bc2fd544e64be6a2179` ([specification](https://github.com/flyingrobots/amblicit/blob/7e8eb3c070a8de6770248bc2fd544e64be6a2179/docs/SPEC_ambyte-core-semantics-v0.md)).

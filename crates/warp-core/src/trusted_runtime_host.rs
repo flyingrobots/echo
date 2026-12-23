@@ -18,6 +18,9 @@ use thiserror::Error;
 pub(crate) mod direct_seam;
 #[cfg(test)]
 mod effect_tick_tests;
+mod granted_read;
+#[cfg(test)]
+mod granted_read_tests;
 #[cfg(test)]
 mod host_session_tests;
 mod host_sessions;
@@ -25,6 +28,7 @@ mod observation_cache;
 mod observed_context;
 mod retained_strands;
 
+pub use granted_read::{GrantedAtomRead, GrantedAtomReadError, MAX_GRANTED_ATOM_READ_BYTES};
 pub use host_sessions::{
     HostSessionError, HostSessionId, HostSessionState, MAX_LIVE_HOST_SESSIONS,
 };

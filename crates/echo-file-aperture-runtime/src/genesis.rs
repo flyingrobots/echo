@@ -10,12 +10,15 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use echo_file_aperture::{
-    CausalSiteId, FileBindingScope, FileSiteBinding, FileSiteId, FileSiteIdentityPosture,
+    CausalSiteId, FileApertureIncarnation, FileBindingScope, FileSiteBinding, FileSiteId,
+    FileSiteIdentityPosture,
 };
 
 use crate::MAX_CONTENT_BYTES;
 
 const MAGIC: &[u8; 8] = b"ECHOFG01";
+/// Starts the stored record: the name of the store, and then a genesis.
+const RECORD_MAGIC: &[u8; 8] = b"ECHOFR01";
 const DIGEST_LEN: usize = 32;
 
 /// One file site, the causal site it is bound to, and its first content.
@@ -73,6 +76,10 @@ pub enum FileGenesisError {
         /// The length of its content.
         len: usize,
     },
+    /// The stored record is whole and from before a store had a name. This
+    /// version does not read it, and changed nothing.
+    #[error("the stored record has an older format, without the name of the store")]
+    OlderFormat,
     /// The stored record is damaged, or is not one this version reads.
     #[error("the stored record is damaged or has an unknown format")]
     Unreadable,
@@ -128,10 +135,15 @@ impl FileGenesis {
         FileGenesisId(*blake3::hash(&self.body()).as_bytes())
     }
 
-    /// The stored form: a body, and its digest.
-    pub(crate) fn encode(&self) -> Vec<u8> {
-        let mut bytes = self.body();
-        bytes.extend_from_slice(self.id().as_bytes());
+    /// The stored form: the name of the store, the body, and a digest of
+    /// both. The name is no part of the genesis, so nothing that is named
+    /// after a genesis depends on which store holds it.
+    pub(crate) fn encode(&self, store: FileApertureIncarnation) -> Vec<u8> {
+        let mut bytes = RECORD_MAGIC.to_vec();
+        bytes.extend_from_slice(store.as_bytes());
+        bytes.extend_from_slice(&self.body());
+        let digest = blake3::hash(&bytes);
+        bytes.extend_from_slice(digest.as_bytes());
         bytes
     }
 
@@ -155,12 +167,20 @@ impl FileGenesis {
 
     /// Reads the stored form. The digest guards against damage and not
     /// against somebody who rewrites both.
-    pub(crate) fn decode(stored: &[u8]) -> Result<Self, FileGenesisError> {
+    pub(crate) fn decode(
+        stored: &[u8],
+    ) -> Result<(Self, FileApertureIncarnation), FileGenesisError> {
         let unreadable = FileGenesisError::Unreadable;
-        let (body, digest) = stored.split_last_chunk::<DIGEST_LEN>().ok_or(unreadable)?;
-        if blake3::hash(body).as_bytes() != digest {
+        let (record, digest) = stored.split_last_chunk::<DIGEST_LEN>().ok_or(unreadable)?;
+        if blake3::hash(record).as_bytes() != digest {
             return Err(unreadable);
         }
+        // Before a store had a name the record was the genesis alone.
+        if record.starts_with(MAGIC) {
+            return Err(FileGenesisError::OlderFormat);
+        }
+        let mut body = record.strip_prefix(RECORD_MAGIC).ok_or(unreadable)?;
+        let store = FileApertureIncarnation::from_bytes(take(&mut body)?);
         let mut rest = body.strip_prefix(MAGIC).ok_or(unreadable)?;
         let scope = FileBindingScope::from_bytes(take(&mut rest)?);
         let mut files = Vec::new();
@@ -186,7 +206,7 @@ impl FileGenesis {
         let genesis = Self::new(scope, files)?;
         // One genesis has one stored form.
         if genesis.body() == body {
-            Ok(genesis)
+            Ok((genesis, store))
         } else {
             Err(unreadable)
         }

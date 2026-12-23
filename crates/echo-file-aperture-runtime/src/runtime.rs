@@ -7,9 +7,10 @@
 //! [`crate::names`]. A failure is reported as text, because the runtime's
 //! error types are not part of this crate's interface.
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 
-use echo_file_aperture::{CausalSiteId, FileCapabilityRef, FileSiteId};
+use echo_file_aperture::{CausalSiteId, FileCapabilityRef, FileSessionError, FileSiteId};
 use warp_core::causal_wal::WalStoreError;
 use warp_core::{
     echo_operation_action_occurrence_envelope_v1,
@@ -20,12 +21,14 @@ use warp_core::{
     EchoOperationBudgetV1, EchoOperationEvaluationBasisV1, EchoOperationInvocation,
     EchoOperationInvocationAdmissionErrorKind, EchoOperationInvocationAdmissionPolicy,
     EchoOperationObstructionKindV1, EchoOperationProgram, EchoOperationSemanticClosure, EdgeRecord,
-    EngineBuilder, ExecutableOperationPackage, GraphStore, Hash, InboxPolicy, IngressEnvelope,
-    IngressOccurrence, IngressPayload, IngressTarget, InstalledEchoOperation, NodeId, NodeKey,
-    NodeRecord, PlaybackMode, TrustedRuntimeHost, TrustedRuntimeHostError, TrustedRuntimeWalConfig,
-    TrustedRuntimeWalError, TypeId, WorldlineId, WorldlineRuntime, WorldlineState, WriterHead,
-    WriterHeadKey,
+    EngineBuilder, ExecutableOperationPackage, GraphStore, Hash, HostSessionError, HostSessionId,
+    InboxPolicy, IngressEnvelope, IngressOccurrence, IngressPayload, IngressTarget,
+    InstalledEchoOperation, NodeId, NodeKey, NodeRecord, PlaybackMode, TrustedRuntimeHost,
+    TrustedRuntimeHostError, TrustedRuntimeWalConfig, TrustedRuntimeWalError, TypeId, WorldlineId,
+    WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
 };
+
+pub(crate) use warp_core::HostSessionState as SessionState;
 
 use crate::genesis::{FileGenesis, FileGenesisId};
 use crate::names::{authority_grant, fixed, node_label, of_genesis, unbound_label, Point};
@@ -249,6 +252,71 @@ impl Runtime {
         Ok(Read { basis, bytes })
     }
 
+    /// The sessions of `owner` that are not closed, the oldest first.
+    pub(crate) fn live_sessions(&self, owner: Hash) -> Result<Vec<(u64, SessionState)>, Failure> {
+        let live = self.host.live_host_sessions().map_err(failure)?;
+        Ok(live
+            .into_iter()
+            .filter(|(session, _)| session.owner() == owner)
+            .map(|(session, state)| (session.ordinal(), state))
+            .collect())
+    }
+
+    /// Issues a session to `owner` and returns its ordinal, once the log
+    /// durably holds it.
+    pub(crate) fn issue_session(&mut self, owner: Hash) -> Result<u64, FileSessionError> {
+        let session = self.host.issue_host_session(owner);
+        session.map(HostSessionId::ordinal).map_err(session_failure)
+    }
+
+    /// Records that `owner` has session `ordinal`, which waits for that.
+    pub(crate) fn confirm_session(
+        &mut self,
+        owner: Hash,
+        ordinal: u64,
+    ) -> Result<(), FileSessionError> {
+        let session = HostSessionId::from_parts(owner, ordinal);
+        self.host
+            .confirm_host_session(session)
+            .map_err(session_failure)
+    }
+
+    /// Ends session `ordinal` of `owner`, which the log issued.
+    pub(crate) fn close_session(
+        &mut self,
+        owner: Hash,
+        ordinal: u64,
+    ) -> Result<(), FileSessionError> {
+        let session = HostSessionId::from_parts(owner, ordinal);
+        self.host
+            .close_host_session(session)
+            .map_err(session_failure)
+    }
+
+    /// How session `ordinal` of `owner` stands, or `None` when the log never
+    /// issued it.
+    pub(crate) fn session_state(
+        &self,
+        owner: Hash,
+        ordinal: u64,
+    ) -> Result<Option<SessionState>, Failure> {
+        let session = HostSessionId::from_parts(owner, ordinal);
+        self.host.host_session_state(session).map_err(failure)
+    }
+
+    /// Whether the log holds an operation under `operation_key` and what it
+    /// was decided. One whose Tick failed is in the log undecided.
+    pub(crate) fn is_decided(&self, operation_key: Hash) -> Result<bool, Failure> {
+        let Some((submission, _)) = self.recorded(operation_key)? else {
+            return Ok(false);
+        };
+        let host = &self.host;
+        Ok(host
+            .echo_operation_action_admission_obstruction_v1(&submission)
+            .is_some()
+            || host.echo_operation_action_outcome_v1(&submission).is_some())
+    }
+
     /// The submission the log holds under `operation_key`, and the digest of
     /// its input. The runtime opens no log that lacks the request of a
     /// submission it holds, so the lookup is complete.
@@ -436,7 +504,8 @@ impl Runtime {
                     tick: at.worldline_tick_after().as_u64(),
                 }))
             }
-            other => Settlement::Broken(format!("an outcome no save has: {other:?}")),
+            // It does not show that nothing was written.
+            other => return Err(format!("an outcome no save has: {other:?}")),
         }))
     }
 
@@ -483,6 +552,18 @@ impl Runtime {
         let of_proposed =
             echo_operation_anchored_node_application_basis_v1(node, content_type(), proposed);
         Ok((read.application_basis() == of_proposed).then(|| point_of(&read)))
+    }
+}
+
+/// What a caller is told of a change to sessions that failed.
+fn session_failure(error: HostSessionError) -> FileSessionError {
+    match error {
+        // The log's own bound. A log of no sessions has no bound to state.
+        HostSessionError::NoRoom { limit } => FileSessionError::NoRoom {
+            limit: NonZeroUsize::new(limit).unwrap_or(NonZeroUsize::MIN),
+        },
+        HostSessionError::Exhausted => FileSessionError::Exhausted,
+        _ => FileSessionError::NotRecorded,
     }
 }
 

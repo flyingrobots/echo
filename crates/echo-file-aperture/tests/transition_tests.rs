@@ -11,10 +11,10 @@ use echo_file_aperture::{
     FileBindingNotHeld, FileBindingRecord, FileBindingScope, FileBindingTransition,
     FileBindingVersion, FileCapabilityRef, FileContentDecision, FileContentIntentReceipt,
     FileContentProjection, FileContentProposal, FileObstructionReason, FileOperationId,
-    FileProposalError, FileReadingCache, FileReadingCoordinate, FileSessionId, FileSiteBinding,
-    FileSiteId, FileSiteIdentityPosture, FileTransitionError, FileTransitionEvent,
-    HostFileIdentity, HostFileSnapshot, HostObservationPosture, InMemoryFileAperture,
-    MaterializationVerificationPosture,
+    FileProposalError, FileReadingCache, FileReadingCoordinate, FileSessionAuthority,
+    FileSessionId, FileSiteBinding, FileSiteId, FileSiteIdentityPosture, FileTransitionError,
+    FileTransitionEvent, HostFileIdentity, HostFileSnapshot, HostObservationPosture,
+    InMemoryFileAperture, MaterializationVerificationPosture,
 };
 use std::num::NonZeroU64;
 
@@ -24,7 +24,8 @@ type TestResult = Result<(), TestError>;
 const SCOPE: FileBindingScope = FileBindingScope::from_bytes([0x5C; 32]);
 const CAPABILITY: FileCapabilityRef = FileCapabilityRef::from_bytes([0xC4; 32]);
 const INCARNATION: FileApertureIncarnation = FileApertureIncarnation::from_bytes([0x1A; 16]);
-const SESSION: FileSessionId = FileSessionId::from_parts(INCARNATION, 0);
+const SESSION: FileSessionId =
+    FileSessionId::from_parts(FileSessionAuthority::UNBOUND, INCARNATION, 0);
 /// The causal site whose binding these tests move.
 const CAUSAL: CausalSiteId = CausalSiteId::from_bytes([0xA1; 32]);
 const SPARE_CAUSAL: CausalSiteId = CausalSiteId::from_bytes([0xA3; 32]);

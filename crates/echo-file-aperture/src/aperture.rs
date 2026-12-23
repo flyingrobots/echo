@@ -32,7 +32,10 @@ pub trait FileAperture {
     /// # Errors
     ///
     /// Returns [`FileSessionError::NotLive`] when the session gave way, was
-    /// closed or was never issued.
+    /// closed, was never issued or is of another life of the aperture, and
+    /// [`FileSessionError::Denied`] when it was opened under another
+    /// authority than the caller's aperture is bound to. That is compared
+    /// before anything else is looked at.
     fn confirm_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError>;
 
     /// Ends a session whose issuer is finished with every operation in it.
@@ -43,6 +46,8 @@ pub trait FileAperture {
     /// Returns [`FileSessionError::NotRecorded`] when it could not be recorded.
     /// An implementation with storage records a close durably before it
     /// gives the session's place away. One without has nothing to fail.
+    /// Returns [`FileSessionError::Denied`] as
+    /// [`FileAperture::confirm_session`] does.
     fn close_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError>;
 
     /// Resolves a host file site to the causal site its binding names.
@@ -80,7 +85,9 @@ pub trait FileAperture {
     /// An aperture that enforces a policy asks for the authority the proposal
     /// claims before it looks at what the proposal names: the site, the
     /// token, the session or the operation. The authority has to be the one
-    /// the caller's aperture is bound to. A proposal without it gets
+    /// the caller's aperture is bound to, and the one the session was opened
+    /// under. Knowing the identity of a session gives nobody the use of it. A
+    /// proposal without that authority gets
     /// [`FileProposalError::Denied`]. It is no operation then: it takes no
     /// operation ID, acknowledges nothing, and is denied for as long as the
     /// authority is what it is. The denial says nothing of an earlier
@@ -105,8 +112,7 @@ impl FileAperture for InMemoryFileAperture {
     }
 
     fn close_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
-        Self::close_session(self, session);
-        Ok(())
+        Self::close_session(self, session)
     }
 
     fn resolve(&self, site_id: FileSiteId) -> Result<CausalSiteId, FileDiscoveryError> {

@@ -37,9 +37,9 @@ use echo_file_aperture::{
     FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileContentRevision,
     FileContractVersion, FileEvidence, FileEvidenceGap, FileEvidenceRef, FileObstructionReason,
     FileOperationId, FileOpticAperture, FileOpticLaw, FileProposalError, FileReadingCoordinate,
-    FileReadingKey, FileRuntimeEvidence, FileSessionId, FileSessionLimits, FileSettlementTick,
-    FileSiteBinding, FileSiteId, FileSiteIdentityPosture, FileStateRoot, FileSubmissionId,
-    HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
+    FileReadingKey, FileRuntimeEvidence, FileSessionAuthority, FileSessionId, FileSessionLimits,
+    FileSettlementTick, FileSiteBinding, FileSiteId, FileSiteIdentityPosture, FileStateRoot,
+    FileSubmissionId, HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
 };
 use warp_core::{
     echo_operation_action_envelope_v1, echo_operation_action_occurrence_envelope_v1,
@@ -1124,8 +1124,11 @@ impl RuntimeFileAperture {
 
 /// The session these tests number their operations in. The runtime binding
 /// does not know sessions: it neither issues this one nor asks who did.
-const SESSION: FileSessionId =
-    FileSessionId::from_parts(FileApertureIncarnation::from_bytes([0x1A; 16]), 0);
+const SESSION: FileSessionId = FileSessionId::from_parts(
+    FileSessionAuthority::UNBOUND,
+    FileApertureIncarnation::from_bytes([0x1A; 16]),
+    0,
+);
 
 /// An in-memory reference in [`scope`] with [`SESSION`] open. The tests of
 /// one process share one sequence of operation numbers, so each reference
@@ -1155,7 +1158,8 @@ fn next_operation_id() -> FileOperationId {
 /// Operation `number` of a second session, for a test that names the same
 /// operation in more than one mount.
 pub(crate) fn rival_operation(number: u64) -> FileOperationId {
-    let session = FileSessionId::from_parts(SESSION.incarnation(), 1);
+    let session =
+        FileSessionId::from_parts(FileSessionAuthority::UNBOUND, SESSION.incarnation(), 1);
     FileOperationId::new(session, NonZeroU64::new(number).expect("a number"))
 }
 

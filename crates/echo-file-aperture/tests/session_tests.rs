@@ -8,9 +8,9 @@
 use echo_file_aperture::{
     CausalSiteId, FileApertureError, FileApertureIncarnation, FileBasisToken, FileBindingScope,
     FileCapabilityRef, FileContentDecision, FileContentIntentReceipt, FileContentProposal,
-    FileObstructionReason, FileOperationId, FileProposalError, FileSessionError, FileSessionId,
-    FileSessionLimits, FileSiteBinding, FileSiteId, HostFileIdentity, HostFileSnapshot,
-    InMemoryFileAperture,
+    FileObstructionReason, FileOperationId, FileProposalError, FileSessionAuthority,
+    FileSessionError, FileSessionId, FileSessionLimits, FileSiteBinding, FileSiteId,
+    HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
 };
 use std::num::{NonZeroU64, NonZeroUsize};
 
@@ -171,8 +171,8 @@ fn a_closed_session_decides_nothing_more() -> TestResult {
     aperture.propose_content(save(operation(closed, 1), 0, FILE, basis, b"two")?)?;
     let current = aperture.projection(site(FILE)?)?.basis;
 
-    aperture.close_session(closed);
-    aperture.close_session(closed);
+    aperture.close_session(closed)?;
+    aperture.close_session(closed)?;
 
     assert_eq!(aperture.remembered_operations(), 0);
     for number in [1, 2] {
@@ -229,7 +229,7 @@ fn an_operation_of_an_earlier_life_is_unknown() -> TestResult {
         unknown(operation(before, 2))
     );
     assert_eq!(restarted.propose_content(own), answer);
-    restarted.close_session(before);
+    restarted.close_session(before)?;
     assert_eq!(restarted.confirm_session(after), Ok(()));
     assert_eq!(restarted.projection(site(FILE)?)?.bytes, b"one");
     Ok(())
@@ -275,12 +275,67 @@ fn the_widest_window_does_not_wrap() -> TestResult {
 /// The identity says which session and number it is, and prints both.
 #[test]
 fn an_operation_identity_names_its_session_and_number() {
-    let session = FileSessionId::from_parts(FIRST_LIFE, 7);
+    let authority = FileSessionAuthority::from_bytes([0xAB; 32]);
+    let session = FileSessionId::from_parts(authority, FIRST_LIFE, 7);
     let id = operation(session, 9);
     assert_eq!((id.session(), id.number().get()), (session, 9));
+    assert_eq!(session.authority(), authority);
     assert_eq!((session.incarnation(), session.ordinal()), (FIRST_LIFE, 7));
     assert_eq!(FIRST_LIFE.as_bytes(), &[1; 16]);
-    assert_eq!(id.to_string(), format!("{}/7/9", "01".repeat(16)));
+    let (authority, life) = ("ab".repeat(32), "01".repeat(16));
+    assert_eq!(id.to_string(), format!("{authority}/{life}/7/9"));
+}
+
+/// The name of an authority is not the capability, and two have two names.
+#[test]
+fn the_name_of_an_authority_is_not_its_capability() {
+    let name = FileSessionAuthority::for_capability(CAPABILITY);
+    assert_ne!(name.as_bytes(), CAPABILITY.as_bytes());
+    assert_ne!(name, FileSessionAuthority::for_capability(UNGRANTED));
+    assert_ne!(name, FileSessionAuthority::UNBOUND);
+}
+
+/// One aperture that is bound to another authority afterwards. The second
+/// caller rebuilds the first one's session under its own authority, which is
+/// an identity nobody was issued, and it reaches nothing.
+#[test]
+fn a_session_rebuilt_under_another_authority_is_not_the_first_one() -> TestResult {
+    let (aperture, basis) = aperture(limits(2, 2))?;
+    let mut aperture = aperture.bound_to(CAPABILITY);
+    let theirs = session(&mut aperture)?;
+    let first = save(operation(theirs, 1), 0, FILE, basis, b"two")?;
+    let settled = aperture.propose_content(first.clone());
+    assert!(committed(&settled));
+
+    let mut aperture = aperture.bound_to(UNGRANTED);
+    let rebuilt = FileSessionId::from_parts(
+        FileSessionAuthority::for_capability(UNGRANTED),
+        theirs.incarnation(),
+        theirs.ordinal(),
+    );
+    let mut attempt = save(operation(rebuilt, 1), 0, FILE, basis, b"two")?;
+    attempt.capability = UNGRANTED;
+    assert_eq!(
+        aperture.confirm_session(theirs),
+        Err(FileSessionError::Denied)
+    );
+    assert_eq!(
+        aperture.close_session(theirs),
+        Err(FileSessionError::Denied)
+    );
+    assert_eq!(
+        aperture.propose_content(attempt),
+        unknown(operation(rebuilt, 1))
+    );
+    assert_eq!(
+        aperture.confirm_session(rebuilt),
+        Err(FileSessionError::NotLive { session: rebuilt })
+    );
+    aperture.close_session(rebuilt)?;
+
+    let mut aperture = aperture.bound_to(CAPABILITY);
+    assert_eq!(aperture.propose_content(first), settled);
+    Ok(())
 }
 
 /// What happens to the aperture in one step of

@@ -12,8 +12,8 @@ use echo_file_aperture::{
     FileContentDigest, FileContentIntentReceipt, FileContentProjection, FileContentProposal,
     FileContentRevision, FileContractVersion, FileDiscoveryError, FileEvidence, FileEvidenceGap,
     FileObstructionReason, FileOperationId, FileProposalError, FileReadError, FileReadingKey,
-    FileRuntimeEvidence, FileSessionError, FileSessionId, FileSessionLimits, FileSiteBinding,
-    FileSiteId, HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
+    FileRuntimeEvidence, FileSessionAuthority, FileSessionError, FileSessionId, FileSessionLimits,
+    FileSiteBinding, FileSiteId, HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -279,8 +279,7 @@ impl FileAperture for Guarded {
     }
 
     fn close_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
-        self.inner.close_session(session);
-        Ok(())
+        self.inner.close_session(session)
     }
 
     fn resolve(&self, site_id: FileSiteId) -> Result<CausalSiteId, FileDiscoveryError> {
@@ -437,6 +436,7 @@ fn the_cases_an_aperture_without_a_policy_skips_are_named() {
             "a_denied_proposal_is_not_settled_and_cannot_be_acknowledged",
             "an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id",
             "a_denied_retry_does_not_free_the_number_of_its_operation",
+            "a_session_of_another_authority_is_denied_and_stays_its_owners",
         ])
     );
     assert_eq!(named(skipped(&Policy::Kept)), Ok(Vec::new()));
@@ -516,6 +516,12 @@ faults![
     AnswersADenialWithAReceipt,
     /// A denied retry frees its number: the operation is forgotten.
     ForgetsAnOperationWhoseRetryIsDenied,
+    /// A session is used by whoever knows its identity.
+    UsesASessionWhoeverOpenedIt,
+    /// A session is closed by whoever knows its identity.
+    LetsAnybodyEndASession,
+    /// A session of an earlier life is taken for one of this life.
+    TakesAnotherLifeForThisOne,
 ];
 
 /// The reference with one fault put in front of it.
@@ -581,7 +587,27 @@ impl Subject for Fault {
     }
 }
 
+/// `session`, as if the caller had opened it.
+fn as_its_owner(session: FileSessionId) -> FileSessionId {
+    FileSessionId::from_parts(
+        FileSessionAuthority::for_capability(CAPABILITY),
+        session.incarnation(),
+        session.ordinal(),
+    )
+}
+
 impl Faulty {
+    /// The session a fault takes `session` for.
+    fn taken_for(&self, session: FileSessionId) -> FileSessionId {
+        match self.fault {
+            Fault::UsesASessionWhoeverOpenedIt => as_its_owner(session),
+            Fault::TakesAnotherLifeForThisOne => {
+                FileSessionId::from_parts(session.authority(), INCARNATION, session.ordinal())
+            }
+            _ => session,
+        }
+    }
+
     /// What a fault answers a proposal without authority before it is denied.
     fn before_the_denial(
         &mut self,
@@ -748,7 +774,7 @@ impl FileAperture for Faulty {
     fn open_session(&mut self) -> Result<FileSessionId, FileSessionError> {
         let mut opened = self.inner.open_session();
         if opened.is_err() && self.fault == Fault::TakesASessionToMakeRoom {
-            self.inner.close_session(self.opened.remove(0));
+            self.inner.close_session(self.opened.remove(0))?;
             opened = self.inner.open_session();
         }
         let session = opened?;
@@ -760,14 +786,19 @@ impl FileAperture for Faulty {
     }
 
     fn confirm_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
+        let session = self.taken_for(session);
         self.inner.confirm_session(session)
     }
 
     fn close_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
-        if self.fault != Fault::KeepsAClosedSession {
-            self.inner.close_session(session);
+        let mut session = self.taken_for(session);
+        if self.fault == Fault::LetsAnybodyEndASession {
+            session = as_its_owner(session);
         }
-        Ok(())
+        if self.fault == Fault::KeepsAClosedSession {
+            return self.inner.confirm_session(session).or(Ok(()));
+        }
+        self.inner.close_session(session)
     }
 
     fn resolve(&self, site_id: FileSiteId) -> Result<CausalSiteId, FileDiscoveryError> {
@@ -845,6 +876,10 @@ impl FileAperture for Faulty {
                     proposal.operation_id = FileOperationId::new(*first, operation_id.number());
                 }
             }
+            Fault::UsesASessionWhoeverOpenedIt | Fault::TakesAnotherLifeForThisOne => {
+                let session = self.taken_for(operation_id.session());
+                proposal.operation_id = FileOperationId::new(session, operation_id.number());
+            }
             Fault::DropsAcknowledgements => proposal.acknowledged_through = 0,
             Fault::ReadsAnyVersion => proposal.contract_version = FileContractVersion::CURRENT,
             _ => {}
@@ -853,8 +888,14 @@ impl FileAperture for Faulty {
         self.replace_basis(&mut proposal);
         let asked = proposal.operation_id.session();
         let decided = self.inner.propose_content(proposal);
-        if asked != operation_id.session() && self.fault != Fault::IgnoresTheSession {
-            self.inner.close_session(asked);
+        let of_its_own = !matches!(
+            self.fault,
+            Fault::IgnoresTheSession
+                | Fault::UsesASessionWhoeverOpenedIt
+                | Fault::TakesAnotherLifeForThisOne
+        );
+        if asked != operation_id.session() && of_its_own {
+            let _ = self.inner.close_session(asked);
         }
         let mut receipt = decided?;
         receipt.operation_id = operation_id;
@@ -919,6 +960,10 @@ fn the_rules_table_names_every_case_and_nothing_that_does_not_exist() {
         (
             "crates/echo-file-aperture-runtime/tests/runtime_tests.rs",
             include_str!("../../echo-file-aperture-runtime/tests/runtime_tests.rs"),
+        ),
+        (
+            "crates/echo-file-aperture-runtime/tests/session_tests.rs",
+            include_str!("../../echo-file-aperture-runtime/tests/session_tests.rs"),
         ),
         (
             "crates/echo-file-aperture-runtime/src/aperture/shared_tick_tests.rs",

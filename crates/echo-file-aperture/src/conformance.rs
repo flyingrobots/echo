@@ -27,9 +27,12 @@
 //! An implementation with a policy that can have such sites tests itself
 //! that only a caller that may discover one is told of it.
 //!
-//! What a policy decides about a proposal is not here, and neither is what
-//! needs a restart, a storage failure, a second host change or two proposals
-//! settled in one step. An implementation that has those tests them itself.
+//! What a policy decides about a proposal is here too, and those cases need a
+//! capability that gives no authority: [`Subject::ungranted`].
+//!
+//! What needs a restart, a storage failure, a second host change or two
+//! proposals settled in one step is not here. An implementation that has
+//! those tests them itself.
 
 use std::error::Error;
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -107,6 +110,15 @@ pub trait Subject {
     /// A capability under which the aperture lets a caller read and save
     /// every file it holds, and learn that it does not hold another.
     fn capability(&self) -> FileCapabilityRef;
+
+    /// A capability that gives no authority to propose anything to an
+    /// aperture [`Subject::open`] opened.
+    ///
+    /// `None` says that the implementation enforces no policy on a proposal.
+    /// The cases about authority to propose then count as passed and were not
+    /// run, which [`skipped`] shows. An implementation that enforces a policy
+    /// never returns `None`.
+    fn ungranted(&self) -> Option<FileCapabilityRef>;
 }
 
 /// One behavioral case.
@@ -153,21 +165,35 @@ const ABOUT_AUTHORITY_TO_READ: [&str; 4] = [
     "a_caller_that_may_discover_and_read_is_told_both",
 ];
 
+/// The cases about authority to propose, in the order of [`cases`].
+const ABOUT_AUTHORITY_TO_PROPOSE: [&str; 5] = [
+    "a_proposal_without_authority_gets_one_denial_whatever_it_names",
+    "a_denied_proposal_takes_no_operation_id",
+    "a_denied_proposal_moves_no_window_and_forgets_nothing",
+    "a_denied_proposal_is_not_settled_and_cannot_be_acknowledged",
+    "an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id",
+];
+
 /// The names of the cases that [`failures`] counts as passed without having
-/// run them, because [`Subject::open_granted`] returned `None`.
+/// run them, because [`Subject::open_granted`] or [`Subject::ungranted`]
+/// returned `None`.
 ///
-/// An implementation that enforces a policy on reads expects this to be
-/// empty, beside [`failures`]. Otherwise one that returned `None` by mistake
+/// An implementation that enforces a policy on reads and on proposals expects
+/// this to be empty, beside [`failures`]. Otherwise one that returned `None` by mistake
 /// would pass, and nothing would show that its policy was never looked at.
 ///
 /// # Errors
 ///
 /// Returns why the aperture could not be opened.
 pub fn skipped<S: Subject>(subject: &S) -> Result<Vec<&'static str>, Box<dyn Error>> {
-    Ok(match granted(subject, false, false, &[])? {
-        Some(_) => Vec::new(),
-        None => ABOUT_AUTHORITY_TO_READ.to_vec(),
-    })
+    let mut skipped = Vec::new();
+    if granted(subject, false, false, &[])?.is_none() {
+        skipped.extend(ABOUT_AUTHORITY_TO_READ);
+    }
+    if subject.ungranted().is_none() {
+        skipped.extend(ABOUT_AUTHORITY_TO_PROPOSE);
+    }
+    Ok(skipped)
 }
 
 macro_rules! cases {
@@ -201,6 +227,12 @@ cases![
     a_caller_that_may_only_discover_is_told_what_is_there_and_no_content,
     a_caller_that_may_only_read_content_is_told_of_no_absence,
     a_caller_that_may_discover_and_read_is_told_both,
+    // Authority to propose.
+    a_proposal_without_authority_gets_one_denial_whatever_it_names,
+    a_denied_proposal_takes_no_operation_id,
+    a_denied_proposal_moves_no_window_and_forgets_nothing,
+    a_denied_proposal_is_not_settled_and_cannot_be_acknowledged,
+    an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id,
     // Typed outcomes.
     a_proposal_on_the_current_basis_that_changes_content_is_committed,
     a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved,
@@ -984,6 +1016,201 @@ fn the_same_operation_id_on_a_second_site_is_refused_as_reuse<S: Subject>(
     let want = reused(save.operation_id);
     ensure_eq!(writer.run.send(&save), want, "the ID on a second site");
     ensure_eq!(writer.read(OTHER)?, other, "the second site after it");
+    Ok(())
+}
+
+/// `proposal`, claiming the authority of `capability`.
+fn claiming(capability: FileCapabilityRef, proposal: &FileContentProposal) -> FileContentProposal {
+    FileContentProposal {
+        capability,
+        ..proposal.clone()
+    }
+}
+
+/// `denial`, as the answer to `proposal`: the fields of a receipt that repeat
+/// what its caller sent are those of `proposal`, and every other one is as it
+/// was.
+fn repeating(
+    denial: &FileContentIntentReceipt,
+    proposal: &FileContentProposal,
+) -> FileContentIntentReceipt {
+    FileContentIntentReceipt {
+        operation_id: proposal.operation_id,
+        site_id: proposal.site_id,
+        previous_basis: proposal.basis,
+        input_digest: FileContentDigest::for_bytes(&proposal.bytes),
+        ..denial.clone()
+    }
+}
+
+/// Sends `proposal`, which has to be denied.
+fn denied<A: FileAperture>(
+    run: &mut Run<A>,
+    proposal: &FileContentProposal,
+) -> Result<FileContentIntentReceipt, Box<dyn Error>> {
+    let receipt = run.send(proposal)?;
+    let want = obstructed(FileObstructionReason::PolicyDenied);
+    ensure_eq!(receipt.decision, want, "a proposal without authority");
+    Ok(receipt)
+}
+
+/// What a caller without authority is told does not depend on what it names:
+/// a site, a token, an operation, a session or an acknowledgement. The
+/// receipt repeats what the caller sent, and the rest of it is the same each
+/// time. Nothing at the site moves, and neither does the coordinate.
+fn a_proposal_without_authority_gets_one_denial_whatever_it_names<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let Some(ungranted) = subject.ungranted() else {
+        return Ok(());
+    };
+    let mut run = Run::open(subject, limits(3, 2))?;
+    let session = run.session()?;
+    let closed = run.session()?;
+    run.aperture.close_session(closed)?;
+    let unconfirmed = run.aperture.open_session()?;
+    let ordinal = unconfirmed.ordinal().checked_add(1).ok_or("an ordinal")?;
+    let never = FileSessionId::from_parts(unconfirmed.incarnation(), ordinal);
+    let left = run.read(FILE)?.basis;
+    let elsewhere = run.read(OTHER)?.basis;
+    let used = run.save(operation(session, 1), FILE, left, b"two")?;
+    let first = run.send(&used);
+    let held = run.read(FILE)?;
+    let now = held.basis;
+
+    let new = operation(session, 2);
+    let bound = run.save(new, FILE, now, b"three")?;
+    let mut attempts = vec![
+        bound.clone(),
+        run.save(new, ABSENT, now, b"three")?,
+        run.save(new, FILE, MADE_UP, b"three")?,
+        run.save(new, FILE, elsewhere, b"three")?,
+        used.clone(),
+        // Another input under the used ID, and other tokens and bytes.
+        run.save(used.operation_id, FILE, now, b"three")?,
+        run.save(new, FILE, left, b"three")?,
+        run.save(new, FILE, now, b"two")?,
+        run.save(operation(session, 9), FILE, now, b"three")?,
+        bound.clone().acknowledging(1),
+        bound.acknowledging(u64::MAX),
+    ];
+    for session in [closed, unconfirmed, never] {
+        attempts.push(run.save(operation(session, 1), FILE, now, b"three")?);
+    }
+
+    let mut one = None;
+    for _ in 0..2 {
+        for attempt in &attempts {
+            let attempt = claiming(ungranted, attempt);
+            let answer = denied(&mut run, &attempt)?;
+            let one = one.get_or_insert_with(|| answer.clone());
+            ensure_eq!(answer, repeating(one, &attempt), "one denial for all");
+        }
+    }
+    ensure_eq!(run.read(FILE)?, held, "the reading after them");
+    ensure_eq!(run.send(&used), first, "a retry of the used operation");
+    Ok(())
+}
+
+/// Naming an operation without authority does not use it. Whoever owns the
+/// session can still give it another input.
+fn a_denied_proposal_takes_no_operation_id<S: Subject>(subject: &S) -> CaseResult {
+    let Some(ungranted) = subject.ungranted() else {
+        return Ok(());
+    };
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let bound = writer.save(1, FILE, basis, b"theirs")?;
+    let absent = writer.save(1, ABSENT, basis, b"theirs")?;
+    let made_up = writer.save(1, FILE, MADE_UP, b"theirs")?;
+    for attempt in [bound, absent, made_up] {
+        denied(&mut writer.run, &claiming(ungranted, &attempt))?;
+    }
+
+    let receipt = writer.propose(1, FILE, basis, b"mine")?;
+    ensure!(
+        committed(&receipt),
+        "the operation is still new, got {:?}",
+        receipt.decision
+    );
+    Ok(())
+}
+
+/// A denied proposal acknowledges nothing for the session it names, and takes
+/// no room in its window.
+fn a_denied_proposal_moves_no_window_and_forgets_nothing<S: Subject>(subject: &S) -> CaseResult {
+    let Some(ungranted) = subject.ungranted() else {
+        return Ok(());
+    };
+    let mut run = Run::open(subject, limits(1, 2))?;
+    let session = run.session()?;
+    let basis = run.read(FILE)?.basis;
+    let first = run.save(operation(session, 1), FILE, basis, b"two")?;
+    let answer = run.send(&first);
+    let second = run.save(operation(session, 2), FILE, basis, b"three")?;
+    let third = run.save(operation(session, 3), FILE, basis, b"three")?;
+    for attempt in [&second, &third] {
+        let attempt = attempt.clone().acknowledging(1);
+        denied(&mut run, &claiming(ungranted, &attempt))?;
+    }
+
+    let full = Err(FileProposalError::WindowFull {
+        operation_id: third.operation_id,
+        last: 2,
+    });
+    ensure_eq!(run.send(&third), full, "one past the window");
+    ensure_eq!(run.send(&first), answer, "a retry of the first");
+    ensure_eq!(run.send(&second)?.decision, STALE, "the next in the window");
+    Ok(())
+}
+
+/// A denial is no settlement of the operation it was sent as. A caller that
+/// takes it for one and acknowledges that number is refused, until the
+/// operation is decided.
+fn a_denied_proposal_is_not_settled_and_cannot_be_acknowledged<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let Some(ungranted) = subject.ungranted() else {
+        return Ok(());
+    };
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let first = writer.save(1, FILE, basis, b"two")?;
+    denied(&mut writer.run, &claiming(ungranted, &first))?;
+
+    let second = writer.save(2, FILE, basis, b"two")?.acknowledging(1);
+    let unsettled = malformed(FileApertureError::UnsettledAcknowledged {
+        session: first.operation_id.session(),
+        number: first.operation_id.number(),
+    });
+    ensure_eq!(writer.run.send(&second), unsettled, "acknowledging it");
+    let receipt = writer.run.send(&first)?;
+    ensure!(committed(&receipt), "got {:?}", receipt.decision);
+    let receipt = writer.run.send(&second)?;
+    ensure_eq!(receipt.decision, STALE, "acknowledging it once decided");
+    Ok(())
+}
+
+/// The same request is denied in the same way before and after the operation
+/// it names was admitted, and the operation keeps the decision it got.
+fn an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let Some(ungranted) = subject.ungranted() else {
+        return Ok(());
+    };
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let save = writer.save(1, FILE, basis, b"two")?;
+    let refused = writer.save(2, ABSENT, basis, b"two")?;
+    for admitted in [save, refused] {
+        let attempt = claiming(ungranted, &admitted);
+        let before = denied(&mut writer.run, &attempt)?;
+        let settled = writer.run.send(&admitted)?;
+        ensure_eq!(denied(&mut writer.run, &attempt)?, before, "a denial again");
+        ensure_eq!(writer.run.send(&admitted)?, settled, "a retry");
+    }
+    ensure_eq!(writer.read(FILE)?.bytes, b"two", "the site after them");
     Ok(())
 }
 

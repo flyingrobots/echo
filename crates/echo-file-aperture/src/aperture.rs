@@ -77,6 +77,15 @@ pub trait FileAperture {
     /// Decides desired content against the basis its writer read. A refusal
     /// is a decision and arrives in the receipt.
     ///
+    /// An aperture that enforces a policy asks for the authority the proposal
+    /// claims before it looks at what the proposal names: the site, the
+    /// token, the session or the operation. The authority has to be the one
+    /// the caller's aperture is bound to. A proposal without it is denied as
+    /// [`FileObstructionReason::PolicyDenied`](crate::FileObstructionReason::PolicyDenied).
+    /// It is no operation then: it takes no operation ID, acknowledges
+    /// nothing, and is denied in the same way for as long as the authority is
+    /// what it is.
+    ///
     /// # Errors
     ///
     /// Returns a [`FileProposalError`] when the proposal got no decision.

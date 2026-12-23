@@ -24,6 +24,7 @@ causal history. Git history is the archive; GitHub owns live work and status.
 - [Batched strict submission](architecture/batched-strict-submission.md)
 - [One admission path into the tick](architecture/one-admission-path.md) and its [owner decisions](architecture/one-admission-path-decisions.md) (accepted design, not implemented except installation of the bounded-read program kind)
 - [Participant history as a braid](architecture/participant-history-as-a-braid.md) (accepted design, not implemented)
+- [How the file-aperture contract names files](architecture/file-names.md) (accepted design, not implemented)
 - [Continuum transport](architecture/continuum-transport.md)
 - [Promotion waiting room RFC](architecture/promotion-waiting-room-rfc.md) and [decision record, ADR 0027](adr/0027-promotion-waiting-room.md) (accepted design, not implemented; the per-PR promotion workflow stays in force)
 - [Echo optics adapter notes](architecture/echo-optics-adapter-notes.md)

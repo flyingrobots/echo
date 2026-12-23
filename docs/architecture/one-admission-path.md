@@ -3035,7 +3035,7 @@ _Table 58. An authorization map. A map with both `nodes` and `whole_worldline`, 
 | ----------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `ReadAtoms` | `Capability::ReadAtoms` (oracle `context.rs:13-20`) | A plan with a typed atom read (oracle `static_bound.rs:158-159`), the one read of the v0 subset and of the retained package |
 
-_Table 59. The capability vocabulary of the current grant format. The oracle's `ReadSlots` and `WriteSlots` are not represented: the oracle requires them for slot reads, absence checks and writes (oracle `static_bound.rs:152-157`), and C006 installs a `BoundedRead` only with node-atom reads (C006, installation rule 4). A later format that needs them replaces this vocabulary in the one current decoder._
+_Table 59. The capability vocabulary of the current grant format. The oracle's `ReadSlots` and `WriteSlots` are not represented: the oracle requires them for slot reads, absence checks and writes (oracle `static_bound.rs:152-157`), and C006 installs a `BoundedRead` only with node-atom reads (C006, installation rule 4). A later format that needs them replaces this vocabulary in the one current decoder. Amended by the owner on 2026-12-23: [`Discover` becomes a second label](#amendment-of-2026-12-23-the-label-discover), which also changes the limits and the decoding below. Not implemented._
 
 **Limits.** The limits are policy choices, not derived quantities. The aggregate of 65,536 node keys equals the aperture limit (`edict_read/view.rs:11`; C006), so every aperture the decoder accepts can be authorized explicitly on one worldline, and no more. The 64-entry limit caps the per-worldline overhead; no requirement for more worldlines per grant was found. The largest encoded grant is 5,574,796 bytes: one explicit entry of 65,536 keys and 63 whole-worldline entries, computed as 82 (the outer map: a one-byte map header, the `schema` key 7 and its value 28, the `capabilities` key 13 with a one-byte array header and the label `ReadAtoms` 10, and the `read_authorizations` key 20 with a two-byte array header) + 59 (the explicit entry's map, `worldline_id`, `nodes` key and a five-byte array header) + 65,536 × 85 (a node map: one-byte header, two keys of 8 bytes, two 34-byte values) + 63 × 65 (a whole-worldline map: header, `worldline_id` 13 + 34, `whole_worldline` 16, `true` 1). Sixty-four explicit entries of 1,024 keys each total 5,574,290 bytes, which is smaller.
 
@@ -3154,6 +3154,18 @@ The grant representation need not change existing invocation, policy, receipt or
 The work is not free: the grant structure, the paired installer, the worldline passed to admission, the grant bytes in admitted evidence and in the contextual record are new.
 
 **Acceptance requirement, with its check.** The implementation must leave `FixedOperation` invocation bytes, policy identities and receipt bytes and identities unchanged. The check: compute fixed-operation invocation and receipt bytes and policy and receipt identities for the existing fixed-operation tests before and after the change and compare, including fixed-operation processing on a host with no bounded-read grant installed, then run the existing focused tests of the files that name `EchoOperationInvocationAdmissionPolicy` (`git grep -l "EchoOperationInvocationAdmissionPolicy" -- crates tests xtask` lists 14 at `4ee5a563`).
+
+### Amendment of 2026-12-23: the label `Discover`
+
+The owner amended ruling C009 on 2026-12-23, with [the design for naming files](file-names.md): "Explicitly amend C009 and preserve the meaning and identity of existing grants." **It is not implemented.** Until it is, the text above describes the format in full.
+
+- **The label.** `Discover` becomes the second label of Table 59, in the present format. The `schema` text, the identity domain, the field set and the key order do not change.
+- **What each gives,** within the grant's authorized aperture. `Discover`: whether a node is present or absent. `ReadAtoms`: a node's content. Neither implies the other. Both labels give both. `[]` gives neither.
+- **Existing grants** keep their bytes, their identity and their meaning. One with `["ReadAtoms"]` gives content as before, and a read of an absent node under it stays a denial. One with `[]` still confers nothing.
+- **Order.** The array stays strictly ascending by bytes, so both labels are written `["Discover", "ReadAtoms"]`. The reverse order is refused.
+- **Limits.** The array holds at most two labels, and a header that announces more is refused before anything is allocated. The label takes 9 bytes, so the largest encoded grant grows from 5,574,796 to 5,574,805 bytes.
+- **Older hosts** refuse a grant with the new label, as they refuse any label they do not know. A log that holds such a grant needs a host that knows it.
+- **`BoundedRead` invocations** still need `ReadAtoms` for a typed atom read. `Discover` does not satisfy that.
 
 ### The direct read of one atom
 
@@ -3600,7 +3612,6 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
     **Validity predicates of log-attested arms.** A log-attested arm is accepted without replay, so these predicates are its only protection. Each must hold among the arm's own fields and against retained data (the retained invocation and plan, the installation it names, and the attempt header). Each is derived from the condition that raises the disposition, and each has one rejection vector (Required outcomes) unless the table says none is needed.
 
     **The reader-predicate gate (since flyingrobots/echo#1372).** Every check that enforces a predicate of Table 70 first asks `reader_predicate::enforced`. Outside test builds this is the constant `true`. A test can switch off one predicate on its own thread, so each predicate is proved by a mutation: its rejection vector is refused for that predicate, and is accepted once only that check is removed. Each predicate is proved at the narrowest boundary where it fails alone:
-
     - the production readers for V1, V3's Commit coordinate, V9, V11, V12, V15, V16, V18, V19 and V21;
     - recovery's conflict checks for V3's other parts: the blocker order, the footprint recomputation and the receipt's blockers at their helpers, and the preparation and invocation bindings at the outcome validator;
     - `validate_bounded_read_violation` for V8, V10, V13 and V14;

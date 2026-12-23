@@ -689,7 +689,7 @@ fn segment_of(directory: &Path) -> PathBuf {
 #[test]
 fn a_damaged_length_in_the_log_is_refused_and_nothing_is_lost() {
     let directory = empty_directory("damaged-length");
-    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
     for (number, content) in [(1, &b"s1"[..]), (2, b"s2"), (3, b"s3")] {
         save(&mut aperture, number, FILE, content);
     }
@@ -703,7 +703,7 @@ fn a_damaged_length_in_the_log_is_refused_and_nothing_is_lost() {
         fs::write(&segment, damaged).unwrap();
         let before = contents(&directory);
         for _ in 0..2 {
-            let refused = RuntimeFileAperture::open(&directory, GRANTED).unwrap_err();
+            let refused = open(&directory, GRANTED).unwrap_err();
             let text = refused.to_string();
             assert!(
                 text.contains(&format!("WAL segment 1 is damaged at byte {start}:")),
@@ -715,7 +715,7 @@ fn a_damaged_length_in_the_log_is_refused_and_nothing_is_lost() {
         start += 17 + usize::try_from(u64::from_le_bytes(*length)).unwrap() + 32;
     }
     fs::write(&segment, whole).unwrap();
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut aperture = open(&directory, GRANTED).unwrap();
     assert_eq!(bytes(&mut aperture, FILE), b"s3");
 }
 

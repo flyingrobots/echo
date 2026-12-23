@@ -389,6 +389,15 @@ fn the_rules_table_names_every_case_and_nothing_that_does_not_exist() {
             "tests/file_aperture_tests.rs",
             include_str!("file_aperture_tests.rs"),
         ),
+        ("tests/binding_tests.rs", include_str!("binding_tests.rs")),
+        (
+            "tests/transition_tests.rs",
+            include_str!("transition_tests.rs"),
+        ),
+        (
+            "tests/binding_model_tests.rs",
+            include_str!("binding_model_tests.rs"),
+        ),
         ("tests/receipt_tests.rs", include_str!("receipt_tests.rs")),
         ("tests/session_tests.rs", include_str!("session_tests.rs")),
         (

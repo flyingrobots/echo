@@ -8,11 +8,14 @@
 //! keeps it. Where the in-memory reference can be asked the same question,
 //! the test asks both.
 
+use std::num::NonZeroU64;
+
 use echo_file_aperture::{
-    FileApertureError, FileBasisToken, FileBindingFailure, FileCommitId, FileContentDecision,
-    FileContentDigest, FileContentProposal, FileContractVersion, FileEvidence, FileEvidenceGap,
-    FileObstructionReason, FileOpticAperture, FileOpticLaw, FileProposalError, FileReadingCache,
-    FileRuntimeEvidence, FileSettlementTick, FileStateRoot, FileSubmissionId,
+    FileApertureError, FileApertureIncarnation, FileBasisToken, FileBindingFailure, FileCommitId,
+    FileContentDecision, FileContentDigest, FileContentProposal, FileContractVersion, FileEvidence,
+    FileEvidenceGap, FileObstructionReason, FileOperationId, FileOpticAperture, FileOpticLaw,
+    FileProposalError, FileReadingCache, FileRuntimeEvidence, FileSessionId, FileSettlementTick,
+    FileStateRoot, FileSubmissionId,
 };
 use warp_core::{
     EchoOperationInvocation, EchoOperationInvocationAdmissionErrorKind,
@@ -20,9 +23,9 @@ use warp_core::{
 };
 
 use crate::support::{
-    authority_grant, log_holds, mount, proposal, reference, site, ungranted, wal_dir, Answer,
-    Retained, RuntimeFileAperture, BASIS_CHANGED, FOOTPRINT_CONFLICT, MAIN, NOTES, POLICY_DENIED,
-    README, README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
+    authority_grant, log_holds, mount, proposal, reference, rival_operation, site, ungranted,
+    wal_dir, Answer, Retained, RuntimeFileAperture, BASIS_CHANGED, FOOTPRINT_CONFLICT, MAIN, NOTES,
+    POLICY_DENIED, README, README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
 };
 
 /// What both implementations answer for a proposal on a basis the site left.
@@ -111,7 +114,7 @@ fn a_site_that_returned_to_the_same_bytes_still_refuses_the_older_basis() {
 /// and the runtime both validate the basis before they look at the bytes.
 ///
 /// The writer that made the basis stale read at a later coordinate here.
-/// `characterization` covers the case where both read at the same one.
+/// The next test covers the case where both read at the same one.
 #[test]
 fn a_stale_save_of_identical_bytes_is_obstructed() {
     let mut runtime = mount();
@@ -149,6 +152,262 @@ fn a_stale_save_of_identical_bytes_is_obstructed() {
         reference.projection(readme).expect("projection").bytes,
         b"changed\n"
     );
+}
+
+/// Two writers that read at one coordinate and propose the same bytes are two
+/// operations, and each gets its own decision. The first commits. The second
+/// is obstructed as stale, right after the first and also once a third
+/// writer has replaced the bytes. The reference and the runtime agree.
+///
+/// The two requests differ in nothing but the operation ID, so only it can
+/// tell them apart. The runtime counts them as two submissions by it.
+#[test]
+fn a_stale_save_of_an_earlier_saves_bytes_is_obstructed_and_not_told_it_committed() {
+    let (mut reference, readme, held) = reference();
+    let told = [b"changed\n"; 2].map(|bytes| {
+        reference
+            .propose_content(proposal(readme, held, bytes))
+            .expect("decided")
+            .decision
+    });
+    assert!(matches!(told[0], FileContentDecision::Committed { .. }));
+    assert_eq!(told[1], STALE);
+
+    let mut runtime = mount();
+    let held = runtime.projection(readme).expect("projection").basis;
+    let first = runtime.committed(readme, held, b"changed\n");
+    let second = runtime.propose_content(&proposal(readme, held, b"changed\n"));
+    assert_eq!(second.refusal(), BASIS_CHANGED);
+    assert_ne!(
+        second.receipt.runtime.submission,
+        FileEvidence::Available(FileSubmissionId::from_bytes(first.submission))
+    );
+
+    let next = runtime.projection(readme).expect("projection").basis;
+    runtime.committed(readme, next, b"replaced\n");
+    let third = runtime.propose_content(&proposal(readme, held, b"changed\n"));
+    assert_eq!(third.refusal(), BASIS_CHANGED);
+    assert_eq!(third.receipt.decision, STALE);
+    assert_eq!(runtime.bytes(readme), b"replaced\n");
+}
+
+/// Two operations that differ only in their ID can wait for one Tick. Echo
+/// decides each. When they change the site, one commits and the other is a
+/// footprint conflict. When they change nothing, both settle.
+#[test]
+fn two_operations_with_one_request_in_one_tick_get_two_decisions() {
+    let settle = |bytes: &[u8]| {
+        let mut runtime = mount();
+        let readme = site(README);
+        let held = runtime.projection(readme).expect("projection").basis;
+        let submitted = [(); 2].map(|()| {
+            runtime
+                .submit(&proposal(readme, held, bytes))
+                .expect("a submission")
+        });
+        assert_ne!(submitted[0], submitted[1]);
+        runtime.tick();
+        assert_eq!(runtime.tick_now(readme), 1);
+        assert_eq!(runtime.bytes(readme), bytes);
+        submitted.map(|submission| runtime.outcome(&submission))
+    };
+
+    let changing = settle(b"changed\n");
+    assert!(
+        changing.contains(&Retained::RejectedFootprintConflict),
+        "{changing:?}"
+    );
+    assert!(
+        changing
+            .iter()
+            .any(|outcome| matches!(outcome, Retained::Committed(_))),
+        "{changing:?}"
+    );
+
+    let [Retained::Committed(one), Retained::Committed(two)] = settle(README_AT_GENESIS) else {
+        panic!("two unchanged saves settle in one Tick");
+    };
+    assert_eq!(one.commit_id, two.commit_id);
+    assert_ne!(one.submission, two.submission);
+}
+
+/// The session is part of what names an operation. The same number and the
+/// same request in two sessions of one aperture, and in the first session
+/// of two apertures, are three operations with three submissions.
+#[test]
+fn one_number_in_three_sessions_is_three_operations() {
+    let mut runtime = mount();
+    let readme = site(README);
+    let held = runtime.projection(readme).expect("projection").basis;
+    let submissions: std::collections::BTreeSet<_> = [([1; 16], 0), ([1; 16], 1), ([2; 16], 0)]
+        .map(|(incarnation, ordinal)| {
+            let incarnation = FileApertureIncarnation::from_bytes(incarnation);
+            let mut request = proposal(readme, held, b"changed\n");
+            request.operation_id = FileOperationId::new(
+                FileSessionId::from_parts(incarnation, ordinal),
+                NonZeroU64::MIN,
+            );
+            runtime.submit(&request).expect("a submission")
+        })
+        .into();
+    assert_eq!(submissions.len(), 3);
+}
+
+/// One operation submitted twice before its Tick, and proposed again after
+/// it, is one submission, one commit and one receipt.
+#[test]
+fn an_operation_submitted_again_is_one_submission_and_one_commit() {
+    let mut runtime = mount();
+    let readme = site(README);
+    let held = runtime.projection(readme).expect("projection").basis;
+    let request = proposal(readme, held, b"changed\n");
+
+    let submitted = runtime.submit(&request).expect("a submission");
+    assert_eq!(runtime.submit(&request), Some(submitted));
+    let answer = runtime.propose_content(&request);
+    let saved = answer.evidence().expect("a commit");
+    assert_eq!((saved.submission, saved.tick_after), (submitted, 1));
+
+    assert_eq!(runtime.propose_content(&request), answer);
+    assert_eq!(runtime.tick_now(readme), 1, "no history was added");
+}
+
+/// An operation keeps its decision across a restart. The host that decided
+/// it is gone, and with it every token that host retained a read under. The
+/// caller sends each operation again to a fresh host on the same log, and is
+/// answered with the receipt it first got, for a commit, an unchanged save,
+/// an obstruction and a policy denial. Nothing is decided or written again.
+///
+/// The fresh host has not read the site, so to it the basis token of each
+/// request is unknown. It answers from the log before it looks at the token.
+#[test]
+fn an_operation_sent_again_after_a_restart_gets_the_receipt_it_first_got() {
+    let dir = wal_dir("operation-retry");
+    let files: [(&str, &[u8]); 1] = [(README, README_AT_GENESIS)];
+    let readme = site(README);
+    let (requests, told) = {
+        let mut aperture = RuntimeFileAperture::open(&files, Some(&dir));
+        let held = aperture.projection(readme).expect("projection").basis;
+        let mut denied = proposal(readme, held, b"denied\n");
+        denied.capability = ungranted();
+        let requests = [
+            proposal(readme, held, README_AT_GENESIS),
+            denied,
+            proposal(readme, held, b"changed\n"),
+            proposal(readme, held, b"changed\n"),
+        ];
+        let told = requests
+            .each_ref()
+            .map(|request| aperture.propose_content(request));
+        (requests, told)
+    };
+    assert!(matches!(
+        told[0].receipt.decision,
+        FileContentDecision::Unchanged { .. }
+    ));
+    assert_eq!(told[1].refusal(), POLICY_DENIED);
+    assert!(matches!(
+        told[2].receipt.decision,
+        FileContentDecision::Committed { .. }
+    ));
+    assert_eq!(told[3].refusal(), BASIS_CHANGED);
+
+    let mut fresh = RuntimeFileAperture::open(&files, Some(&dir));
+    let again = requests
+        .each_ref()
+        .map(|request| fresh.propose_content(request));
+
+    assert_eq!(again, told);
+    assert_eq!(fresh.tick_now(readme), 3, "no history was added");
+    assert_eq!(fresh.bytes(readme), b"changed\n");
+}
+
+/// A host that stops between accepting an operation and deciding it leaves
+/// it pending in the log. The caller got no answer and sends it again. The
+/// fresh host decides that submission, once.
+#[test]
+fn an_operation_accepted_before_a_restart_is_decided_once_after_it() {
+    let dir = wal_dir("operation-pending");
+    let files: [(&str, &[u8]); 1] = [(README, README_AT_GENESIS)];
+    let readme = site(README);
+    let (request, submitted) = {
+        let mut aperture = RuntimeFileAperture::open(&files, Some(&dir));
+        let held = aperture.projection(readme).expect("projection").basis;
+        let request = proposal(readme, held, b"changed\n");
+        let submitted = aperture.submit(&request).expect("a submission");
+        (request, submitted)
+    };
+
+    let mut fresh = RuntimeFileAperture::open(&files, Some(&dir));
+    let answer = fresh.propose_content(&request);
+    let saved = answer.evidence().expect("a commit");
+    assert_eq!((saved.submission, saved.tick_after), (submitted, 1));
+    assert_eq!(fresh.propose_content(&request), answer);
+    assert_eq!(fresh.tick_now(readme), 1);
+    assert_eq!(fresh.bytes(readme), b"changed\n");
+}
+
+/// An operation ID that comes back with other input is a malformed request,
+/// for the reference and for the binding alike: other bytes, another basis,
+/// another site or another capability. It is not answered with the first
+/// decision and nothing is submitted for it. The binding refuses it after a
+/// restart too, because the log holds a digest of the whole first request.
+#[test]
+fn an_operation_id_reused_with_other_input_is_malformed_for_both() {
+    let reused = |request: &FileContentProposal| {
+        Err(FileProposalError::MalformedRequest(
+            FileApertureError::OperationIdReused {
+                operation_id: request.operation_id,
+            },
+        ))
+    };
+    let with_other_input = |request: &FileContentProposal, other_basis| {
+        let mut others = [(); 4].map(|()| request.clone());
+        others[0].bytes = b"other\n".to_vec();
+        others[1].basis = other_basis;
+        others[2].site_id = site(NOTES);
+        others[3].capability = ungranted();
+        others
+    };
+
+    let (mut reference, readme, held) = reference();
+    let request = proposal(readme, held, b"changed\n");
+    let first = reference.propose_content(request.clone()).expect("decided");
+    let FileEvidence::Available(after) = first.updated_basis() else {
+        panic!("a commit, got {first:?}");
+    };
+    for other in with_other_input(&request, after) {
+        assert_eq!(
+            reference.propose_content(other),
+            reused(&request).map(|()| first.clone())
+        );
+    }
+
+    let dir = wal_dir("operation-reuse");
+    let files: [(&str, &[u8]); 2] = [(README, README_AT_GENESIS), (NOTES, b"notes\n")];
+    let mut runtime = RuntimeFileAperture::open(&files, Some(&dir));
+    let held = runtime.projection(readme).expect("projection").basis;
+    let request = proposal(readme, held, b"changed\n");
+    let first = runtime.propose_content(&request);
+    let after = runtime.projection(readme).expect("projection").basis;
+    for other in with_other_input(&request, after) {
+        assert_eq!(
+            runtime.try_propose_content(&other),
+            reused(&request).map(|()| first.clone())
+        );
+    }
+    drop(runtime);
+
+    let mut fresh = RuntimeFileAperture::open(&files, Some(&dir));
+    for other in with_other_input(&request, after) {
+        assert_eq!(
+            fresh.try_propose_content(&other),
+            reused(&request).map(|()| first.clone())
+        );
+    }
+    assert_eq!(fresh.propose_content(&request), first);
+    assert_eq!(fresh.tick_now(readme), 1, "no history was added");
+    assert_eq!(fresh.bytes(site(NOTES)), b"notes\n");
 }
 
 /// A valid save of the bytes the site already holds changes nothing. Two
@@ -253,8 +512,9 @@ fn an_unchanged_save_is_a_reader_in_its_tick() {
     assert_eq!(one.commit_id, two.commit_id);
     aperture.committed(readme, at_genesis, b"edited\n");
 
-    let (unchanged, held) = same_tick_rivals(b"edited\n", README_AT_GENESIS);
-    let (edited, held_again) = same_tick_rivals(README_AT_GENESIS, b"edited\n");
+    let (edit, no_edit) = ((b"edited\n".as_slice(), 1), (README_AT_GENESIS, 2));
+    let (unchanged, held) = same_tick_rivals(edit, no_edit);
+    let (edited, held_again) = same_tick_rivals(no_edit, edit);
     assert_eq!(held, held_again);
     let refused = [unchanged.refusal(), edited.refusal()];
     assert_eq!(
@@ -370,14 +630,22 @@ fn saves_to_two_sites_share_one_commit_and_a_same_site_rival_is_a_footprint_conf
 /// basis, waiting for the same Tick: `pending` is submitted and left, and
 /// `proposed` is decided through the binding. Returns the binding's answer
 /// and the bytes the site then holds.
-fn same_tick_rivals(pending: &[u8], proposed: &[u8]) -> (Answer, Vec<u8>) {
+///
+/// Each save is given as its bytes and its operation number, and is the same
+/// operation in every call that names both. Echo settles a Tick in the order
+/// of ingress IDs, which hash the operation, so a save under another number
+/// is another contender.
+fn same_tick_rivals(pending: (&[u8], u64), proposed: (&[u8], u64)) -> (Answer, Vec<u8>) {
     let mut aperture = mount();
     let readme = site(README);
     let read = aperture.projection(readme).expect("projection").basis;
-    aperture
-        .submit(&proposal(readme, read, pending))
-        .expect("submitted");
-    let answer = aperture.propose_content(&proposal(readme, read, proposed));
+    let save = |(bytes, number)| {
+        let mut request = proposal(readme, read, bytes);
+        request.operation_id = rival_operation(number);
+        request
+    };
+    aperture.submit(&save(pending)).expect("submitted");
+    let answer = aperture.propose_content(&save(proposed));
     let held = aperture.bytes(readme);
     (answer, held)
 }
@@ -392,8 +660,9 @@ fn same_tick_rivals(pending: &[u8], proposed: &[u8]) -> (Answer, Vec<u8>) {
 /// loser decided through the binding in one of them.
 #[test]
 fn a_same_tick_rival_is_refused_as_a_footprint_conflict_in_the_contracts_type() {
-    let (one, one_held) = same_tick_rivals(b"first\n", b"rival\n");
-    let (other, other_held) = same_tick_rivals(b"rival\n", b"first\n");
+    let (first, rival) = ((b"first\n".as_slice(), 1), (b"rival\n".as_slice(), 2));
+    let (one, one_held) = same_tick_rivals(first, rival);
+    let (other, other_held) = same_tick_rivals(rival, first);
 
     assert_eq!(
         one_held, other_held,
@@ -1288,8 +1557,9 @@ fn a_receipt_the_runtime_refused_in_a_tick_names_that_tick() {
     );
     assert_ne!(reference, &at.commit_id());
 
-    let (one, _) = same_tick_rivals(b"first\n", b"rival\n");
-    let (other, _) = same_tick_rivals(b"rival\n", b"first\n");
+    let (first, rival) = ((b"first\n".as_slice(), 1), (b"rival\n".as_slice(), 2));
+    let (one, _) = same_tick_rivals(first, rival);
+    let (other, _) = same_tick_rivals(rival, first);
     let rival = if one.refusal().is_some() { one } else { other };
     assert_eq!(rival.refusal(), FOOTPRINT_CONFLICT);
 

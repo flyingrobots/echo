@@ -5,103 +5,21 @@
 //! file-aperture contract.
 //!
 //! These tests pass while a disagreement exists. Each one says what the
-//! contract intends and pins what happens instead. The first follows the
-//! owner's ruling on flyingrobots/echo#719 and is a disagreement in the
-//! runtime. The second follows the ruling quoted on flyingrobots/echo#1752
-//! and is a disagreement in this binding. When the runtime or the binding
-//! changes, the test for that disagreement fails. It is then rewritten as a
-//! conformance test or deleted. It is never adjusted to keep passing.
+//! contract intends and pins what happens instead. There is one. It follows
+//! the ruling quoted on flyingrobots/echo#1752 and is a disagreement in this
+//! binding. When the runtime or the binding changes, the test for a
+//! disagreement fails. It is then rewritten as a conformance test or
+//! deleted. It is never adjusted to keep passing.
 
 use echo_file_aperture::{
-    FileBasisToken, FileContentDecision, FileContentProposal, FileObstructionReason,
+    FileApertureError, FileBasisToken, FileContentProposal, FileObstructionReason,
+    FileProposalError,
 };
 
 use crate::support::{
-    mount, proposal, reference, site, ungranted, Retained, NOTES, POLICY_DENIED, README,
-    README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
+    mount, proposal, site, ungranted, NOTES, POLICY_DENIED, README, README_AT_GENESIS,
+    UNKNOWN_BASIS, UNRESOLVED_SITE,
 };
-
-/// Intended: two logical operations are two operations, and every staged
-/// proposal on a stale basis is obstructed, including one whose bytes equal
-/// the current content.
-///
-/// The reference does that. Each proposal carries an operation ID its caller
-/// issued, and the reference tells the two writers apart by it.
-///
-/// The runtime identifies a submission by the bytes of its envelope, and
-/// the binding puts no operation ID in the envelope. A writer that read at
-/// the same coordinate as a save that already committed, and proposes the
-/// same bytes under an operation ID of its own, sends the same submission.
-/// Echo runs nothing and answers with the earlier save's receipt. The second
-/// writer's basis was stale and it is told `Committed`, with a receipt for a
-/// commit it did not cause. It is told so even after a third writer has
-/// replaced those bytes, when the site no longer holds what it proposed.
-/// Closing this needs the runtime to identify a submission by its operation
-/// ID, flyingrobots/echo#1750.
-#[test]
-fn an_identical_proposal_on_a_stale_basis_is_answered_with_the_earlier_commit() {
-    let (mut reference, reference_site, reference_basis) = reference();
-    let first = proposal(reference_site, reference_basis, b"changed\n");
-    let second = proposal(reference_site, reference_basis, b"changed\n");
-    assert_ne!(
-        second.operation_id, first.operation_id,
-        "the second writer's proposal is another operation"
-    );
-    let told_first = reference.propose_content(first).expect("decided");
-    let told_second = reference.propose_content(second).expect("decided");
-    assert!(
-        matches!(told_first.decision, FileContentDecision::Committed { .. }),
-        "the reference commits the first writer: {told_first:?}"
-    );
-    assert_eq!(
-        told_second.decision.obstruction(),
-        Some(FileObstructionReason::StaleBasis),
-        "the reference refuses the second writer: {told_second:?}"
-    );
-
-    let mut aperture = mount();
-    let readme = site(README);
-    let held = aperture.projection(readme).expect("projection").basis;
-    let first = proposal(readme, held, b"changed\n");
-    let answer = aperture.propose_content(&first);
-    let saved = answer
-        .evidence()
-        .unwrap_or_else(|| panic!("a commit, got {answer:?}"));
-
-    let again = proposal(readme, held, b"changed\n");
-    assert_ne!(
-        again.operation_id, first.operation_id,
-        "the second writer's proposal is another operation"
-    );
-    assert_eq!(
-        aperture.submit(&again),
-        Some(saved.submission),
-        "the same bytes are the same submission"
-    );
-    let told = aperture.propose_content(&again);
-    assert!(matches!(
-        told.receipt.decision,
-        FileContentDecision::Committed { .. }
-    ));
-    assert_eq!(told.retained, Some(Retained::Committed(saved)));
-    assert_eq!(
-        aperture.tick_now(readme),
-        saved.tick_after,
-        "no history was recorded for the second writer"
-    );
-
-    // A third writer replaces the bytes. The stale writer is still told its
-    // save committed, and the site does not hold what it proposed.
-    let next = aperture.projection(readme).expect("projection").basis;
-    aperture.committed(readme, next, b"replaced\n");
-    let told = aperture.propose_content(&again);
-    assert!(matches!(
-        told.receipt.decision,
-        FileContentDecision::Committed { .. }
-    ));
-    assert_eq!(told.retained, Some(Retained::Committed(saved)));
-    assert_eq!(aperture.bytes(readme), b"replaced\n");
-}
 
 /// Intended, in the owner's words of 2026-12-22, quoted in full on
 /// flyingrobots/echo#1752: "A caller without the necessary authority receives
@@ -119,6 +37,10 @@ fn an_identical_proposal_on_a_stale_basis_is_answered_with_the_earlier_commit() 
 /// of which site. Only a request the binding can submit reaches the
 /// runtime's admission policy.
 ///
+/// It also looks up the operation ID before the policy is asked. A caller
+/// under a capability the host did not grant, that names an operation
+/// somebody else submitted, is told the ID was used and is not denied.
+///
 /// This one is in the binding and not in the runtime. Closing it for
 /// proposals belongs to the Echo-owned binding, flyingrobots/echo#1752.
 ///
@@ -128,7 +50,7 @@ fn an_identical_proposal_on_a_stale_basis_is_answered_with_the_earlier_commit() 
 /// topic records it under "Capability or session" and the rule for it under
 /// "Authority to read".
 #[test]
-fn the_binding_answers_a_missing_site_or_token_before_the_runtime_sees_the_capability() {
+fn the_binding_answers_a_missing_site_token_or_used_id_before_the_runtime_sees_the_capability() {
     let under_no_grant = |mut request: FileContentProposal| {
         request.capability = ungranted();
         request
@@ -179,4 +101,14 @@ fn the_binding_answers_a_missing_site_or_token_before_the_runtime_sees_the_capab
         ]
     );
     assert_eq!(runtime.bytes(readme), README_AT_GENESIS);
+
+    let granted = proposal(readme, basis, b"y\n");
+    runtime.propose_content(&granted);
+    let operation_id = granted.operation_id;
+    assert_eq!(
+        runtime.try_propose_content(&under_no_grant(granted)),
+        Err(FileProposalError::MalformedRequest(
+            FileApertureError::OperationIdReused { operation_id }
+        ))
+    );
 }

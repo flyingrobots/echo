@@ -276,6 +276,7 @@ pub use contract_registry::{
 };
 pub use echo_operation::{
     echo_operation_action_envelope_v1, echo_operation_action_intent_kind_v1,
+    echo_operation_action_occurrence_envelope_v1,
     echo_operation_anchored_node_absent_application_basis_v1,
     echo_operation_anchored_node_application_basis_v1,
     echo_operation_anchored_node_creation_application_basis_v1,
@@ -605,9 +606,9 @@ pub use head::{
 /// transitional callers, but new code should route ingress via
 /// [`WorldlineRuntime::ingest`] with these types.
 pub use head_inbox::{
-    make_intent_kind, ContinuumOccurrence, ContinuumOccurrenceError, HeadInbox, InboxAddress,
-    InboxPolicy, IngressCausalParent, IngressEnvelope, IngressEnvelopeDecodeError,
-    IngressIdentityVersion, IngressPayload, IngressTarget, IntentKind,
+    make_intent_kind, HeadInbox, InboxAddress, InboxPolicy, IngressCausalParent, IngressEnvelope,
+    IngressEnvelopeDecodeError, IngressIdentityVersion, IngressOccurrence, IngressOccurrenceError,
+    IngressPayload, IngressTarget, IntentKind,
 };
 pub use worldline_registry::WorldlineRegistry;
 pub use worldline_state::{WorldlineFrontier, WorldlineState, WorldlineStateError};

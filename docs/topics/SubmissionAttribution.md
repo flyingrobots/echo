@@ -81,7 +81,8 @@ occurrence key, which Echo hashes into the ingress ID
 Two Continuum occurrences of identical content are therefore two submissions,
 and the section attributes each decision to its own occurrence. Redelivering
 an occurrence is a retry; reusing its key for different content is refused as
-an occurrence conflict, not recorded (#880).
+an occurrence conflict, not recorded (#880). A host binding can issue
+occurrences for its own callers the same way (Decision 8 there).
 
 ## Sealing: how a tick builds its section
 

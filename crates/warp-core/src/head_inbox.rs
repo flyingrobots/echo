@@ -24,7 +24,7 @@ use crate::{CausalTickReceiptRef, CAUSAL_TICK_RECEIPT_REF_LEN};
 
 const RETAINED_INGRESS_ENVELOPE_MAGIC_V1: &[u8; 8] = b"EINGR001";
 const RETAINED_INGRESS_ENVELOPE_MAGIC_V2: &[u8; 8] = b"EINGR002";
-/// Retained envelope format that also carries a Continuum occurrence.
+/// Retained envelope format that also carries an occurrence.
 const RETAINED_INGRESS_ENVELOPE_MAGIC_V3: &[u8; 8] = b"EINGR003";
 /// Retained envelope format for causal intents identified by the separated
 /// causal recipe ([`IngressIdentityVersion::SeparatedCausal`]).
@@ -33,10 +33,13 @@ const RETAINED_INGRESS_ENVELOPE_MAGIC_V4: &[u8; 8] = b"EINGR004";
 ///
 /// Like the occurrence domain, it must not begin with `"ingress:"`.
 const SEPARATED_CAUSAL_INGRESS_DOMAIN: &[u8] = b"echo.ingress.causal.v3\0";
-/// Ingress id domain for a Continuum occurrence of content-addressed intent.
+/// Ingress id domain for an occurrence of content-addressed intent.
+///
+/// The text names Continuum, whose occurrences were the first. It is hashed
+/// into retained identities, so it does not change.
 ///
 /// It must not begin with `"ingress:"`; see [`compute_ingress_id`].
-const CONTINUUM_OCCURRENCE_INGRESS_DOMAIN: &[u8] = b"echo.ingress.continuum-occurrence.v1\0";
+const OCCURRENCE_INGRESS_DOMAIN: &[u8] = b"echo.ingress.continuum-occurrence.v1\0";
 
 // =============================================================================
 // IntentKind
@@ -174,31 +177,42 @@ impl IngressCausalParent {
 }
 
 // =============================================================================
-// ContinuumOccurrence
+// IngressOccurrence
 // =============================================================================
 
-/// Continuum occurrence identity of an intent admitted from Continuum.
+/// Identity of one occurrence of an intent, as its issuer names it.
 ///
-/// Continuum separates *what* is intended (`AppliedIntent`, identified by its
-/// `appliedDigest`) from *which happening* it is (`OccurrenceRef`, identified
-/// by `occurrenceKeyDigest = hash({ issuer, localId })`). Echo keeps both
-/// SHA-256 digests exactly as Continuum computed them. It does not recompute
-/// the occurrence key: the issuer and local id stay in Continuum.
+/// It separates *what* is intended, the applied digest, from *which
+/// happening* it is, the occurrence key. Echo keeps both digests exactly as
+/// it was given them and derives neither. It cannot tell one issuer's keys
+/// from another's, so an issuer derives its keys with a collision-resistant
+/// hash of its own identity and a local id it uses once.
 ///
-/// Continuum's binding law decides what a repeated key means: the same key
-/// with the same applied digest is a retry, the same key with a different
-/// applied digest is an occurrence conflict, and a different key is a separate
-/// occurrence. See `docs/spec/canonical-inbox-sequencing.md`, Decision 6.
+/// There are two kinds of issuer:
+///
+/// - Continuum, whose `occurrenceKeyDigest = hash({ issuer, localId })` and
+///   `appliedDigest` are SHA-256 digests. The issuer and the local id stay in
+///   Continuum. See [`Self::from_occurred_digests`].
+/// - A trusted host binding whose callers number their own operations, such
+///   as one for the file-aperture contract. Its key is a digest of the
+///   operation's identity, and its applied digest one of the whole request.
+///
+/// One binding law decides what a repeated key means: the same key with the
+/// same applied digest is a retry, the same key with a different applied
+/// digest is an occurrence conflict, and a different key is a separate
+/// occurrence. See `docs/spec/canonical-inbox-sequencing.md`, Decisions 6
+/// and 8.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ContinuumOccurrence {
+pub struct IngressOccurrence {
     occurrence_key_digest: Hash,
     applied_digest: Hash,
 }
 
-impl ContinuumOccurrence {
-    /// Binds a Continuum occurrence key to the applied intent it occurred as.
+impl IngressOccurrence {
+    /// Binds an occurrence key to the applied intent it occurred as.
     ///
-    /// Both values are the raw 32 bytes of Continuum's `sha256:` digests.
+    /// For an occurrence Continuum issued, both values are the raw 32 bytes
+    /// of its `sha256:` digests.
     #[must_use]
     pub const fn new(occurrence_key_digest: Hash, applied_digest: Hash) -> Self {
         Self {
@@ -217,17 +231,17 @@ impl ContinuumOccurrence {
     ///
     /// # Errors
     ///
-    /// Returns [`ContinuumOccurrenceError::OccurredDigestMismatch`] when the
+    /// Returns [`IngressOccurrenceError::OccurredDigestMismatch`] when the
     /// occurred digest is not Continuum's digest of the other two.
     pub fn from_occurred_digests(
         occurrence_key_digest: Hash,
         applied_digest: Hash,
         occurred_digest: Hash,
-    ) -> Result<Self, ContinuumOccurrenceError> {
+    ) -> Result<Self, IngressOccurrenceError> {
         let occurrence = Self::new(occurrence_key_digest, applied_digest);
         let expected = occurrence.occurred_digest();
         if expected != occurred_digest {
-            return Err(ContinuumOccurrenceError::OccurredDigestMismatch {
+            return Err(IngressOccurrenceError::OccurredDigestMismatch {
                 expected,
                 found: occurred_digest,
             });
@@ -235,13 +249,13 @@ impl ContinuumOccurrence {
         Ok(occurrence)
     }
 
-    /// Returns Continuum's occurrence key digest.
+    /// Returns the issuer's occurrence key digest.
     #[must_use]
     pub const fn occurrence_key_digest(&self) -> Hash {
         self.occurrence_key_digest
     }
 
-    /// Returns Continuum's applied intent digest bound to this occurrence.
+    /// Returns the issuer's applied intent digest bound to this occurrence.
     #[must_use]
     pub const fn applied_digest(&self) -> Hash {
         self.applied_digest
@@ -267,7 +281,7 @@ impl ContinuumOccurrence {
 
 /// Error returned when Continuum occurrence material is not self-consistent.
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
-pub enum ContinuumOccurrenceError {
+pub enum IngressOccurrenceError {
     /// The occurred digest does not bind the occurrence key and applied digest.
     #[error(
         "continuum occurred digest {found:?} does not bind the occurrence (expected {expected:?})"
@@ -326,11 +340,11 @@ pub enum IngressIdentityVersion {
 /// - content-addressed by `ingress_id` for idempotence,
 /// - deterministically routed via `target`,
 /// - causally linked via `causal_parents`,
-/// - optionally bound to one Continuum occurrence via `occurrence`.
+/// - optionally bound to one occurrence via `occurrence`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IngressEnvelope {
     /// Content address of this envelope (BLAKE3 of payload, causal parents
-    /// and, when present, the Continuum occurrence key).
+    /// and, when present, the occurrence key).
     ingress_id: Hash,
     /// Routing target.
     target: IngressTarget,
@@ -338,8 +352,8 @@ pub struct IngressEnvelope {
     causal_parents: Vec<IngressCausalParent>,
     /// The payload.
     payload: IngressPayload,
-    /// Continuum occurrence this envelope admits, if it came from Continuum.
-    occurrence: Option<ContinuumOccurrence>,
+    /// Occurrence this envelope admits, if its issuer named one.
+    occurrence: Option<IngressOccurrence>,
     /// Identity recipe of `ingress_id`; `Original` when there are no parents.
     identity_version: IngressIdentityVersion,
 }
@@ -377,7 +391,7 @@ impl IngressEnvelope {
         )
     }
 
-    /// Creates an intent that admits one Continuum occurrence.
+    /// Creates an intent that admits one occurrence.
     ///
     /// The ingress id hashes the occurrence key together with the content
     /// identity a local intent of the same kind, bytes and causal parents would
@@ -386,12 +400,12 @@ impl IngressEnvelope {
     /// idempotent retry. Envelopes without an occurrence keep their existing
     /// identity.
     #[must_use]
-    pub fn continuum_occurred_intent(
+    pub fn occurred_intent(
         target: IngressTarget,
         intent_kind: IntentKind,
         intent_bytes: Vec<u8>,
         causal_parents: Vec<IngressCausalParent>,
-        occurrence: ContinuumOccurrence,
+        occurrence: IngressOccurrence,
     ) -> Self {
         Self::build(
             target,
@@ -408,7 +422,7 @@ impl IngressEnvelope {
         intent_kind: IntentKind,
         intent_bytes: Vec<u8>,
         mut causal_parents: Vec<IngressCausalParent>,
-        occurrence: Option<ContinuumOccurrence>,
+        occurrence: Option<IngressOccurrence>,
         identity_version: IngressIdentityVersion,
     ) -> Self {
         causal_parents.sort_unstable();
@@ -486,9 +500,9 @@ impl IngressEnvelope {
         self.ingress_id
     }
 
-    /// Returns the Continuum occurrence this envelope admits, if any.
+    /// Returns the occurrence this envelope admits, if any.
     #[must_use]
-    pub fn occurrence(&self) -> Option<ContinuumOccurrence> {
+    pub fn occurrence(&self) -> Option<IngressOccurrence> {
         self.occurrence
     }
 
@@ -549,7 +563,7 @@ impl IngressEnvelope {
     /// ingress id remains the semantic content address; this retention codec is
     /// a storage format and does not replace that identity law.
     ///
-    /// An envelope without a Continuum occurrence is written as `EINGR002`,
+    /// An envelope without an occurrence is written as `EINGR002`,
     /// byte for byte as before. An envelope with one is written as `EINGR003`:
     /// the `EINGR002` layout followed by the occurrence key digest and the
     /// applied digest.
@@ -643,7 +657,7 @@ impl IngressEnvelope {
         Err(IngressEnvelopeDecodeError::InvalidMagic)
     }
 
-    /// Decodes `EINGR002`; `EINGR003`, which appends a Continuum occurrence;
+    /// Decodes `EINGR002`; `EINGR003`, which appends an occurrence;
     /// or `EINGR004`, a separated-causal request with an occurrence flag.
     fn from_retained_bytes_v2_or_v3(
         bytes: &[u8],
@@ -722,7 +736,7 @@ impl IngressEnvelope {
                         )
                     };
                 let occurrence = if has_occurrence {
-                    Some(ContinuumOccurrence::new(
+                    Some(IngressOccurrence::new(
                         cursor.read_hash()?,
                         cursor.read_hash()?,
                     ))
@@ -948,7 +962,7 @@ impl<'a> RetainedIngressCursor<'a> {
 ///   (tag || receipt_ref)*`, with one-byte role tags and fixed-length refs;
 /// - causal intent, [`IngressIdentityVersion::Original`] (retained requests
 ///   only): `"ingress:causal:v2\0" || ...`, which a plain intent can alias;
-/// - Continuum occurrence: `"echo.ingress.continuum-occurrence.v1\0" ||
+/// - occurrence: `"echo.ingress.continuum-occurrence.v1\0" ||
 ///   occurrence_key || content_id`, where `content_id` is the request's own
 ///   id under the same identity version.
 ///
@@ -958,13 +972,13 @@ fn compute_ingress_id(
     kind: &IntentKind,
     bytes: &[u8],
     causal_parents: &[IngressCausalParent],
-    occurrence: Option<ContinuumOccurrence>,
+    occurrence: Option<IngressOccurrence>,
     identity_version: IngressIdentityVersion,
 ) -> Hash {
     if let Some(occurrence) = occurrence {
         let content_id = compute_ingress_id(kind, bytes, causal_parents, None, identity_version);
         let mut hasher = blake3::Hasher::new();
-        hasher.update(CONTINUUM_OCCURRENCE_INGRESS_DOMAIN);
+        hasher.update(OCCURRENCE_INGRESS_DOMAIN);
         hasher.update(&occurrence.occurrence_key_digest);
         hasher.update(&content_id);
         return hasher.finalize().into();

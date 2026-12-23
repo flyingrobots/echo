@@ -222,7 +222,7 @@ impl ContractObstruction {
             | RuntimeError::TicketedIngressDuplicateRuntimeIngress { .. } => {
                 Self::admission_obstruction(ContractObstructionSubject::Unspecified)
             }
-            RuntimeError::ContinuumOccurrenceConflict {
+            RuntimeError::OccurrenceConflict {
                 existing_submission_id,
                 ..
             } => Self::admission_obstruction(ContractObstructionSubject::Submission {
@@ -242,14 +242,12 @@ impl ContractObstruction {
                 ContractObstructionKind::MissingRetention,
                 ContractObstructionSubject::Unspecified,
             ),
-            RuntimeError::ContinuumOccurrenceCoverageUnavailable { submission_id, .. } => {
-                Self::new(
-                    ContractObstructionKind::MissingRetention,
-                    ContractObstructionSubject::Submission {
-                        submission_id: *submission_id,
-                    },
-                )
-            }
+            RuntimeError::OccurrenceCoverageUnavailable { submission_id, .. } => Self::new(
+                ContractObstructionKind::MissingRetention,
+                ContractObstructionSubject::Submission {
+                    submission_id: *submission_id,
+                },
+            ),
             RuntimeError::WitnessedSubmissionEnvelopeUnavailable(submission_id) => Self::new(
                 ContractObstructionKind::MissingRetention,
                 ContractObstructionSubject::Submission {

@@ -26,18 +26,18 @@ use warp_core::{
     CausalAnchorAdmissionRequest, CausalAnchorAppRootRole, CausalAnchorCasRole,
     CausalAnchorPurpose, CausalAnchorRoot, CausalAnchorRootSupportGrant,
     CausalAnchorRootSupportPolicy, CausalAnchorSubject, CausalAnchorSupportError,
-    CausalFrontierRef, CausalTickReceiptRef, ContinuumOccurrence, ContractMutationHandler,
-    ContractOperationKind, ContractPackageIdentity, ContractQueryObserver,
-    ContractQueryObserverResult, EngineBuilder, GlobalTick, GraphStore, GraphView, Hash,
-    InboxPolicy, IngressCausalParent, IngressEnvelope, IngressTarget, IntentOutcome, NodeId,
-    NodeRecord, ObservationAt, ObservationCoordinate, ObservationFrame, ObservationPayload,
-    ObservationProjection, ObservationReadBudget, ObservationRequest, ObserverPlanId,
-    OpticAdmissionTicket, OpticArtifactHandle, PatternGraph, PlaybackMode, ProvenanceStore,
-    RuntimeError, RuntimeWalActivationGap, SchedulerKind, TickDelta, TrustedRuntimeHost,
-    TrustedRuntimeHostError, TrustedRuntimeWal, TrustedRuntimeWalConfig, TrustedRuntimeWalError,
-    TrustedRuntimeWalStoreKind, WarpOp, WorldlineId, WorldlineRuntime, WorldlineState,
-    WorldlineTick, WriterHead, WriterHeadKey, CAUSAL_ANCHOR_SCHEMA_VERSION,
-    OPTIC_ADMISSION_TICKET_KIND, OPTIC_ARTIFACT_HANDLE_KIND,
+    CausalFrontierRef, CausalTickReceiptRef, ContractMutationHandler, ContractOperationKind,
+    ContractPackageIdentity, ContractQueryObserver, ContractQueryObserverResult, EngineBuilder,
+    GlobalTick, GraphStore, GraphView, Hash, InboxPolicy, IngressCausalParent, IngressEnvelope,
+    IngressOccurrence, IngressTarget, IntentOutcome, NodeId, NodeRecord, ObservationAt,
+    ObservationCoordinate, ObservationFrame, ObservationPayload, ObservationProjection,
+    ObservationReadBudget, ObservationRequest, ObserverPlanId, OpticAdmissionTicket,
+    OpticArtifactHandle, PatternGraph, PlaybackMode, ProvenanceStore, RuntimeError,
+    RuntimeWalActivationGap, SchedulerKind, TickDelta, TrustedRuntimeHost, TrustedRuntimeHostError,
+    TrustedRuntimeWal, TrustedRuntimeWalConfig, TrustedRuntimeWalError, TrustedRuntimeWalStoreKind,
+    WarpOp, WorldlineId, WorldlineRuntime, WorldlineState, WorldlineTick, WriterHead,
+    WriterHeadKey, CAUSAL_ANCHOR_SCHEMA_VERSION, OPTIC_ADMISSION_TICKET_KIND,
+    OPTIC_ARTIFACT_HANDLE_KIND,
 };
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -379,12 +379,12 @@ fn occurred_eint_envelope(
     applied_digest: Hash,
     vars: &[u8],
 ) -> IngressEnvelope {
-    IngressEnvelope::continuum_occurred_intent(
+    IngressEnvelope::occurred_intent(
         IngressTarget::DefaultWriter { worldline_id },
         make_intent_kind("echo.intent/eint-v1"),
         echo_wasm_abi::pack_intent_v1(MUTATION_OP_ID, vars).expect("EINT should pack"),
         Vec::new(),
-        ContinuumOccurrence::new([occurrence_key; 32], applied_digest),
+        IngressOccurrence::new([occurrence_key; 32], applied_digest),
     )
 }
 
@@ -2691,6 +2691,71 @@ fn batched_submission_sync_failure_rolls_back_intake_and_fails_closed() {
     fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
 }
 
+/// A host takes a submission back when its record cannot be synced, but the
+/// record is in the log. Until a host recovers that log, a lookup that finds
+/// nothing does not show that the occurrence was never admitted.
+#[test]
+fn a_failed_sync_hides_an_occurrence_that_the_next_host_recovers() {
+    let wal_root = temp_runtime_wal_dir("occurrence-sync-failure");
+    let (runtime, worldline_id) = runtime();
+    let mut host =
+        TrustedRuntimeHost::new(runtime, empty_engine()).expect("trusted host should initialize");
+    host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(&wal_root))
+        .expect("host should configure filesystem runtime WAL adapter");
+    host.inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
+        FilesystemWalFaultTarget::DeferredCommitSync,
+    ))
+    .expect("host should inject a sync failure");
+    let occurred = || {
+        IngressEnvelope::occurred_intent(
+            IngressTarget::DefaultWriter { worldline_id },
+            make_intent_kind("echo.intent/eint-v1"),
+            b"save".to_vec(),
+            Vec::new(),
+            IngressOccurrence::new([7; 32], [0xa7; 32]),
+        )
+    };
+    let expected = occurred().ingress_id();
+
+    host.app()
+        .submit_intents_with_runtime_wal_ack(vec![occurred()])
+        .expect_err("a submission whose sync fails is not acknowledged");
+    let hidden = host
+        .runtime()
+        .occurrence_submission(worldline_id, [7; 32])
+        .expect("coverage is complete");
+    assert_eq!(hidden, None);
+    assert!(
+        matches!(
+            host.app().submit_intent_with_runtime_wal_ack(occurred()),
+            Err(TrustedRuntimeHostError::Wal(
+                TrustedRuntimeWalError::StorageFailed
+            ))
+        ),
+        "the host does not take it for a new one either"
+    );
+    drop(host);
+
+    let (runtime, _) = crate::runtime();
+    let mut reopened =
+        TrustedRuntimeHost::new(runtime, empty_engine()).expect("trusted host should initialize");
+    reopened
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(&wal_root))
+        .expect("a fresh host should recover what storage holds");
+    let submission = reopened
+        .runtime()
+        .occurrence_submission(worldline_id, [7; 32])
+        .expect("coverage is complete")
+        .expect("the record was written");
+    let recovered = reopened
+        .runtime()
+        .witnessed_submission(&submission)
+        .expect("a witnessed submission");
+    assert_eq!(recovered.ingress_id, expected);
+    drop(reopened);
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
 #[test]
 fn batched_submission_handles_duplicates_and_an_empty_batch() {
     let wal_root = temp_runtime_wal_dir("batched-submission-duplicates");
@@ -4072,7 +4137,7 @@ fn continuum_occurrence_identity_survives_host_restart_and_redelivery() {
             Err(TrustedRuntimeHostError::Runtime(error))
                 if matches!(
                     *error,
-                    RuntimeError::ContinuumOccurrenceConflict {
+                    RuntimeError::OccurrenceConflict {
                         worldline_id: conflict_worldline,
                         occurrence_key_digest,
                         existing_submission_id,
@@ -4152,12 +4217,12 @@ fn a_strand_inherits_its_fork_basis_occurrences_across_restart() {
         .register_contract_package(package())
         .expect("package");
     let to_child = |key: u8, vars: &[u8]| {
-        IngressEnvelope::continuum_occurred_intent(
+        IngressEnvelope::occurred_intent(
             IngressTarget::ExactHead { key: child },
             make_intent_kind("echo.intent/eint-v1"),
             echo_wasm_abi::pack_intent_v1(MUTATION_OP_ID, vars).expect("EINT should pack"),
             Vec::new(),
-            ContinuumOccurrence::new([key; 32], applied),
+            IngressOccurrence::new([key; 32], applied),
         )
     };
     let acceptances = restored
@@ -4197,7 +4262,7 @@ fn a_strand_inherits_its_fork_basis_occurrences_across_restart() {
         conflict,
         TrustedRuntimeHostError::Runtime(error) if matches!(
             *error,
-            RuntimeError::ContinuumOccurrenceConflict { existing_submission_id, .. }
+            RuntimeError::OccurrenceConflict { existing_submission_id, .. }
                 if existing_submission_id == original.submission_id
         )
     ));
@@ -4292,14 +4357,14 @@ fn causal_requests_accepted_before_the_separated_recipe_survive_restart_and_rese
     assert_eq!(resend.ingress_id, hex_hash(LEGACY_DECIDED_INGRESS));
     let pending_resend = host
         .app()
-        .submit_intent_with_runtime_wal_ack(IngressEnvelope::continuum_occurred_intent(
+        .submit_intent_with_runtime_wal_ack(IngressEnvelope::occurred_intent(
             IngressTarget::DefaultWriter { worldline_id: lane },
             make_intent_kind("echo.intent/eint-v1"),
             echo_wasm_abi::pack_intent_v1(MUTATION_OP_ID, b"amount=9").expect("EINT"),
             vec![IngressCausalParent::TickReceipt {
                 receipt_ref: parent,
             }],
-            ContinuumOccurrence::new([7; 32], [0xa7; 32]),
+            IngressOccurrence::new([7; 32], [0xa7; 32]),
         ))
         .expect("a resend of the pending occurrence");
     assert!(pending_resend.duplicate);
@@ -4394,14 +4459,14 @@ fn a_legacy_resolved_resend_records_the_retained_envelope() {
     let parent = causal_receipt_ref(lane, "legacy-parent", 41);
     let resend = host
         .app()
-        .submit_intent_with_runtime_wal_ack(IngressEnvelope::continuum_occurred_intent(
+        .submit_intent_with_runtime_wal_ack(IngressEnvelope::occurred_intent(
             IngressTarget::DefaultWriter { worldline_id: lane },
             make_intent_kind("echo.intent/eint-v1"),
             echo_wasm_abi::pack_intent_v1(MUTATION_OP_ID, b"amount=9").expect("EINT"),
             vec![IngressCausalParent::TickReceipt {
                 receipt_ref: parent,
             }],
-            ContinuumOccurrence::new([7; 32], [0xa7; 32]),
+            IngressOccurrence::new([7; 32], [0xa7; 32]),
         ))
         .expect("the resend resolves to the legacy submission");
     assert!(resend.duplicate);

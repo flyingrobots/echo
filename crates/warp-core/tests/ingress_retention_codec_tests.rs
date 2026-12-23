@@ -4,9 +4,9 @@
 #![allow(clippy::expect_used)]
 
 use warp_core::{
-    make_head_id, make_intent_kind, CausalTickReceiptRef, ContinuumOccurrence,
-    ContinuumOccurrenceError, GlobalTick, InboxAddress, IngressCausalParent, IngressEnvelope,
-    IngressEnvelopeDecodeError, IngressIdentityVersion, IngressTarget, IntentKind, WorldlineId,
+    make_head_id, make_intent_kind, CausalTickReceiptRef, GlobalTick, InboxAddress,
+    IngressCausalParent, IngressEnvelope, IngressEnvelopeDecodeError, IngressIdentityVersion,
+    IngressOccurrence, IngressOccurrenceError, IngressTarget, IntentKind, WorldlineId,
     WorldlineTick, WriterHeadKey, CAUSAL_TICK_RECEIPT_REF_LEN,
 };
 
@@ -235,12 +235,12 @@ fn from_hex(hex: &str) -> [u8; 32] {
     out
 }
 
-fn continuum_occurrence(label: &str) -> ContinuumOccurrence {
-    ContinuumOccurrence::new(digest(&format!("{label}:key")), digest("applied"))
+fn continuum_occurrence(label: &str) -> IngressOccurrence {
+    IngressOccurrence::new(digest(&format!("{label}:key")), digest("applied"))
 }
 
-fn occurred_envelope(occurrence: ContinuumOccurrence, bytes: &[u8]) -> IngressEnvelope {
-    IngressEnvelope::continuum_occurred_intent(
+fn occurred_envelope(occurrence: IngressOccurrence, bytes: &[u8]) -> IngressEnvelope {
+    IngressEnvelope::occurred_intent(
         IngressTarget::DefaultWriter {
             worldline_id: WorldlineId::from_bytes(digest("worldline")),
         },
@@ -253,7 +253,7 @@ fn occurred_envelope(occurrence: ContinuumOccurrence, bytes: &[u8]) -> IngressEn
 
 #[test]
 fn continuum_occurred_digest_matches_continuums_own_vector() {
-    let occurrence = ContinuumOccurrence::from_occurred_digests(
+    let occurrence = IngressOccurrence::from_occurred_digests(
         from_hex(CONTINUUM_OCCURRENCE_KEY),
         from_hex(CONTINUUM_APPLIED_DIGEST),
         from_hex(CONTINUUM_OCCURRED_DIGEST),
@@ -267,12 +267,12 @@ fn continuum_occurred_digest_matches_continuums_own_vector() {
     let mut wrong = from_hex(CONTINUUM_OCCURRED_DIGEST);
     wrong[0] ^= 1;
     assert_eq!(
-        ContinuumOccurrence::from_occurred_digests(
+        IngressOccurrence::from_occurred_digests(
             from_hex(CONTINUUM_OCCURRENCE_KEY),
             from_hex(CONTINUUM_APPLIED_DIGEST),
             wrong,
         ),
-        Err(ContinuumOccurrenceError::OccurredDigestMismatch {
+        Err(IngressOccurrenceError::OccurredDigestMismatch {
             expected: from_hex(CONTINUUM_OCCURRED_DIGEST),
             found: wrong,
         })
@@ -452,7 +452,7 @@ fn retention_formats_keep_their_identity_versions() {
         b"c".to_vec(),
         parents.clone(),
     );
-    let occurred = IngressEnvelope::continuum_occurred_intent(
+    let occurred = IngressEnvelope::occurred_intent(
         target,
         kind,
         b"c".to_vec(),

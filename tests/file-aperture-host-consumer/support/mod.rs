@@ -15,6 +15,16 @@
 //! (tick, commit and state root) and the content digest. A second read at
 //! the same coordinate therefore reissues the same token, and a read at a
 //! later coordinate issues a different one for the same unchanged bytes.
+//!
+//! A submission is one occurrence, in the runtime's terms: its key is a
+//! digest of the proposal's operation ID, and its applied digest one of the
+//! rest of the request. So two operations are two submissions whatever bytes
+//! they propose, and the runtime's log is where a retry finds the decision
+//! it first got. The binding keeps no record of operations itself.
+//!
+//! It does not know sessions. It issues none, holds no window and reads no
+//! acknowledgement. The runtime drops no submission, so an operation the log
+//! does not hold was never submitted.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
@@ -32,18 +42,19 @@ use echo_file_aperture::{
     HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
 };
 use warp_core::{
-    echo_operation_action_envelope_v1, echo_operation_anchored_node_application_basis_v1,
-    echo_operation_atom_value_digest_v1, echo_operation_package_id_v1,
-    echo_operation_target_profile_identity_v1, make_edge_id, make_head_id, make_node_id,
-    make_type_id, make_warp_id, AtomPayload, AttachmentValue, EchoOperationActionOutcomeV1,
-    EchoOperationAdmissionPolicy, EchoOperationBudgetV1, EchoOperationEvaluationBasisV1,
-    EchoOperationInvocation, EchoOperationInvocationAdmissionErrorKind,
-    EchoOperationInvocationAdmissionPolicy, EchoOperationObstructionKindV1, EchoOperationProgram,
-    EchoOperationSemanticClosure, EchoOperationTerminalPostureV1, EdgeRecord, EngineBuilder,
-    ExecutableOperationPackage, GraphStore, Hash, InboxPolicy, IngressPayload, IngressTarget,
-    InstalledEchoOperation, NodeId, NodeKey, NodeRecord, PlaybackMode, TrustedRuntimeHost,
-    TrustedRuntimeWalConfig, TypeId, WorldlineId, WorldlineRuntime, WorldlineState, WriterHead,
-    WriterHeadKey,
+    echo_operation_action_occurrence_envelope_v1,
+    echo_operation_anchored_node_application_basis_v1, echo_operation_atom_value_digest_v1,
+    echo_operation_package_id_v1, echo_operation_target_profile_identity_v1, make_edge_id,
+    make_head_id, make_node_id, make_type_id, make_warp_id, AtomPayload, AttachmentValue,
+    EchoOperationActionOutcomeV1, EchoOperationAdmissionPolicy, EchoOperationBudgetV1,
+    EchoOperationEvaluationBasisV1, EchoOperationInvocation,
+    EchoOperationInvocationAdmissionErrorKind, EchoOperationInvocationAdmissionPolicy,
+    EchoOperationObstructionKindV1, EchoOperationProgram, EchoOperationSemanticClosure,
+    EchoOperationTerminalPostureV1, EdgeRecord, EngineBuilder, ExecutableOperationPackage,
+    GraphStore, Hash, InboxPolicy, IngressEnvelope, IngressOccurrence, IngressPayload,
+    IngressTarget, InstalledEchoOperation, NodeId, NodeKey, NodeRecord, PlaybackMode,
+    TrustedRuntimeHost, TrustedRuntimeWalConfig, TypeId, WorldlineId, WorldlineRuntime,
+    WorldlineState, WriterHead, WriterHeadKey,
 };
 
 const WARP: &str = "echo.file-host.warp";
@@ -60,6 +71,8 @@ const AUTHORITY_PROFILE: &str = "echo.file-host.authority-profile";
 const CAPABILITY: &str = "echo.file-host.capability";
 const AUTHORITY_GRANT_DOMAIN: &[u8] = b"echo.file-host.authority-grant.v0";
 const BASIS_DOMAIN: &[u8] = b"echo.file-host.basis.v0";
+const OPERATION_DOMAIN: &[u8] = b"echo.file-host.operation.v0";
+const REQUEST_DOMAIN: &[u8] = b"echo.file-host.request.v0";
 const STEPS: u64 = 16;
 
 /// The largest content one site holds: well above the 64 KiB input ceiling
@@ -81,6 +94,31 @@ pub(crate) fn authority_grant(capability: FileCapabilityRef) -> Hash {
     let mut hasher = blake3::Hasher::new();
     hasher.update(AUTHORITY_GRANT_DOMAIN);
     hasher.update(capability.as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+/// The occurrence key of an operation: a digest of its session and number.
+fn operation_key(operation: FileOperationId) -> Hash {
+    let session = operation.session();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(OPERATION_DOMAIN);
+    hasher.update(session.incarnation().as_bytes());
+    hasher.update(&session.ordinal().to_le_bytes());
+    hasher.update(&operation.number().get().to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+/// A digest of an operation's input: every field of the request but the
+/// operation ID and the acknowledgement. Every part has a fixed length. Echo
+/// logs it, so it holds [`authority_grant`] of the capability.
+fn request_digest(proposal: &FileContentProposal) -> Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(REQUEST_DOMAIN);
+    hasher.update(&proposal.contract_version.as_u32().to_le_bytes());
+    hasher.update(&authority_grant(proposal.capability));
+    hasher.update(proposal.site_id.as_bytes());
+    hasher.update(proposal.basis.as_bytes());
+    hasher.update(FileContentDigest::for_bytes(&proposal.bytes).as_bytes());
     *hasher.finalize().as_bytes()
 }
 
@@ -588,9 +626,13 @@ impl RuntimeFileAperture {
         )
         .to_canonical_bytes()
         .expect("invocation bytes");
-        let envelope = echo_operation_action_envelope_v1(
+        let envelope = echo_operation_action_occurrence_envelope_v1(
             IngressTarget::ExactHead { key: self.head },
             invocation,
+            IngressOccurrence::new(
+                operation_key(proposal.operation_id),
+                request_digest(proposal),
+            ),
         )
         .expect("action envelope");
         Some(
@@ -600,6 +642,38 @@ impl RuntimeFileAperture {
                 .expect("durable submission")
                 .submission_id,
         )
+    }
+
+    /// The submission Echo's log holds for the proposal's operation, or
+    /// `None` when it was never submitted. The host opens no log that lacks
+    /// the request of a submission it holds, so the lookup is complete.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FileProposalError::MalformedRequest`] when the operation was
+    /// submitted with other input.
+    fn recorded(&self, proposal: &FileContentProposal) -> Result<Option<Hash>, FileProposalError> {
+        let runtime = self.host.runtime();
+        let Some(submission) = runtime
+            .occurrence_submission(self.head.worldline_id, operation_key(proposal.operation_id))
+            .expect("the log holds the request of every submission")
+        else {
+            return Ok(None);
+        };
+        let input = runtime
+            .witnessed_submission_envelope(&submission)
+            .and_then(IngressEnvelope::occurrence)
+            .expect("the occurrence that names the submission")
+            .applied_digest();
+        if input == request_digest(proposal) {
+            Ok(Some(submission))
+        } else {
+            Err(FileProposalError::MalformedRequest(
+                FileApertureError::OperationIdReused {
+                    operation_id: proposal.operation_id,
+                },
+            ))
+        }
     }
 
     /// The refusal Echo retained for `submission` when its admission policy
@@ -741,10 +815,15 @@ impl RuntimeFileAperture {
     /// and answers in the contract's decision type, with what the runtime
     /// retained beside it.
     ///
-    /// The binding decides two things without the runtime, and submits
-    /// nothing for either: a site the mount does not hold is unresolved, and
-    /// a token it retained no read under is unknown. It answers both before
-    /// the runtime sees the request's capability. Everything else is the
+    /// An operation the log holds is answered with what Echo retained for
+    /// it, whatever this host knows of its token. Its site must still be one
+    /// the mount holds.
+    ///
+    /// For any other, the binding decides two things without the runtime,
+    /// and submits nothing for either: a site the mount does not hold is
+    /// unresolved, and a token it retained no read under is unknown. It
+    /// answers both before the runtime sees the request's capability, and
+    /// keeps no record of either answer. Everything else is the
     /// runtime's decision, translated: a changed basis or a failed
     /// precondition is a stale basis, a footprint rejection is a footprint
     /// conflict, and an authority grant the admission policy did not admit
@@ -771,14 +850,16 @@ impl RuntimeFileAperture {
     /// no decision.
     ///
     /// The contract version is read before anything else in the proposal.
-    /// This binding supports the current one and no other. That makes three
-    /// things the binding answers itself: a version, a site and a token.
+    /// This binding supports the current one and no other. The operation ID
+    /// is read next. That makes four things the binding answers itself: a
+    /// version, a reused ID, a site and a token.
     ///
     /// # Errors
     ///
     /// Returns [`FileProposalError::MalformedRequest`] when the proposal
-    /// names a contract version this binding does not support. Nothing is
-    /// submitted for it.
+    /// names a contract version this binding does not support, or an
+    /// operation that was submitted with other input. Nothing is submitted
+    /// for it.
     pub(crate) fn try_propose_content(
         &mut self,
         proposal: &FileContentProposal,
@@ -790,10 +871,13 @@ impl RuntimeFileAperture {
                 },
             ));
         }
-        Ok(self.decide(proposal))
+        let recorded = self.recorded(proposal)?;
+        Ok(self.decide(proposal, recorded))
     }
 
-    fn decide(&mut self, proposal: &FileContentProposal) -> Answer {
+    /// Answers `proposal`. `recorded` is its submission when the log already
+    /// holds one.
+    fn decide(&mut self, proposal: &FileContentProposal, recorded: Option<Hash>) -> Answer {
         let site_id = proposal.site_id;
         let answer = |decision, settled_revision, runtime, retained| Answer {
             receipt: FileContentIntentReceipt {
@@ -819,17 +903,18 @@ impl RuntimeFileAperture {
             let decision = obstructed(FileObstructionReason::UnresolvedSite);
             return answer(decision, refused, unsubmitted, None);
         }
-        let Some(submission) = self.submit(proposal) else {
+        let Some(submission) = recorded.or_else(|| self.submit(proposal)) else {
             let decision = obstructed(FileObstructionReason::UnknownBasis);
             return answer(decision, refused, unsubmitted, None);
         };
         self.tick();
         let retained = self.outcome(&submission);
         let runtime = self.runtime_evidence(&submission);
+        let unchanged_since = self.unchanged_since(&submission, proposal);
         let settled_revision = match (retained, self.resolve(site_id)) {
             // Nothing wrote the site, so its revision is the prior one,
             // which Echo does not name.
-            (Retained::Committed(_), _) if self.unchanged(proposal) => {
+            (Retained::Committed(_), _) if unchanged_since.is_some() => {
                 FileEvidence::Unavailable(FileEvidenceGap::NotReported)
             }
             (Retained::Committed(evidence), Ok(causal_site)) => {
@@ -844,28 +929,32 @@ impl RuntimeFileAperture {
             Retained::RefusedAtAdmission(kind) => {
                 panic!("a refusal at admission this witness maps no contract reason to: {kind:?}")
             }
-            Retained::Committed(_) if self.unchanged(proposal) => {
-                let origin = &self.origins[&proposal.basis];
-                let point = Point::of_read(&origin.basis);
-                let bytes = proposal.bytes.clone();
-                FileContentDecision::Unchanged {
-                    projection: reading_at(site_id, origin.causal_site, point, bytes),
-                }
-            }
             Retained::Committed(evidence) => {
-                // A read made now retains the origin of the token below when
-                // the site is still where the commit left it. The decision
-                // does not use that read: on a retry the site may hold what
-                // another writer saved since. A token this host retained no
-                // read under is unknown to it, and a save on it is refused.
+                // A read made now retains the origin of the token of a
+                // commit when the site is still where the commit left it.
+                // The decision does not use that read: on a retry the site
+                // may hold what another writer saved since. An unchanged
+                // save has the token of its writer's own read. A token this
+                // host retained no read under is unknown to it, and a save
+                // on it is refused.
                 //
-                // The submission is identified by its bytes, so the commit
-                // wrote the bytes proposed here.
+                // The operation has one input, so the commit wrote the bytes
+                // proposed here, or found them there.
                 let now = self.projection(site_id).expect("projection");
-                let point = Point::after(&evidence);
+                let causal_site = now.reading.causal_site;
                 let bytes = proposal.bytes.clone();
-                FileContentDecision::Committed {
-                    projection: reading_at(site_id, now.reading.causal_site, point, bytes),
+                match unchanged_since {
+                    Some(read) => FileContentDecision::Unchanged {
+                        projection: reading_at(site_id, causal_site, read, bytes),
+                    },
+                    None => FileContentDecision::Committed {
+                        projection: reading_at(
+                            site_id,
+                            causal_site,
+                            Point::after(&evidence),
+                            bytes,
+                        ),
+                    },
                 }
             }
             Retained::Obstructed(
@@ -882,12 +971,20 @@ impl RuntimeFileAperture {
         answer(decision, settled_revision, runtime, Some(retained))
     }
 
-    /// Whether a proposal the runtime committed wrote nothing. The runtime
-    /// validated that the site was not written since the read the basis
-    /// names, so the content of that read is what the site held.
-    fn unchanged(&self, proposal: &FileContentProposal) -> bool {
-        self.origins[&proposal.basis].atom_digest
-            == echo_operation_atom_value_digest_v1(content_type(), &proposal.bytes)
+    /// The point the proposal's basis was read at, when the read found the
+    /// bytes it proposes. A commit of such a proposal wrote nothing: the
+    /// runtime validated that the site was not written since that read. Both
+    /// are in the request Echo retained, so this needs no read of this host.
+    fn unchanged_since(&self, submission: &Hash, proposal: &FileContentProposal) -> Option<Point> {
+        let request = self.retained_invocation(submission).expect("a request");
+        let request = EchoOperationInvocation::from_canonical_bytes(&request).expect("it decodes");
+        let read = request.evaluation_basis();
+        let of_these_bytes = echo_operation_anchored_node_application_basis_v1(
+            request.anchor_node().expect("an anchored operation"),
+            content_type(),
+            &proposal.bytes,
+        );
+        (read.application_basis() == of_these_bytes).then(|| Point::of_read(&read))
     }
 
     pub(crate) fn committed(
@@ -908,7 +1005,7 @@ impl RuntimeFileAperture {
 }
 
 /// The session these tests number their operations in. The runtime binding
-/// does not know sessions yet.
+/// does not know sessions: it neither issues this one nor asks who did.
 const SESSION: FileSessionId =
     FileSessionId::from_parts(FileApertureIncarnation::from_bytes([0x1A; 16]), 0);
 
@@ -929,13 +1026,19 @@ pub(crate) fn new_reference() -> InMemoryFileAperture {
 
 /// Issues an operation ID no other proposal in this test process has.
 ///
-/// The in-memory reference recognizes a retry by this ID. The runtime
-/// binding does not read it yet: the runtime identifies a submission by the
-/// bytes of its envelope, which is what the characterization tests pin.
+/// The in-memory reference and the runtime binding both recognize a retry by
+/// this ID.
 fn next_operation_id() -> FileOperationId {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     FileOperationId::new(SESSION, NonZeroU64::new(number).expect("a number"))
+}
+
+/// Operation `number` of a second session, for a test that names the same
+/// operation in more than one mount.
+pub(crate) fn rival_operation(number: u64) -> FileOperationId {
+    let session = FileSessionId::from_parts(SESSION.incarnation(), 1);
+    FileOperationId::new(session, NonZeroU64::new(number).expect("a number"))
 }
 
 /// The capability every proposal here is made under. The host's admission

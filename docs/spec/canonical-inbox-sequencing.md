@@ -26,7 +26,7 @@ returns the same identity without duplicating ledger state.
 
 Two intents are the same when their canonical bytes are byte-identical: `intent_id = H(intent_bytes)`. Sequence numbers, arrival time, and transport metadata are not identity.
 
-Refined by Decision 6 for intents admitted from Continuum: a declared Continuum occurrence is not transport metadata, and it is part of ingress identity. Local intents keep this rule unchanged.
+Refined by Decisions 6 and 8: a declared occurrence is not transport metadata, and it is part of ingress identity. Local intents keep this rule unchanged.
 
 Refined by Decision 7 for causal intents: the ingress id of an intent that cites causal parents uses a versioned recipe that a plain intent cannot alias.
 
@@ -46,7 +46,7 @@ For a pending set: deduplicate by content identity, sort by ingress/id byte orde
 
 Ingress event records are immutable once committed. Processing an event removes or updates pending membership; it does not delete the historical event.
 
-## Decision 6: A Continuum occurrence is part of ingress identity
+## Decision 6: An occurrence is part of ingress identity
 
 Decision 1 makes content the identity of a local intent. Continuum separates
 _what_ is intended from _which happening_ it is: an `AppliedIntent` has an
@@ -54,8 +54,8 @@ _what_ is intended from _which happening_ it is: an `AppliedIntent` has an
 `occurrenceKeyDigest = hash({ issuer, localId })`. Two occurrences of identical
 content are two acts, and Echo must not collapse them into one submission.
 
-An envelope built with `IngressEnvelope::continuum_occurred_intent` carries a
-`ContinuumOccurrence`: Continuum's occurrence key digest and applied digest,
+An envelope built with `IngressEnvelope::occurred_intent` carries an
+`IngressOccurrence`: Continuum's occurrence key digest and applied digest,
 exactly as Continuum computed them. Its ingress identity wraps the content
 identity of Decision 1:
 
@@ -78,11 +78,11 @@ IDs unchanged; a local submission is never matched to an occurrence.
 Admission applies Continuum's binding law within the target worldline, which
 is the coordinate lineage an occurrence may be admitted to only once:
 
-| Presented again                                                       | Echo's answer                                                                                             |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Same occurrence key, same content, applied digest and writer head     | Retry: the existing submission (`Duplicate`)                                                              |
-| Different occurrence key, identical content                           | A separate submission, decided and attributed on its own                                                  |
-| Same occurrence key, different content, applied digest or writer head | `RuntimeError::ContinuumOccurrenceConflict`; nothing is admitted and the existing submission is unchanged |
+| Presented again                                                       | Echo's answer                                                                                    |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Same occurrence key, same content, applied digest and writer head     | Retry: the existing submission (`Duplicate`)                                                     |
+| Different occurrence key, identical content                           | A separate submission, decided and attributed on its own                                         |
+| Same occurrence key, different content, applied digest or writer head | `RuntimeError::OccurrenceConflict`; nothing is admitted and the existing submission is unchanged |
 
 The admission mapping from `(worldline, occurrence key)` to submission is
 derived from retained envelope material. Retained envelopes with an occurrence
@@ -92,7 +92,7 @@ submissions rebuilds the mapping and refuses two retained submissions that
 claim one occurrence. The trusted host refuses to reopen a WAL with missing
 envelope material, so a recovered mapping is complete.
 
-`ContinuumOccurrence::from_occurred_digests` also checks a presented
+`IngressOccurrence::from_occurred_digests` also checks a presented
 `occurredDigest` against Continuum's law, SHA-256 of
 `{"appliedDigest":"sha256:…","occurrenceKeyDigest":"sha256:…"}`. That check
 covers only the relationship between the three digests: it does not
@@ -108,7 +108,7 @@ it refuses two records in one snapshot that disagree, and changes nothing.
 Record-only replay (`replay_witnessed_submissions`) restores submissions
 without envelopes, so the mapping cannot be known complete. Until their
 envelopes are restored, admitting any occurrence on that worldline fails with
-`RuntimeError::ContinuumOccurrenceCoverageUnavailable`: unknown coverage is
+`RuntimeError::OccurrenceCoverageUnavailable`: unknown coverage is
 not an unused key. Ingress without an occurrence is unaffected.
 
 **Strands inherit occurrences ([#886](https://github.com/flyingrobots/echo/issues/886)).**
@@ -120,7 +120,7 @@ occurrence lineage of a strand includes its inherited prefix:
 | Presented on the strand                                           | Echo's answer                                                                                                                                              |
 | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Occurrence decided in the inherited prefix, same binding          | `AlreadyPresentInInheritedHistory`, naming the original submission, its head, the fork basis and its receipt when ticketed; nothing is admitted or written |
-| Same inherited occurrence key, different binding                  | `RuntimeError::ContinuumOccurrenceConflict`                                                                                                                |
+| Same inherited occurrence key, different binding                  | `RuntimeError::OccurrenceConflict`                                                                                                                         |
 | Occurrence absent from the inherited prefix                       | Ordinary admission on the strand                                                                                                                           |
 | Occurrence decided on the source after the fork basis             | Not inherited                                                                                                                                              |
 | Occurrence accepted on the source but undecided at the fork basis | Not inherited: acceptance before the fork is not part of its causal past                                                                                   |
@@ -163,7 +163,7 @@ Every envelope now records its `IngressIdentityVersion`:
 | Plain intent                        | `Original` (unchanged) | `ingress:`                               | `EINGR002` (`EINGR003` with an occurrence) |
 | Causal intent, accepted before #885 | `Original`             | `ingress:causal:v2\0`                    | `EINGR002` / `EINGR003`                    |
 | Causal intent, new                  | `SeparatedCausal`      | `echo.ingress.causal.v3\0`               | `EINGR004`                                 |
-| Continuum occurrence                | as its content         | `echo.ingress.continuum-occurrence.v1\0` | per content                                |
+| Occurrence                          | as its content         | `echo.ingress.continuum-occurrence.v1\0` | per content                                |
 
 `EINGR001` to `EINGR003` are retention formats whose identity interpretation is
 frozen: they decode to `Original`, including ordinary plain intents, and keep
@@ -197,3 +197,22 @@ identity version or outcome exposed through Continuum must first be authored in
 Continuum's contracts.
 
 Decision record: [#885](https://github.com/flyingrobots/echo/issues/885).
+
+## Decision 8: A host binding can issue occurrences
+
+Continuum is one issuer of occurrences. A trusted host binding whose callers number their own operations is another. Two of its callers can make the same request, byte for byte, and each has to get its own decision, so content cannot be the identity of what they submit.
+
+Such a binding builds the envelope of an executable-operation Action with `echo_operation_action_occurrence_envelope_v1`. It gives an `IngressOccurrence` of its own:
+
+- the occurrence key is a digest, under a domain of the binding's, of an operation identity the binding never uses for two operations;
+- the applied digest is a digest of everything the operation is bound to, so that the same operation with other input is a conflict and not a retry.
+
+Everything under Decision 6 then holds without change: the identity recipe, the retention format, the binding law, recovery and what a strand inherits. No encoded form differs by issuer. Echo cannot tell one issuer's keys from another's and does not try, which is why each derives its keys with a collision-resistant hash. An occurrence grants no authority and names no worldline, writer or basis.
+
+`WorldlineRuntime::occurrence_submission` returns the submission that admitted an occurrence on a worldline. The runtime drops no submission it accepted, so when its coverage is complete, an occurrence with no submission was never admitted there. That holds for a host that has recovered its log and has had no storage failure since. When the sync of a submission's record fails, the host takes the submission back, although the record can still be in the log and a later recovery then admits it. Between the two, the lookup finds nothing and the outcome is not known. When coverage is not complete the lookup fails with the errors admission gives, and does not report the occurrence as unused.
+
+An Action without an occurrence keeps Decision 1: its content is its identity.
+
+The first such binding is the test binding of the file-aperture contract, `tests/file-aperture-host-consumer/`, where an operation is a number in a session ([Identity and retries](../topics/FileAperture.md#identity-and-retries)).
+
+Decision record: [#1750](https://github.com/flyingrobots/echo/issues/1750).

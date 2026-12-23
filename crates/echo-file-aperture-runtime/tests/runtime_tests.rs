@@ -11,6 +11,7 @@
     clippy::print_stderr
 )]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,11 @@ const FILE: FileSiteId = FileSiteId::from_bytes([0xF1; 32]);
 const OTHER: FileSiteId = FileSiteId::from_bytes([0xF2; 32]);
 const ABSENT: FileSiteId = FileSiteId::from_bytes([0xF3; 32]);
 const GRANTED: FileCapabilityRef = FileCapabilityRef::from_bytes([0xCA; 32]);
+/// Capabilities the host did not grant.
+const UNGRANTED: FileCapabilityRef = FileCapabilityRef::from_bytes([0xBA; 32]);
+const ANOTHER: FileCapabilityRef = FileCapabilityRef::from_bytes([0xBB; 32]);
+/// A token nobody issued.
+const MADE_UP: FileBasisToken = FileBasisToken::from_bytes([0xEE; 32]);
 
 fn file(host_site: FileSiteId, causal: u8, bytes: &[u8]) -> GenesisFile {
     GenesisFile {
@@ -369,12 +375,12 @@ fn another_contract_version_is_malformed_and_uses_no_operation_id() {
     let mut aperture = RuntimeFileAperture::ephemeral(&genesis(), GRANTED).unwrap();
     let basis = aperture.projection(FILE).unwrap().basis;
     let mut other = proposal(1, FILE, basis, b"two");
-    other.contract_version = FileContractVersion::from_u32(1);
+    other.contract_version = FileContractVersion::from_u32(2);
     assert_eq!(
         aperture.propose_content(&other),
         Err(FileProposalError::MalformedRequest(
             FileApertureError::UnsupportedContractVersion {
-                version: FileContractVersion::from_u32(1)
+                version: FileContractVersion::from_u32(2)
             }
         ))
     );
@@ -497,14 +503,6 @@ fn each_refusal_has_its_reason_and_changes_no_content() {
     let elsewhere = aperture.projection(OTHER).unwrap().basis;
     save(&mut aperture, 1, FILE, b"two");
     let now = aperture.projection(FILE).unwrap().basis;
-    let denied = FileContentProposal::new(
-        operation(6),
-        FileCapabilityRef::from_bytes([0xBA; 32]),
-        FILE,
-        now,
-        b"three",
-    )
-    .unwrap();
 
     for (proposal, reason) in [
         (
@@ -524,7 +522,6 @@ fn each_refusal_has_its_reason_and_changes_no_content() {
             proposal(5, ABSENT, now, b"three"),
             FileObstructionReason::UnresolvedSite,
         ),
-        (denied, FileObstructionReason::PolicyDenied),
     ] {
         let receipt = aperture.propose_content(&proposal).unwrap();
         assert_eq!(receipt.decision.obstruction(), Some(reason));
@@ -585,10 +582,11 @@ fn each_part_of_the_input_counts_and_the_acknowledgement_does_not() {
     let elsewhere = aperture.projection(OTHER).unwrap().basis;
     let made = proposal(2, FILE, basis, b"two");
     let receipt = aperture.propose_content(&made).unwrap();
-    let mut capability = made.clone();
-    capability.capability = FileCapabilityRef::from_bytes([0xBA; 32]);
+    // The capability counts too, and it is asked about before the operation
+    // is looked up. So another one is denied and not told of a reuse.
+    let denied = aperture.propose_content(&claiming(UNGRANTED, &made));
+    assert_eq!(denied, Err(FileProposalError::Denied));
     for other in [
-        capability,
         proposal(2, OTHER, basis, b"two"),
         proposal(2, FILE, elsewhere, b"two"),
         proposal(2, FILE, basis, b"three"),
@@ -654,19 +652,6 @@ fn segment_of(directory: &Path) -> PathBuf {
     segments.join(&names[0])
 }
 
-/// What every file below `directory` holds.
-fn everything_in(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let mut files: Vec<_> = files_below(directory)
-        .into_iter()
-        .map(|path| {
-            let bytes = fs::read(&path).unwrap();
-            (path, bytes)
-        })
-        .collect();
-    files.sort();
-    files
-}
-
 /// flyingrobots/echo#1788. One flipped bit in the length of any record opened
 /// the aperture without the saves behind it, and cut them from the log.
 #[test]
@@ -684,7 +669,7 @@ fn a_damaged_length_in_the_log_is_refused_and_nothing_is_lost() {
         let mut damaged = whole.clone();
         damaged[start + 11] ^= 1;
         fs::write(&segment, damaged).unwrap();
-        let before = everything_in(&directory);
+        let before = contents(&directory);
         for _ in 0..2 {
             let refused = RuntimeFileAperture::open(&directory, GRANTED).unwrap_err();
             let text = refused.to_string();
@@ -692,7 +677,7 @@ fn a_damaged_length_in_the_log_is_refused_and_nothing_is_lost() {
                 text.contains(&format!("WAL segment 1 is damaged at byte {start}:")),
                 "{text}"
             );
-            assert_eq!(everything_in(&directory), before);
+            assert_eq!(contents(&directory), before);
         }
         let length = whole[start + 9..].first_chunk().unwrap();
         start += 17 + usize::try_from(u64::from_le_bytes(*length)).unwrap() + 32;
@@ -700,4 +685,237 @@ fn a_damaged_length_in_the_log_is_refused_and_nothing_is_lost() {
     fs::write(&segment, whole).unwrap();
     let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
     assert_eq!(bytes(&mut aperture, FILE), b"s3");
+}
+
+/// `proposal`, claiming the authority of `capability`.
+fn claiming(capability: FileCapabilityRef, proposal: &FileContentProposal) -> FileContentProposal {
+    FileContentProposal {
+        capability,
+        ..proposal.clone()
+    }
+}
+
+/// What every file below `directory` holds.
+fn contents(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    files_below(directory)
+        .into_iter()
+        .map(|path| (path.clone(), fs::read(path).unwrap()))
+        .collect()
+}
+
+/// A bound site with a token of a read of it, an unbound site, a token
+/// nobody issued, a token of another site, and a used operation ID. Each is
+/// sent twice, in both orders, under two capabilities, and again after a
+/// restart. The log is compared byte for byte, so nothing of an attempt is
+/// in it.
+#[test]
+fn a_proposal_without_authority_gets_one_denial_whatever_it_names() {
+    let directory = empty_directory("denied");
+    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let used = save(&mut aperture, 1, FILE, b"two");
+    let refused = proposal(2, FILE, used.previous_basis, b"three");
+    let stale = aperture.propose_content(&refused).unwrap();
+    let now = aperture.projection(FILE).unwrap();
+    let elsewhere = aperture.projection(OTHER).unwrap().basis;
+    let attempts = [
+        proposal(3, FILE, now.basis, b"mine"),
+        proposal(3, ABSENT, now.basis, b"mine"),
+        proposal(3, FILE, MADE_UP, b"mine"),
+        proposal(3, FILE, elsewhere, b"mine"),
+        proposal(1, FILE, used.previous_basis, b"two"),
+        // The used ID with other input, one that was refused, a stale token,
+        // the bytes that are there, more than a site can hold, and an
+        // acknowledgement.
+        proposal(1, FILE, now.basis, b"mine"),
+        refused.clone(),
+        proposal(3, FILE, used.previous_basis, b"mine"),
+        proposal(3, FILE, now.basis, b"two"),
+        proposal(3, FILE, now.basis, &vec![0; MAX_CONTENT_BYTES + 1]),
+        proposal(3, FILE, now.basis, b"mine").acknowledging(2),
+    ];
+    let every_one_is_denied = |aperture: &mut RuntimeFileAperture| {
+        let there_and_back = attempts.iter().chain(attempts.iter().rev());
+        for capability in [UNGRANTED, ANOTHER] {
+            for attempt in there_and_back.clone() {
+                let attempt = claiming(capability, attempt);
+                assert_eq!(
+                    aperture.propose_content(&attempt),
+                    Err(FileProposalError::Denied)
+                );
+            }
+        }
+    };
+
+    let (log, printed) = (contents(&directory), format!("{aperture:?}"));
+    every_one_is_denied(&mut aperture);
+    assert_eq!(aperture.projection(FILE).unwrap(), now);
+    assert_eq!(format!("{aperture:?}"), printed);
+    assert!(contents(&directory) == log, "an attempt is in the log");
+    drop(aperture);
+
+    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let log = contents(&directory);
+    every_one_is_denied(&mut aperture);
+    assert_eq!(aperture.projection(FILE).unwrap(), now);
+    assert!(contents(&directory) == log, "an attempt is in the log");
+    let again = proposal(1, FILE, used.previous_basis, b"two");
+    assert_eq!(aperture.propose_content(&again).unwrap(), used);
+    assert_eq!(aperture.propose_content(&refused).unwrap(), stale);
+    save(&mut aperture, 3, FILE, b"mine");
+}
+
+/// The version is read first, and it says nothing of what is held.
+#[test]
+fn another_contract_version_is_malformed_with_and_without_authority() {
+    let mut aperture = RuntimeFileAperture::ephemeral(&genesis(), GRANTED).unwrap();
+    let basis = aperture.projection(FILE).unwrap().basis;
+    let version = FileContractVersion::from_u32(2);
+    for site in [FILE, ABSENT] {
+        let mut attempt = claiming(UNGRANTED, &proposal(1, site, basis, b"two"));
+        attempt.contract_version = version;
+        assert_eq!(
+            aperture.propose_content(&attempt),
+            Err(FileProposalError::MalformedRequest(
+                FileApertureError::UnsupportedContractVersion { version }
+            ))
+        );
+    }
+}
+
+/// Whoever owns the session still has the ID, for any input, and what it is
+/// decided once it keeps. Naming its session gives nobody its answer.
+#[test]
+fn an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id() {
+    let directory = empty_directory("one-settlement");
+    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let basis = aperture.projection(FILE).unwrap().basis;
+    let theirs = claiming(UNGRANTED, &proposal(1, FILE, basis, b"theirs"));
+    let same = claiming(UNGRANTED, &proposal(1, FILE, basis, b"mine"));
+    let denied = |aperture: &mut RuntimeFileAperture| {
+        for attempt in [&theirs, &same] {
+            let answer = aperture.propose_content(attempt);
+            assert_eq!(answer, Err(FileProposalError::Denied));
+        }
+    };
+    denied(&mut aperture);
+    drop(aperture);
+
+    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    denied(&mut aperture);
+    let mine = proposal(1, FILE, aperture.projection(FILE).unwrap().basis, b"mine");
+    let settled = aperture.propose_content(&mine).unwrap();
+    assert!(matches!(
+        settled.decision,
+        FileContentDecision::Committed { .. }
+    ));
+    denied(&mut aperture);
+    assert_eq!(aperture.propose_content(&mine).unwrap(), settled);
+    drop(aperture);
+
+    // The host grants another authority now. Its owner is denied, also for
+    // what it once did, and gets its answer again when its grant is back.
+    let mut aperture = RuntimeFileAperture::open(&directory, UNGRANTED).unwrap();
+    assert_eq!(
+        aperture.propose_content(&mine),
+        Err(FileProposalError::Denied)
+    );
+    drop(aperture);
+    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    denied(&mut aperture);
+    assert_eq!(aperture.propose_content(&mine).unwrap(), settled);
+}
+
+/// The save landed, and its retry is denied while the host grants another
+/// authority. That denial says nothing of the save, so the number is not free
+/// once the grant is back: other content under it is a reuse, and the same
+/// input gets the receipt of the save.
+#[test]
+fn a_denied_retry_does_not_free_the_number_of_its_operation() {
+    let directory = empty_directory("denied-retry");
+    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let landed = save(&mut aperture, 1, FILE, b"two");
+    let made = proposal(1, FILE, landed.previous_basis, b"two");
+    drop(aperture);
+
+    let mut aperture = RuntimeFileAperture::open(&directory, UNGRANTED).unwrap();
+    assert_eq!(
+        aperture.propose_content(&made),
+        Err(FileProposalError::Denied)
+    );
+    drop(aperture);
+
+    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let now = aperture.projection(FILE).unwrap().basis;
+    assert_eq!(
+        aperture.propose_content(&proposal(1, FILE, now, b"three")),
+        Err(FileProposalError::MalformedRequest(
+            FileApertureError::OperationIdReused {
+                operation_id: operation(1)
+            }
+        ))
+    );
+    assert_eq!(bytes(&mut aperture, FILE), b"two");
+    assert_eq!(aperture.propose_content(&made).unwrap(), landed);
+    save(&mut aperture, 2, FILE, b"three");
+}
+
+/// The runtime obstructs both, so the log holds them and what they
+/// proposed. Reading the site afterwards makes the first token a known one,
+/// and that changes no decision.
+#[test]
+fn an_operation_refused_for_its_site_or_its_token_is_kept_across_a_restart() {
+    let directory = empty_directory("refused");
+    let first = RuntimeFileAperture::create(&directory, &genesis(), GRANTED)
+        .unwrap()
+        .projection(FILE)
+        .unwrap()
+        .basis;
+    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let elsewhere = aperture.projection(OTHER).unwrap().basis;
+    let refused = [
+        (1, FILE, first, FileObstructionReason::UnknownBasis),
+        (2, FILE, MADE_UP, FileObstructionReason::UnknownBasis),
+        (3, FILE, elsewhere, FileObstructionReason::UnknownBasis),
+        (4, ABSENT, elsewhere, FileObstructionReason::UnresolvedSite),
+        (5, ABSENT, MADE_UP, FileObstructionReason::UnresolvedSite),
+    ]
+    .map(|(number, site, basis, reason)| {
+        let made = proposal(number, site, basis, b"refused bytes");
+        let receipt = aperture.propose_content(&made).unwrap();
+        assert_eq!(receipt.decision.obstruction(), Some(reason));
+        assert!(receipt.runtime.submission.available().is_some());
+        assert_eq!(aperture.propose_content(&made).unwrap(), receipt);
+        (made, receipt)
+    });
+    assert_eq!(aperture.projection(FILE).unwrap().basis, first);
+    let kept = |aperture: &mut RuntimeFileAperture| {
+        for (made, receipt) in &refused {
+            assert_eq!(&aperture.propose_content(made).unwrap(), receipt);
+            let operation_id = made.operation_id;
+            let valid = FileContentProposal::new(operation_id, GRANTED, FILE, first, b"valid");
+            assert_eq!(
+                aperture.propose_content(&valid.unwrap()),
+                Err(FileProposalError::MalformedRequest(
+                    FileApertureError::OperationIdReused { operation_id }
+                ))
+            );
+        }
+        assert_eq!(bytes(aperture, FILE), b"one");
+    };
+    kept(&mut aperture);
+    drop(aperture);
+    let bytes_kept = contents(&directory).into_values().any(|held| {
+        let wanted = b"refused bytes";
+        held.windows(wanted.len()).any(|window| window == wanted)
+    });
+    assert!(bytes_kept, "the log holds what was refused");
+
+    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    kept(&mut aperture);
+    save(&mut aperture, 6, FILE, b"two");
+    drop(aperture);
+    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    assert_eq!(bytes(&mut aperture, FILE), b"two");
+    let (made, receipt) = &refused[0];
+    assert_eq!(&aperture.propose_content(made).unwrap(), receipt);
 }

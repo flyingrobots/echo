@@ -17,9 +17,22 @@
 //! - a receipt may leave a revision unavailable. A case compares two
 //!   revisions only when both are there.
 //!
-//! What needs a restart, a policy, a second host change or two proposals
-//! settled in one step is not here. An implementation that has those tests
-//! them itself.
+//! What a policy decides about a read is here, and an implementation that
+//! enforces none has no aperture to run those cases on:
+//! [`Subject::open_granted`]. [`skipped`] names those it did not run.
+//!
+//! Those cases ask about a file that is held and one that is not bound. A
+//! [`CaseFile`] has one binding and content, so no case has a site with more
+//! than one binding, or with a binding to a causal site that holds nothing.
+//! An implementation with a policy that can have such sites tests itself
+//! that only a caller that may discover one is told of it.
+//!
+//! What a policy decides about a proposal is here too, and those cases need a
+//! capability that gives no authority: [`Subject::ungranted`].
+//!
+//! What needs a restart, a storage failure, a second host change or two
+//! proposals settled in one step is not here. An implementation that has
+//! those tests them itself.
 
 use std::error::Error;
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -28,9 +41,9 @@ use crate::{
     CausalSiteId, FileAperture, FileApertureError, FileBasisToken, FileBindingFailure,
     FileCapabilityRef, FileContentDecision, FileContentDigest, FileContentIntentReceipt,
     FileContentProjection, FileContentProposal, FileContentRevision, FileContractVersion,
-    FileEvidence, FileObstructionReason, FileOperationId, FileOpticAperture, FileOpticLaw,
-    FileProposalError, FileSessionError, FileSessionId, FileSessionLimits, FileSiteId,
-    HostFileIdentity,
+    FileDiscoveryError, FileEvidence, FileObstructionReason, FileOperationId, FileOpticAperture,
+    FileOpticLaw, FileProposalError, FileReadError, FileSessionError, FileSessionId,
+    FileSessionLimits, FileSiteId, HostFileIdentity,
 };
 
 /// What a case ends with. The error says what the implementation did wrong.
@@ -45,6 +58,17 @@ pub struct CaseFile {
     pub bytes: Vec<u8>,
 }
 
+/// The authority to read that a caller is given in a case.
+#[derive(Clone, Debug)]
+pub struct CaseGrant {
+    /// Whether the caller may discover what the grant covers.
+    pub discover: bool,
+    /// Whether the caller may read the content of what the grant covers.
+    pub read_content: bool,
+    /// What the grant covers. The aperture need not hold a file for each.
+    pub covers: Vec<HostFileIdentity>,
+}
+
 /// An implementation under test.
 pub trait Subject {
     /// The implementation.
@@ -52,6 +76,8 @@ pub trait Subject {
 
     /// Opens a fresh aperture that holds exactly `files`, each bound to a
     /// causal site of its own, with no session open and room for `limits`.
+    /// Its caller may discover and read every site, also one it does not
+    /// hold.
     ///
     /// # Errors
     ///
@@ -62,9 +88,37 @@ pub trait Subject {
         limits: FileSessionLimits,
     ) -> Result<Self::Aperture, Box<dyn Error>>;
 
+    /// Opens an aperture as [`Subject::open`] does, for a caller that has
+    /// the authority of `grant` to read and no other.
+    ///
+    /// `None` says that the implementation enforces no policy on a read. It
+    /// is then held to the answers of one that does not: a site it does not
+    /// hold is unresolved, and never absent. The cases about authority to
+    /// read then count as passed and were not run, which [`skipped`] shows.
+    /// An implementation that enforces a policy never returns `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it could not be opened. The case then fails.
+    fn open_granted(
+        &self,
+        files: &[CaseFile],
+        limits: FileSessionLimits,
+        grant: &CaseGrant,
+    ) -> Result<Option<Self::Aperture>, Box<dyn Error>>;
+
     /// A capability under which the aperture lets a caller read and save
     /// every file it holds, and learn that it does not hold another.
     fn capability(&self) -> FileCapabilityRef;
+
+    /// A capability that gives no authority to propose anything to an
+    /// aperture [`Subject::open`] opened.
+    ///
+    /// `None` says that the implementation enforces no policy on a proposal.
+    /// The cases about authority to propose then count as passed and were not
+    /// run, which [`skipped`] shows. An implementation that enforces a policy
+    /// never returns `None`.
+    fn ungranted(&self) -> Option<FileCapabilityRef>;
 }
 
 /// One behavioral case.
@@ -103,6 +157,46 @@ pub fn failures<S: Subject>(subject: &S) -> Vec<(&'static str, String)> {
         .collect()
 }
 
+/// The cases about authority to read, in the order of [`cases`].
+const ABOUT_AUTHORITY_TO_READ: [&str; 4] = [
+    "a_read_without_authority_gets_one_denial_whether_or_not_the_site_is_there",
+    "a_caller_that_may_only_discover_is_told_what_is_there_and_no_content",
+    "a_caller_that_may_only_read_content_is_told_of_no_absence",
+    "a_caller_that_may_discover_and_read_is_told_both",
+];
+
+/// The cases about authority to propose, in the order of [`cases`].
+const ABOUT_AUTHORITY_TO_PROPOSE: [&str; 6] = [
+    "a_proposal_without_authority_gets_one_denial_whatever_it_names",
+    "a_denied_proposal_takes_no_operation_id",
+    "a_denied_proposal_moves_no_window_and_forgets_nothing",
+    "a_denied_proposal_is_not_settled_and_cannot_be_acknowledged",
+    "an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id",
+    "a_denied_retry_does_not_free_the_number_of_its_operation",
+];
+
+/// The names of the cases that [`failures`] counts as passed without having
+/// run them, because [`Subject::open_granted`] or [`Subject::ungranted`]
+/// returned `None`.
+///
+/// An implementation that enforces a policy on reads and on proposals expects
+/// this to be empty, beside [`failures`]. Otherwise one that returned `None` by mistake
+/// would pass, and nothing would show that its policy was never looked at.
+///
+/// # Errors
+///
+/// Returns why the aperture could not be opened.
+pub fn skipped<S: Subject>(subject: &S) -> Result<Vec<&'static str>, Box<dyn Error>> {
+    let mut skipped = Vec::new();
+    if granted(subject, false, false, &[])?.is_none() {
+        skipped.extend(ABOUT_AUTHORITY_TO_READ);
+    }
+    if subject.ungranted().is_none() {
+        skipped.extend(ABOUT_AUTHORITY_TO_PROPOSE);
+    }
+    Ok(skipped)
+}
+
 macro_rules! cases {
     ($($name:ident,)+) => {
         /// Every case, in the order the contract states the rules.
@@ -129,6 +223,18 @@ cases![
     // Readings.
     a_reading_names_its_causal_site_coordinate_law_and_aperture,
     two_causal_sites_holding_identical_bytes_yield_different_readings_and_tokens,
+    // Authority to read.
+    a_read_without_authority_gets_one_denial_whether_or_not_the_site_is_there,
+    a_caller_that_may_only_discover_is_told_what_is_there_and_no_content,
+    a_caller_that_may_only_read_content_is_told_of_no_absence,
+    a_caller_that_may_discover_and_read_is_told_both,
+    // Authority to propose.
+    a_proposal_without_authority_gets_one_denial_whatever_it_names,
+    a_denied_proposal_takes_no_operation_id,
+    a_denied_proposal_moves_no_window_and_forgets_nothing,
+    a_denied_proposal_is_not_settled_and_cannot_be_acknowledged,
+    an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id,
+    a_denied_retry_does_not_free_the_number_of_its_operation,
     // Typed outcomes.
     a_proposal_on_the_current_basis_that_changes_content_is_committed,
     a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved,
@@ -281,6 +387,37 @@ fn one_revision(
     Some(one.available()? == other.available()?)
 }
 
+/// [`FILE`] and [`OTHER`], as an aperture holds them when a case begins.
+fn held_files() -> Result<Vec<CaseFile>, FileApertureError> {
+    let file = |name| {
+        Ok(CaseFile {
+            identity: identity(name)?,
+            bytes: HELD.to_vec(),
+        })
+    };
+    [FILE, OTHER].into_iter().map(file).collect()
+}
+
+/// An aperture that holds [`FILE`] and [`OTHER`], for a caller with the
+/// authority to read that is given here. There is none when the subject
+/// enforces no policy.
+fn granted<S: Subject>(
+    subject: &S,
+    discover: bool,
+    read_content: bool,
+    covers: &[&[u8]],
+) -> Result<Option<S::Aperture>, Box<dyn Error>> {
+    let grant = CaseGrant {
+        discover,
+        read_content,
+        covers: covers
+            .iter()
+            .map(|name| identity(name))
+            .collect::<Result<_, _>>()?,
+    };
+    subject.open_granted(&held_files()?, FileSessionLimits::DEFAULT, &grant)
+}
+
 /// An aperture that holds [`FILE`] and [`OTHER`], and a caller of it.
 struct Run<A> {
     aperture: A,
@@ -292,17 +429,8 @@ impl<A: FileAperture> Run<A> {
         subject: &S,
         limits: FileSessionLimits,
     ) -> Result<Self, Box<dyn Error>> {
-        let files = [FILE, OTHER]
-            .into_iter()
-            .map(|name| {
-                Ok(CaseFile {
-                    identity: identity(name)?,
-                    bytes: HELD.to_vec(),
-                })
-            })
-            .collect::<Result<Vec<_>, FileApertureError>>()?;
         Ok(Self {
-            aperture: subject.open(&files, limits)?,
+            aperture: subject.open(&held_files()?, limits)?,
             capability: subject.capability(),
         })
     }
@@ -314,8 +442,8 @@ impl<A: FileAperture> Run<A> {
         Ok(session)
     }
 
-    fn read(&mut self, name: &[u8]) -> Result<FileContentProjection, FileApertureError> {
-        self.aperture.projection(site(name)?)
+    fn read(&mut self, name: &[u8]) -> Result<FileContentProjection, Box<dyn Error>> {
+        Ok(self.aperture.projection(site(name)?)?)
     }
 
     fn save(
@@ -347,7 +475,7 @@ impl<A: FileAperture> Writer<A> {
         Ok(Self { run, session })
     }
 
-    fn read(&mut self, name: &[u8]) -> Result<FileContentProjection, FileApertureError> {
+    fn read(&mut self, name: &[u8]) -> Result<FileContentProjection, Box<dyn Error>> {
         self.run.read(name)
     }
 
@@ -680,6 +808,89 @@ fn a_proposal_on_the_current_basis_that_changes_content_is_committed<S: Subject>
     Ok(())
 }
 
+/// A grant that gives nothing and one that does not cover the site are one
+/// denial each, for a site that is there and for one that is not. Neither
+/// the value nor what it prints tells the two apart.
+fn a_read_without_authority_gets_one_denial_whether_or_not_the_site_is_there<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let both: &[&[u8]] = &[FILE, ABSENT];
+    let neither: &[&[u8]] = &[OTHER];
+    for (discover, read_content, covers) in [
+        (false, false, both),
+        (false, false, neither),
+        (true, false, neither),
+        (false, true, neither),
+        (true, true, neither),
+    ] {
+        let Some(mut aperture) = granted(subject, discover, read_content, covers)? else {
+            return Ok(());
+        };
+        for name in [FILE, ABSENT] {
+            let resolved = aperture.resolve(site(name)?);
+            ensure_eq!(resolved, Err(FileDiscoveryError::Denied), "resolving it");
+            let read = aperture.projection(site(name)?);
+            ensure_eq!(read, Err(FileReadError::Denied), "reading it");
+        }
+    }
+    Ok(())
+}
+
+/// It learns that a file is there and that none is, and it is not given the
+/// content of the one that is.
+fn a_caller_that_may_only_discover_is_told_what_is_there_and_no_content<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let Some(mut aperture) = granted(subject, true, false, &[FILE, ABSENT])? else {
+        return Ok(());
+    };
+    let there = aperture.resolve(site(FILE)?);
+    ensure!(there.is_ok(), "the file is there, got {there:?}");
+    let read = aperture.projection(site(FILE)?);
+    ensure_eq!(read, Err(FileReadError::ContentDenied), "reading it");
+
+    let absent = aperture.resolve(site(ABSENT)?);
+    ensure_eq!(absent, Err(FileDiscoveryError::Absent), "the absent one");
+    let read = aperture.projection(site(ABSENT)?);
+    ensure_eq!(read, Err(FileReadError::Absent), "reading the absent one");
+    Ok(())
+}
+
+/// It gets the content of a file that is there. Of one that is not it gets
+/// the denial, and it may not ask which files are there.
+fn a_caller_that_may_only_read_content_is_told_of_no_absence<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let Some(mut aperture) = granted(subject, false, true, &[FILE, ABSENT])? else {
+        return Ok(());
+    };
+    let read = aperture.projection(site(FILE)?)?;
+    ensure_eq!(read.bytes, HELD, "the content");
+    let read = aperture.projection(site(ABSENT)?);
+    ensure_eq!(read, Err(FileReadError::Denied), "reading the absent one");
+    for name in [FILE, ABSENT] {
+        let resolved = aperture.resolve(site(name)?);
+        ensure_eq!(resolved, Err(FileDiscoveryError::Denied), "resolving it");
+    }
+    Ok(())
+}
+
+fn a_caller_that_may_discover_and_read_is_told_both<S: Subject>(subject: &S) -> CaseResult {
+    let Some(mut aperture) = granted(subject, true, true, &[FILE, ABSENT])? else {
+        return Ok(());
+    };
+    let read = aperture.projection(site(FILE)?)?;
+    ensure_eq!(read.bytes, HELD, "the content");
+    let there = aperture.resolve(site(FILE)?);
+    ensure_eq!(there, Ok(read.reading.causal_site), "the causal site");
+
+    let absent = aperture.resolve(site(ABSENT)?);
+    ensure_eq!(absent, Err(FileDiscoveryError::Absent), "the absent one");
+    let read = aperture.projection(site(ABSENT)?);
+    ensure_eq!(read, Err(FileReadError::Absent), "reading the absent one");
+    Ok(())
+}
+
 fn a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved<S: Subject>(
     subject: &S,
 ) -> CaseResult {
@@ -692,14 +903,20 @@ fn a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved<S: S
     ensure_eq!(receipt.site_id, absent, "the site of the receipt");
     let want = obstructed(FileObstructionReason::UnresolvedSite);
     ensure_eq!(receipt.decision, want, "a save to a site not held");
-    let failure = FileBindingFailure::Missing;
+    // With a policy, this caller is one that may discover it.
+    let missing = FileBindingFailure::Missing;
+    let (unresolved, unread) = if granted(subject, true, true, &[])?.is_some() {
+        (FileDiscoveryError::Absent, FileReadError::Absent)
+    } else {
+        (
+            FileDiscoveryError::Unresolved(missing),
+            FileReadError::Unresolved(missing),
+        )
+    };
     let resolved = writer.run.aperture.resolve(absent);
-    ensure_eq!(resolved, Err(failure), "resolving it");
-    let want = Err(FileApertureError::UnresolvedFileSite {
-        site_id: absent,
-        failure,
-    });
-    ensure_eq!(writer.read(ABSENT), want, "reading it");
+    ensure_eq!(resolved, Err(unresolved), "resolving it");
+    let read = writer.run.aperture.projection(absent);
+    ensure_eq!(read, Err(unread), "reading it");
     ensure_eq!(seen(&writer.read(FILE)?), seen(&known), "the site held");
     Ok(())
 }
@@ -804,6 +1021,211 @@ fn the_same_operation_id_on_a_second_site_is_refused_as_reuse<S: Subject>(
     Ok(())
 }
 
+/// `proposal`, claiming the authority of `capability`.
+fn claiming(capability: FileCapabilityRef, proposal: &FileContentProposal) -> FileContentProposal {
+    FileContentProposal {
+        capability,
+        ..proposal.clone()
+    }
+}
+
+/// Sends `proposal`, which has to be denied. The denial is one value, so it
+/// has nowhere to say anything of what the proposal named.
+fn denied<A: FileAperture>(run: &mut Run<A>, proposal: &FileContentProposal) -> CaseResult {
+    ensure_eq!(
+        run.send(proposal),
+        Err(FileProposalError::Denied),
+        "a proposal without authority"
+    );
+    Ok(())
+}
+
+/// What a caller without authority is told does not depend on what it names:
+/// a site, a token, an operation, a session or an acknowledgement. Nothing at
+/// the site moves, and neither does the coordinate.
+fn a_proposal_without_authority_gets_one_denial_whatever_it_names<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let Some(ungranted) = subject.ungranted() else {
+        return Ok(());
+    };
+    let mut run = Run::open(subject, limits(3, 2))?;
+    let session = run.session()?;
+    let closed = run.session()?;
+    run.aperture.close_session(closed)?;
+    let unconfirmed = run.aperture.open_session()?;
+    let ordinal = unconfirmed.ordinal().checked_add(1).ok_or("an ordinal")?;
+    let never = FileSessionId::from_parts(unconfirmed.incarnation(), ordinal);
+    let left = run.read(FILE)?.basis;
+    let elsewhere = run.read(OTHER)?.basis;
+    let used = run.save(operation(session, 1), FILE, left, b"two")?;
+    let first = run.send(&used);
+    let held = run.read(FILE)?;
+    let now = held.basis;
+
+    let new = operation(session, 2);
+    let bound = run.save(new, FILE, now, b"three")?;
+    let mut attempts = vec![
+        bound.clone(),
+        run.save(new, ABSENT, now, b"three")?,
+        run.save(new, FILE, MADE_UP, b"three")?,
+        run.save(new, FILE, elsewhere, b"three")?,
+        used.clone(),
+        // Another input under the used ID, and other tokens and bytes.
+        run.save(used.operation_id, FILE, now, b"three")?,
+        run.save(new, FILE, left, b"three")?,
+        run.save(new, FILE, now, b"two")?,
+        run.save(operation(session, 9), FILE, now, b"three")?,
+        bound.clone().acknowledging(1),
+        bound.acknowledging(u64::MAX),
+    ];
+    for session in [closed, unconfirmed, never] {
+        attempts.push(run.save(operation(session, 1), FILE, now, b"three")?);
+    }
+
+    for _ in 0..2 {
+        for attempt in &attempts {
+            denied(&mut run, &claiming(ungranted, attempt))?;
+        }
+    }
+    ensure_eq!(run.read(FILE)?, held, "the reading after them");
+    ensure_eq!(run.send(&used), first, "a retry of the used operation");
+    Ok(())
+}
+
+/// Naming an operation without authority does not use it. Whoever owns the
+/// session can still give it another input.
+fn a_denied_proposal_takes_no_operation_id<S: Subject>(subject: &S) -> CaseResult {
+    let Some(ungranted) = subject.ungranted() else {
+        return Ok(());
+    };
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let bound = writer.save(1, FILE, basis, b"theirs")?;
+    let absent = writer.save(1, ABSENT, basis, b"theirs")?;
+    let made_up = writer.save(1, FILE, MADE_UP, b"theirs")?;
+    for attempt in [bound, absent, made_up] {
+        denied(&mut writer.run, &claiming(ungranted, &attempt))?;
+    }
+
+    let receipt = writer.propose(1, FILE, basis, b"mine")?;
+    ensure!(
+        committed(&receipt),
+        "the operation is still new, got {:?}",
+        receipt.decision
+    );
+    Ok(())
+}
+
+/// A denied proposal acknowledges nothing for the session it names, and takes
+/// no room in its window.
+fn a_denied_proposal_moves_no_window_and_forgets_nothing<S: Subject>(subject: &S) -> CaseResult {
+    let Some(ungranted) = subject.ungranted() else {
+        return Ok(());
+    };
+    let mut run = Run::open(subject, limits(1, 2))?;
+    let session = run.session()?;
+    let basis = run.read(FILE)?.basis;
+    let first = run.save(operation(session, 1), FILE, basis, b"two")?;
+    let answer = run.send(&first);
+    let second = run.save(operation(session, 2), FILE, basis, b"three")?;
+    let third = run.save(operation(session, 3), FILE, basis, b"three")?;
+    for attempt in [&second, &third] {
+        let attempt = attempt.clone().acknowledging(1);
+        denied(&mut run, &claiming(ungranted, &attempt))?;
+    }
+
+    let full = Err(FileProposalError::WindowFull {
+        operation_id: third.operation_id,
+        last: 2,
+    });
+    ensure_eq!(run.send(&third), full, "one past the window");
+    ensure_eq!(run.send(&first), answer, "a retry of the first");
+    ensure_eq!(run.send(&second)?.decision, STALE, "the next in the window");
+    Ok(())
+}
+
+/// A denial is no settlement of the operation it was sent as. A caller that
+/// takes it for one and acknowledges that number is refused, until the
+/// operation is decided.
+fn a_denied_proposal_is_not_settled_and_cannot_be_acknowledged<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let Some(ungranted) = subject.ungranted() else {
+        return Ok(());
+    };
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let first = writer.save(1, FILE, basis, b"two")?;
+    denied(&mut writer.run, &claiming(ungranted, &first))?;
+
+    let second = writer.save(2, FILE, basis, b"two")?.acknowledging(1);
+    let unsettled = malformed(FileApertureError::UnsettledAcknowledged {
+        session: first.operation_id.session(),
+        number: first.operation_id.number(),
+    });
+    ensure_eq!(writer.run.send(&second), unsettled, "acknowledging it");
+    let receipt = writer.run.send(&first)?;
+    ensure!(committed(&receipt), "got {:?}", receipt.decision);
+    let receipt = writer.run.send(&second)?;
+    ensure_eq!(receipt.decision, STALE, "acknowledging it once decided");
+    Ok(())
+}
+
+/// The same request is denied in the same way before and after the operation
+/// it names was admitted, and the operation keeps the decision it got.
+fn an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let Some(ungranted) = subject.ungranted() else {
+        return Ok(());
+    };
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let save = writer.save(1, FILE, basis, b"two")?;
+    let refused = writer.save(2, ABSENT, basis, b"two")?;
+    for admitted in [save, refused] {
+        let attempt = claiming(ungranted, &admitted);
+        denied(&mut writer.run, &attempt)?;
+        let settled = writer.run.send(&admitted)?;
+        denied(&mut writer.run, &attempt)?;
+        ensure_eq!(writer.run.send(&admitted)?, settled, "a retry");
+    }
+    ensure_eq!(writer.read(FILE)?.bytes, b"two", "the site after them");
+    Ok(())
+}
+
+/// A denied retry says nothing of the operation it was sent for, so it frees
+/// no number. A caller that takes it for "nothing happened" and gives the
+/// number to other content is told of the reuse, and its first save had
+/// landed. Sent again with authority, the first input gets its first receipt,
+/// and that settles the number.
+fn a_denied_retry_does_not_free_the_number_of_its_operation<S: Subject>(subject: &S) -> CaseResult {
+    let Some(ungranted) = subject.ungranted() else {
+        return Ok(());
+    };
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let save = writer.save(1, FILE, basis, b"two")?;
+    let first = writer.run.send(&save)?;
+    ensure!(committed(&first), "got {:?}", first.decision);
+    denied(&mut writer.run, &claiming(ungranted, &save))?;
+
+    let now = writer.read(FILE)?.basis;
+    let other = writer.save(1, FILE, now, b"three")?;
+    ensure_eq!(
+        writer.run.send(&other),
+        reused(save.operation_id),
+        "a reuse"
+    );
+    ensure_eq!(writer.read(FILE)?.bytes, b"two", "the site after it");
+    ensure_eq!(writer.run.send(&save)?, first, "the same input again");
+    let next = writer.save(2, FILE, now, b"three")?.acknowledging(1);
+    let receipt = writer.run.send(&next)?;
+    ensure!(committed(&receipt), "got {:?}", receipt.decision);
+    Ok(())
+}
+
 /// The capability is part of what an operation ID names. An aperture without
 /// a policy refuses the ID as reused. One with a policy denies a capability
 /// it did not grant before it says anything of the ID. Neither gives the
@@ -820,12 +1242,9 @@ fn the_same_operation_id_under_another_capability_is_never_answered_as_a_retry<S
     let mut other = save.clone();
     other.capability = FileCapabilityRef::from_bytes(save.capability.as_bytes().map(|byte| !byte));
     let answer = writer.run.send(&other);
-    let denied = answer
-        .as_ref()
-        .is_ok_and(|receipt| receipt.decision == obstructed(FileObstructionReason::PolicyDenied));
     ensure!(
-        denied || answer == reused(other.operation_id),
-        "a reuse or a policy denial, got {answer:?}"
+        answer == Err(FileProposalError::Denied) || answer == reused(other.operation_id),
+        "a reuse or a denial, got {answer:?}"
     );
     ensure_eq!(seen(&writer.read(FILE)?), seen(&held), "the site after it");
     ensure_eq!(writer.run.send(&save)?, first, "a retry of the first");
@@ -1195,7 +1614,7 @@ fn a_request_built_with_the_current_contract_version_is_accepted<S: Subject>(
 fn a_request_in_an_unsupported_contract_version_is_malformed_and_decides_nothing<S: Subject>(
     subject: &S,
 ) -> CaseResult {
-    for number in [0, 1, u32::MAX] {
+    for number in [0, 1, 2, u32::MAX] {
         let version = FileContractVersion::from_u32(number);
         let mut writer = Writer::open(subject)?;
         let read = writer.read(FILE)?;
@@ -1221,7 +1640,7 @@ fn a_request_in_an_unsupported_contract_version_is_malformed_and_decides_nothing
 fn an_unsupported_contract_version_is_reported_before_anything_else_is_read<S: Subject>(
     subject: &S,
 ) -> CaseResult {
-    let version = FileContractVersion::from_u32(1);
+    let version = FileContractVersion::from_u32(2);
     let mut writer = Writer::open(subject)?;
     let basis = writer.read(FILE)?.basis;
     writer.commit(1, FILE, b"two")?;

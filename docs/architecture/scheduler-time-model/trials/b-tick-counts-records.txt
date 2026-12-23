@@ -1,0 +1,30 @@
+test silent_scheduler::a_filesystem_log_never_serves_two_heads_that_have_work_together ... ok
+test silent_scheduler::known_defect_a_recorded_refusal_can_keep_the_log_from_opening ... ok
+test silent_scheduler::known_defect_a_restart_forgets_a_pass_that_recorded_a_refusal ... FAILED
+test silent_scheduler::known_defect_a_restart_forgets_what_was_waiting ... ok
+test silent_scheduler::known_defect_a_restart_reverses_the_order ... FAILED
+test silent_scheduler::known_defect_a_silent_pass_keeps_a_host_from_opening_a_log ... FAILED
+test silent_scheduler::known_defect_a_void_choice_starves_the_other_category_across_restarts ... FAILED
+test silent_scheduler::known_defect_an_ordinary_drain_ends_with_a_forgotten_pass ... FAILED
+test silent_scheduler::known_defect_direct_commits_starve_a_category ... ok
+test silent_scheduler::known_defect_one_silent_pass_reverses_every_head ... FAILED
+test silent_scheduler::known_defect_parity_predicts_every_choice ... ok
+test silent_scheduler::known_defect_silent_passes_choose_the_order ... FAILED
+test silent_scheduler::known_defect_silent_passes_choose_the_winner_of_two_actions ... FAILED
+test silent_scheduler::known_defect_void_work_starves_its_own_category ... ok
+test silent_scheduler::known_defect_work_on_another_worldline_chooses_the_order_here ... ok
+test silent_scheduler::silent_passes_and_restarts_break_exactly_the_known_obligations ... FAILED
+
+Broken obligations by workload:
+"one intent, then one that follows it": {"traces"}
+"two competing categories": {"traces"}
+"two heads on one worldline": {"traces"}
+"two heads on two worldlines": {"traces"}
+"refusals": {"traces"}
+"deferred work": {"traces"}
+"a commit nobody submitted": {"traces"}
+"simulation time as application state": {"traces"}
+"attempts without a commit": {"traces"}
+"two Actions for one node": {"traces"}
+"a stop while both categories wait": {"admission-order", "decisions", "semantic-commitments", "state", "traces"}
+"a turn that is only void": {"traces"}

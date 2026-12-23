@@ -1,0 +1,57 @@
+diff --git a/crates/warp-core/src/coordinator.rs b/crates/warp-core/src/coordinator.rs
+index f34a9da9a..bf0f2dbbd 100644
+--- a/crates/warp-core/src/coordinator.rs
++++ b/crates/warp-core/src/coordinator.rs
+@@ -5841,9 +5841,17 @@ impl SchedulerCoordinator {
+         let provenance_before: ProvenanceCheckpoint =
+             provenance.checkpoint_for(keys.iter().map(|key| key.worldline_id))?;
+ 
+-        for key in &keys {
++        let mut units: std::collections::VecDeque<_> =
++            keys.iter().map(|key| (*key, false)).collect();
++        while let Some((key, other_turn)) = units.pop_front() {
++            let key = &key;
++            let attempts_before = action_attempts.len();
+             #[cfg(feature = "trusted_runtime")]
+-            let partition_parent_global_tick = runtime.global_tick;
++            let partition_parent_global_tick = if other_turn {
++                GlobalTick::from_raw(1)
++            } else {
++                runtime.global_tick
++            };
+             let inbox = runtime
+                 .heads
+                 .inbox_mut(key)
+@@ -6368,7 +6376,20 @@ impl SchedulerCoordinator {
+ 
+             let record = match outcome {
+                 Ok(Ok(Some(record))) => record,
+-                Ok(Ok(None)) => continue,
++                Ok(Ok(None)) => {
++                    #[cfg(feature = "trusted_runtime")]
++                    if !other_turn
++                        && action_attempts.len() == attempts_before
++                        && runtime.heads.inbox_mut(key).is_some_and(|inbox| {
++                            inbox.defers_a_partition(
++                                crate::echo_operation::echo_operation_action_intent_kind_v1(),
++                            )
++                        })
++                    {
++                        units.push_front((*key, true));
++                    }
++                    continue;
++                }
+                 Ok(Err(err)) => {
+                     let scope = scheduler_fault_scope_for_error(*key, &err);
+                     let cause_digest = scheduler_error_cause_digest(&err);
+@@ -6398,7 +6419,9 @@ impl SchedulerCoordinator {
+             records.push(record);
+         }
+ 
+-        runtime.global_tick = next_global_tick;
++        if !records.is_empty() || !action_attempts.is_empty() {
++            runtime.global_tick = next_global_tick;
++        }
+         Ok((
+             records,
+             operation_outcomes,

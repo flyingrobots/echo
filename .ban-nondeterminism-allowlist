@@ -67,3 +67,5 @@ std-env crates/warp-core/benches/f5_durability.rs benchmark driver reads its WAL
 std-fs crates/warp-core/benches/f5_durability.rs benchmark driver creates, sizes and removes its own per-round WAL directories; it is not linked into the runtime.
 std-env crates/warp-core/src/trusted_runtime_host/host_session_tests.rs cfg(test) module only; names its own log directories under the system temporary directory.
 std-fs crates/warp-core/src/trusted_runtime_host/host_session_tests.rs cfg(test) module only; creates, cuts, restores and removes its own log directories.
+std-env crates/warp-core/tests/executable_operation_pipeline/silent_scheduler.rs test-only opt-in output path for the experiment's observations; the value enters no history and no assertion.
+std-fs crates/warp-core/tests/executable_operation_pipeline/silent_scheduler.rs test-only opt-in write of the experiment's observations to that path; nothing reads it back.

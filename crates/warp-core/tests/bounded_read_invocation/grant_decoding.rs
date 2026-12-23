@@ -117,18 +117,20 @@ fn read_atoms_label_holds_the_capability() {
         &[EchoBoundedReadCapabilityV1::ReadAtoms]
     );
     assert!(decoded.holds(EchoBoundedReadCapabilityV1::ReadAtoms));
+    assert!(!decoded.holds(EchoBoundedReadCapabilityV1::Discover));
 }
 
 #[test]
 fn empty_capabilities_lack_the_capability() {
     let decoded = decode(&grant(&[], vec![explicit(1, [1])])).unwrap();
     assert!(decoded.capabilities().is_empty());
+    assert!(!decoded.holds(EchoBoundedReadCapabilityV1::Discover));
     assert!(!decoded.holds(EchoBoundedReadCapabilityV1::ReadAtoms));
 }
 
 #[test]
 fn read_slots_label_is_refused() {
-    // Table 59 lists only `ReadAtoms`; the oracle's `ReadSlots` is not represented.
+    // Table 59 lists `ReadAtoms` and `Discover`; the oracle's `ReadSlots` is not represented.
     assert_eq!(
         decode(&grant(&["ReadSlots"], vec![])),
         Err(GrantError::UnknownCapability)
@@ -136,12 +138,58 @@ fn read_slots_label_is_refused() {
 }
 
 #[test]
-fn duplicate_label_is_refused_from_its_header() {
-    // C009 "Decoding": a header announcing more than one capability label is
-    // refused from the header, so a duplicate never reaches the order check.
+fn discover_label_decodes_and_stands_before_read_atoms() {
+    // The amendment of C009: a second label, and the array ascends by bytes.
+    for labels in [vec!["Discover"], vec!["Discover", "ReadAtoms"]] {
+        let bytes = grant(&labels, vec![explicit(1, [1])]);
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(decoded.to_canonical_bytes(), bytes);
+        let held = decoded.capabilities().iter().map(|held| held.label());
+        assert_eq!(held.collect::<Vec<_>>(), labels);
+    }
     assert_eq!(
-        decode(&grant(&["ReadAtoms", "ReadAtoms"], vec![])),
-        Err(GrantError::TooManyCapabilities { announced: 2 })
+        decode(&grant(&["ReadAtoms", "Discover"], vec![])),
+        Err(GrantError::CapabilitiesNotAscending)
+    );
+}
+
+#[test]
+fn a_label_that_only_resembles_discover_is_refused() {
+    for label in ["discover", "Discover ", "Discove", "DiscoverAtoms", ""] {
+        assert_eq!(
+            decode(&grant(&[label], vec![])),
+            Err(GrantError::UnknownCapability),
+            "{label:?}"
+        );
+    }
+}
+
+#[test]
+fn duplicate_label_is_refused() {
+    // Two labels are within the limit since the amendment of C009, so a
+    // duplicate is refused by the order check and not from its header.
+    for label in ["Discover", "ReadAtoms"] {
+        assert_eq!(
+            decode(&grant(&[label, label], vec![])),
+            Err(GrantError::CapabilitiesNotAscending)
+        );
+    }
+}
+
+#[test]
+fn three_labels_are_refused_from_their_header() {
+    assert_eq!(
+        decode(&grant(&["Discover", "ReadAtoms", "ReadAtoms"], vec![])),
+        Err(GrantError::TooManyCapabilities { announced: 3 })
+    );
+    // The same header with no label behind it.
+    let mut bytes = prefix_before_authorizations();
+    let capabilities = bytes.iter().rposition(|byte| *byte == 0x80).unwrap();
+    bytes.truncate(capabilities);
+    bytes.push(0x83);
+    assert_eq!(
+        decode(&bytes),
+        Err(GrantError::TooManyCapabilities { announced: 3 })
     );
 }
 
@@ -356,6 +404,16 @@ fn largest_grant_is_5574796_bytes_and_decodes() {
 }
 
 #[test]
+fn largest_grant_with_both_labels_is_5574805_bytes_and_decodes() {
+    // The amendment of C009, "Limits": `Discover` adds 9 bytes.
+    let mut entries = vec![explicit(0, 0..65_536)];
+    entries.extend((1..64).map(whole));
+    let bytes = grant(&["Discover", "ReadAtoms"], entries);
+    assert_eq!(bytes.len(), 5_574_805);
+    assert!(decode(&bytes).is_ok());
+}
+
+#[test]
 fn explicit_empty_node_set_decodes() {
     let decoded = decode(&grant(&["ReadAtoms"], vec![explicit(1, [])])).unwrap();
     assert_eq!(
@@ -457,6 +515,70 @@ fn constructor_refuses_unsorted_nodes() {
     );
 }
 
+// --- Existing grants keep their bytes and their identity (owner's amendment
+// of C009, 2026-12-23) ---
+
+/// The canonical bytes of the grant that lists node 1 on worldline 1, with
+/// `capabilities` as the encoded value of that field, in hex.
+fn pinned_bytes(capabilities: &str) -> Vec<u8> {
+    let pinned = [
+        "a3",
+        "66736368656d61",
+        "781a6563686f2e626f756e6465642d726561642d6772616e742f7631",
+        "6c6361706162696c6974696573",
+        capabilities,
+        "73726561645f617574686f72697a6174696f6e73",
+        "81a2",
+        "656e6f646573",
+        "81a2",
+        "676e6f64655f6964",
+        "58200000000100000000000000000000000000000000000000000000000000000000",
+        "67776172705f6964",
+        "58200707070707070707070707070707070707070707070707070707070707070707",
+        "6c776f726c646c696e655f6964",
+        "58200001000000000000000000000000000000000000000000000000000000000000",
+    ];
+    super::unhex(&pinned.concat())
+}
+
+/// Grants written before a second label existed: one without capabilities
+/// and one with `ReadAtoms`. The bytes and the identities were taken from the
+/// code at `fbce80634`, which knew one label.
+#[test]
+fn grants_of_one_label_or_none_keep_their_bytes_identity_and_meaning() {
+    let read_atoms = EchoBoundedReadCapabilityV1::ReadAtoms;
+    for (encoded, capabilities, identity) in [
+        (
+            "80",
+            vec![],
+            "e4db02368a7a220fd74a6519a36ba64c8f70cc34104587a03024e3ac2f3bde74",
+        ),
+        (
+            "81695265616441746f6d73",
+            vec![read_atoms],
+            "67a56210abc1d51611fa7de75e08134b61ac434053ef19eb5a909ae3f5de130d",
+        ),
+    ] {
+        let bytes = pinned_bytes(encoded);
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(decoded.capabilities(), capabilities);
+        assert_eq!(decoded.to_canonical_bytes(), bytes);
+        assert_eq!(super::hex(&decoded.identity()), identity);
+
+        let (warp, node) = key_bytes(1);
+        let nodes = EchoBoundedReadAuthorizationV1::Nodes {
+            worldline_id: WorldlineId::from_bytes(worldline(1)),
+            nodes: vec![NodeKey {
+                warp_id: WarpId(warp),
+                local_id: NodeId(node),
+            }],
+        };
+        let built = EchoBoundedReadGrantV1::new(capabilities, vec![nodes]).unwrap();
+        assert_eq!(built.to_canonical_bytes(), bytes);
+        assert_eq!(super::hex(&built.identity()), identity);
+    }
+}
+
 // --- Property: random grants round-trip ---
 
 proptest! {
@@ -464,6 +586,7 @@ proptest! {
 
     #[test]
     fn random_grants_round_trip(
+        discover in any::<bool>(),
         read_atoms in any::<bool>(),
         shapes in proptest::collection::btree_map(
             any::<u16>(),
@@ -478,11 +601,18 @@ proptest! {
                 Some(set) => explicit(*index, set.iter().copied()),
             })
             .collect();
-        let labels: &[&str] = if read_atoms { &["ReadAtoms"] } else { &[] };
-        let bytes = grant(labels, entries);
+        let mut labels = Vec::new();
+        if discover {
+            labels.push("Discover");
+        }
+        if read_atoms {
+            labels.push("ReadAtoms");
+        }
+        let bytes = grant(&labels, entries);
         let decoded = decode(&bytes).unwrap();
         prop_assert_eq!(decoded.to_canonical_bytes(), bytes);
         prop_assert_eq!(decoded.holds(EchoBoundedReadCapabilityV1::ReadAtoms), read_atoms);
+        prop_assert_eq!(decoded.holds(EchoBoundedReadCapabilityV1::Discover), discover);
         prop_assert_eq!(decoded.read_authorizations().len(), shapes.len());
     }
 }

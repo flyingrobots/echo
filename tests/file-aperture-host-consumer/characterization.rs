@@ -5,20 +5,21 @@
 //! file-aperture contract.
 //!
 //! These tests pass while a disagreement exists. Each one says what the
-//! contract intends and pins what happens instead. There is one. It follows
-//! the ruling quoted on flyingrobots/echo#1752 and is a disagreement in this
-//! binding. When the runtime or the binding changes, the test for a
+//! contract intends and pins what happens instead. There are two. They follow
+//! the owner's rulings on flyingrobots/echo#1752 and are disagreements in this
+//! binding. The Echo-owned binding, `echo-file-aperture-runtime`, has neither.
+//! When the runtime or the binding changes, the test for a
 //! disagreement fails. It is then rewritten as a conformance test or
 //! deleted. It is never adjusted to keep passing.
 
 use echo_file_aperture::{
-    FileApertureError, FileBasisToken, FileContentProposal, FileObstructionReason,
-    FileProposalError,
+    FileApertureError, FileBasisToken, FileContentDecision, FileContentProposal,
+    FileObstructionReason, FileProposalError,
 };
 
 use crate::support::{
-    mount, proposal, site, ungranted, NOTES, POLICY_DENIED, README, README_AT_GENESIS,
-    UNKNOWN_BASIS, UNRESOLVED_SITE,
+    mount, proposal, site, ungranted, wal_dir, RuntimeFileAperture, NOTES, POLICY_DENIED, README,
+    README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
 };
 
 /// Intended, in the owner's words of 2026-12-22, quoted in full on
@@ -41,8 +42,8 @@ use crate::support::{
 /// under a capability the host did not grant, that names an operation
 /// somebody else submitted, is told the ID was used and is not denied.
 ///
-/// This one is in the binding and not in the runtime. Closing it for
-/// proposals belongs to the Echo-owned binding, flyingrobots/echo#1752.
+/// This one is in the binding and not in the runtime. The Echo-owned binding
+/// asks for authority first and does not have it for proposals.
 ///
 /// The caller here got its tokens from a read, and a read names no
 /// capability at all. That is a second way the rule is not kept, it is not
@@ -76,8 +77,8 @@ fn the_binding_answers_a_missing_site_token_or_used_id_before_the_runtime_sees_t
     let for_another_sites_token = runtime.propose_content(&issued_for_notes);
     assert_eq!(for_another_sites_token.refusal(), UNKNOWN_BASIS);
 
-    // A bound site and a token of a read of it, under the same capability:
-    // the only answer here that the contract intends.
+    // A bound site and a token of a read of it, under the same capability.
+    // The policy refuses this one, though in a receipt: see the next test.
     let bound_and_read = under_no_grant(proposal(readme, basis, b"x\n"));
     let denied = runtime.propose_content(&bound_and_read);
     assert_eq!(denied.refusal(), POLICY_DENIED);
@@ -111,4 +112,73 @@ fn the_binding_answers_a_missing_site_token_or_used_id_before_the_runtime_sees_t
             FileApertureError::OperationIdReused { operation_id }
         ))
     );
+}
+
+/// Intended, in the owner's words of 2026-12-23: "A denial is stable within
+/// its authority context and cannot reserve, consume, acknowledge or advance
+/// another caller's operation sequence."
+///
+/// The contract's answer is `FileProposalError::Denied`, which has no receipt.
+///
+/// This binding submits a proposal before anybody has read its capability,
+/// so the runtime records the refusal under the operation ID it names, and
+/// the caller gets it in a receipt, as `Obstructed` for `PolicyDenied`. The
+/// owner of that ID can then not use it for its own save.
+///
+/// The Echo-owned binding asks the policy first and submits nothing.
+#[test]
+fn a_denied_proposal_takes_the_operation_id_it_names() {
+    let mut runtime = mount();
+    let readme = site(README);
+    let basis = runtime.projection(readme).expect("projection").basis;
+    let mine = proposal(readme, basis, b"mine\n");
+    let mut theirs = proposal(readme, basis, b"theirs\n");
+    theirs.operation_id = mine.operation_id;
+    theirs.capability = ungranted();
+
+    assert_eq!(runtime.propose_content(&theirs).refusal(), POLICY_DENIED);
+    assert_eq!(
+        runtime.try_propose_content(&mine),
+        Err(FileProposalError::MalformedRequest(
+            FileApertureError::OperationIdReused {
+                operation_id: mine.operation_id
+            }
+        ))
+    );
+    assert_eq!(runtime.bytes(readme), README_AT_GENESIS);
+
+    // The save itself is a good one: under a free ID it commits.
+    let under_a_free_id = proposal(readme, basis, b"mine\n");
+    assert!(matches!(
+        runtime.propose_content(&under_a_free_id).receipt.decision,
+        FileContentDecision::Committed { .. }
+    ));
+}
+
+/// The first disagreement holds after a restart too. A fresh host finds the
+/// used ID in Echo's log, so it tells a caller without authority of the reuse,
+/// where the contract denies it.
+#[test]
+fn a_fresh_host_tells_a_caller_without_authority_that_an_id_was_used() {
+    let dir = wal_dir("ungranted-reuse");
+    let files: [(&str, &[u8]); 1] = [(README, README_AT_GENESIS)];
+    let mut runtime = RuntimeFileAperture::open(&files, Some(&dir));
+    let basis = runtime.projection(site(README)).expect("projection").basis;
+    let request = proposal(site(README), basis, b"changed\n");
+    let first = runtime.propose_content(&request);
+    drop(runtime);
+
+    let mut fresh = RuntimeFileAperture::open(&files, Some(&dir));
+    let mut other = request.clone();
+    other.capability = ungranted();
+    assert_eq!(
+        fresh.try_propose_content(&other),
+        Err(FileProposalError::MalformedRequest(
+            FileApertureError::OperationIdReused {
+                operation_id: request.operation_id
+            }
+        ))
+    );
+    assert_eq!(fresh.propose_content(&request), first);
+    assert_eq!(fresh.tick_now(site(README)), 1, "no history was added");
 }

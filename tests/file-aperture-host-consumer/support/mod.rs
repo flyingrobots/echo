@@ -52,10 +52,11 @@ use warp_core::{
     EchoOperationInvocationAdmissionErrorKind, EchoOperationInvocationAdmissionPolicy,
     EchoOperationObstructionKindV1, EchoOperationProgram, EchoOperationSemanticClosure,
     EchoOperationTerminalPostureV1, EdgeRecord, EngineBuilder, ExecutableOperationPackage,
-    GrantedAtomRead, GrantedAtomReadError, GraphStore, Hash, InboxPolicy, IngressEnvelope,
-    IngressOccurrence, IngressPayload, IngressTarget, InstalledEchoOperation, NodeId, NodeKey,
-    NodeRecord, PlaybackMode, TrustedRuntimeHost, TrustedRuntimeWalConfig, TypeId, WorldlineId,
-    WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey,
+    GrantedAtomRead, GrantedAtomReadError, GrantedDiscoveryError, GrantedNodeDiscovery, GraphStore,
+    Hash, InboxPolicy, IngressEnvelope, IngressOccurrence, IngressPayload, IngressTarget,
+    InstalledEchoOperation, NodeId, NodeKey, NodeRecord, PlaybackMode, TrustedRuntimeHost,
+    TrustedRuntimeWalConfig, TypeId, WorldlineId, WorldlineRuntime, WorldlineState, WriterHead,
+    WriterHeadKey,
 };
 
 const WARP: &str = "echo.file-host.warp";
@@ -652,6 +653,16 @@ impl RuntimeFileAperture {
     ) -> Result<GrantedAtomRead, GrantedAtomReadError> {
         self.host
             .read_atom_under_grant(grant, self.head, self.node_at(path))
+    }
+
+    /// Whether the node `path` is held on is there, asked under `grant`.
+    pub(crate) fn discover_under(
+        &self,
+        grant: &Hash,
+        path: &str,
+    ) -> Result<GrantedNodeDiscovery, GrantedDiscoveryError> {
+        self.host
+            .discover_node_under_grant(grant, self.head, self.node_at(path))
     }
 
     /// Submits the replacement of what `read` found at `path`, on its basis

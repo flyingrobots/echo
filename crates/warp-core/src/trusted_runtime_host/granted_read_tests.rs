@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! Reads under a grant: who gets the atom, what everybody else is told, and
-//! how far the basis of a read carries. That a read leaves a log and a
+//! how far the basis of a read carries. [`discovery`] has the same for
+//! whether a node is there. That a read leaves a log and a
 //! worldline with history as they were is in
 //! `tests/file-aperture-host-consumer/granted_read.rs`.
 #![allow(
@@ -11,6 +12,8 @@
     reason = "test fixtures fail loudly"
 )]
 
+mod discovery;
+
 use std::error::Error;
 
 use super::host_session_tests::LogDir;
@@ -18,7 +21,8 @@ use super::*;
 use crate::causal_wal::{FilesystemWalFaultPlan, FilesystemWalFaultTarget};
 use crate::{
     echo_operation_action_envelope_v1, echo_operation_anchored_node_application_basis_v1,
-    echo_operation_atom_value_digest_v1, echo_operation_package_id_v1,
+    echo_operation_atom_value_digest_v1,
+    echo_operation_create_if_absent_target_profile_identity_v1, echo_operation_package_id_v1,
     echo_operation_target_profile_identity_v1, make_head_id, make_node_id, make_type_id,
     make_warp_id, AtomPayload, AttachmentKey, AttachmentValue, EchoBoundedReadAuthorizationV1,
     EchoBoundedReadCapabilityV1, EchoOperationBudgetV1, EchoOperationInvocation,
@@ -300,6 +304,7 @@ fn the_policy_admits_the_grant_it_names_and_no_other() {
 }
 
 const OPERATION: &str = "granted-read.Replace.v1";
+const CREATION: &str = "granted-read.Create.v1";
 
 /// The two worldlines of [`operating_host`], and what `file` holds in the
 /// root warp and in the child warp of each.
@@ -338,6 +343,7 @@ fn two_warps(in_root: &[u8], in_child: &[u8]) -> (WarpState, GraphStore) {
         ("other", atom(CONTENT.to_vec())),
         ("foreign", AttachmentValue::Atom(foreign)),
         ("portal", AttachmentValue::Descend(make_warp_id("child"))),
+        ("orphan", atom(CONTENT.to_vec())),
     ] {
         store.set_node_attachment(make_node_id(holder), Some(value));
     }
@@ -372,10 +378,54 @@ struct Operating {
     host: TrustedRuntimeHost,
     grant: Hash,
     operation: InstalledEchoOperation,
+    creation: InstalledEchoOperation,
+}
+
+fn operation_budget() -> EchoOperationBudgetV1 {
+    EchoOperationBudgetV1::new(64, 65_536, 65_536)
+}
+
+/// Installs a package of one operation, `program` at `coordinate`.
+fn install_operation(
+    host: &mut TrustedRuntimeHost,
+    coordinate: &str,
+    target_profile: Hash,
+    program: EchoOperationProgram,
+) -> InstalledEchoOperation {
+    let package = ExecutableOperationPackage::new(
+        coordinate,
+        "granted-read.Obstruction/v1",
+        EchoOperationSemanticClosure::new(
+            [1; 32],
+            [2; 32],
+            [3; 32],
+            [5; 32],
+            "granted-read.Schema.v1",
+            [6; 32],
+            "granted-read.Lawpack.v1",
+            [7; 32],
+        ),
+        target_profile,
+        PROFILE,
+        operation_budget(),
+        program,
+    )
+    .to_canonical_bytes()
+    .unwrap();
+    let admission = EchoOperationAdmissionPolicy::exact(
+        echo_operation_package_id_v1(&package).as_hash(),
+        coordinate,
+        PROFILE,
+        operation_budget(),
+    );
+    let admitted = host
+        .admit_echo_operation_package(&admission, package)
+        .unwrap();
+    host.install_admitted_echo_operation_package(admitted)
+        .unwrap()
 }
 
 fn operating_host(log: TrustedRuntimeWalConfig) -> Operating {
-    let budget = EchoOperationBudgetV1::new(64, 65_536, 65_536);
     let mut runtime = WorldlineRuntime::new();
     for (worldline, in_root, in_child) in WORLDLINES {
         let (state, _) = two_warps(in_root, in_child);
@@ -410,64 +460,56 @@ fn operating_host(log: TrustedRuntimeWalConfig) -> Operating {
     let mut host = TrustedRuntimeHost::new(runtime, engine).unwrap();
     host.enable_runtime_wal(log).unwrap();
 
-    let package = ExecutableOperationPackage::new(
+    let operation = install_operation(
+        &mut host,
         OPERATION,
-        "granted-read.Obstruction/v1",
-        EchoOperationSemanticClosure::new(
-            [1; 32],
-            [2; 32],
-            [3; 32],
-            [5; 32],
-            "granted-read.Schema.v1",
-            [6; 32],
-            "granted-read.Lawpack.v1",
-            [7; 32],
-        ),
         echo_operation_target_profile_identity_v1(),
-        PROFILE,
-        budget,
         EchoOperationProgram::anchored_node_attachment_compare_and_set(
             make_type_id("node"),
             make_type_id("content"),
             1024,
         ),
-    )
-    .to_canonical_bytes()
-    .unwrap();
-    let admission = EchoOperationAdmissionPolicy::exact(
-        echo_operation_package_id_v1(&package).as_hash(),
-        OPERATION,
-        PROFILE,
-        budget,
     );
-    let admitted = host
-        .admit_echo_operation_package(&admission, package)
-        .unwrap();
-    let operation = host
-        .install_admitted_echo_operation_package(admitted)
-        .unwrap();
+    let creation = install_operation(
+        &mut host,
+        CREATION,
+        echo_operation_create_if_absent_target_profile_identity_v1(),
+        EchoOperationProgram::anchored_node_attachment_create_if_absent(
+            make_type_id("node"),
+            make_type_id("content"),
+            1024,
+        ),
+    );
 
-    let whole =
-        WORLDLINES.map(
-            |(worldline, _, _)| EchoBoundedReadAuthorizationV1::WholeWorldline {
-                worldline_id: WorldlineId::from_bytes(worldline),
-            },
-        );
-    let document = EchoBoundedReadGrantV1::new(READ.to_vec(), whole.to_vec()).unwrap();
-    let grant = document.identity();
-    host.install_bounded_read_admission_v1(
-        EchoOperationInvocationAdmissionPolicy::new(PROFILE, grant, budget),
-        document,
-    )
-    .unwrap();
-    Operating {
+    let mut operating = Operating {
         host,
-        grant,
+        grant: [0; 32],
         operation,
-    }
+        creation,
+    };
+    operating.present(READ);
+    operating
 }
 
 impl Operating {
+    /// Installs a grant of `capabilities` over both worldlines, and presents
+    /// it from here on.
+    fn present(&mut self, capabilities: &[EchoBoundedReadCapabilityV1]) {
+        let whole =
+            WORLDLINES.map(
+                |(worldline, _, _)| EchoBoundedReadAuthorizationV1::WholeWorldline {
+                    worldline_id: WorldlineId::from_bytes(worldline),
+                },
+            );
+        let document = EchoBoundedReadGrantV1::new(capabilities.to_vec(), whole.to_vec()).unwrap();
+        self.grant = document.identity();
+        let policy =
+            EchoOperationInvocationAdmissionPolicy::new(PROFILE, self.grant, operation_budget());
+        self.host
+            .install_bounded_read_admission_v1(policy, document)
+            .unwrap();
+    }
+
     fn read(&self, head: WriterHeadKey, node: NodeKey) -> GrantedAtomRead {
         self.host
             .read_atom_under_grant(&self.grant, head, node)
@@ -481,13 +523,17 @@ impl Operating {
             self.operation.operation_coordinate(),
             read.evaluation_basis,
             read.authority_grant_identity,
-            EchoOperationBudgetV1::new(64, 65_536, 65_536),
+            operation_budget(),
             node,
             echo_operation_atom_value_digest_v1(read.atom.type_id, &read.atom.bytes),
             b"replaced".to_vec(),
         )
         .to_canonical_bytes()
         .unwrap();
+        self.submit_invocation(head, invocation)
+    }
+
+    fn submit_invocation(&mut self, head: WriterHeadKey, invocation: Vec<u8>) -> Hash {
         let target = IngressTarget::ExactHead { key: head };
         let envelope = echo_operation_action_envelope_v1(target, invocation).unwrap();
         self.host
@@ -505,6 +551,11 @@ impl Operating {
         read: &GrantedAtomRead,
     ) -> Option<EchoOperationObstructionKindV1> {
         let submission = self.submit(head, node, read);
+        self.settled(submission)
+    }
+
+    /// Settles `submission` by one Tick. `None` when it committed.
+    fn settled(&mut self, submission: Hash) -> Option<EchoOperationObstructionKindV1> {
         self.host.tick_once().unwrap();
         match self.host.echo_operation_action_outcome_v1(&submission) {
             Some(EchoOperationActionOutcomeV1::Committed(_)) => None,

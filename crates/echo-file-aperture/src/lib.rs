@@ -31,8 +31,9 @@
 //!
 //! Every proposal also names the [`FileContractVersion`] it was written
 //! against and the [`FileCapabilityRef`] it is made under. A proposal in a
-//! version the aperture does not support is a malformed request. The
-//! in-memory reference holds no policy and enforces no capability.
+//! version the aperture does not support is a malformed request. One whose
+//! capability gives no authority is denied, and is then no operation. The
+//! in-memory reference enforces the capability it is bound to, if any.
 //!
 //! Three identities stay apart. A [`FileSiteId`] is a host file site: a
 //! local object, identified by host evidence, inside one
@@ -47,6 +48,11 @@
 //! the binding. A binding moves to another host file site only through a
 //! [`FileBindingTransition`] that a host asks for.
 //!
+//! A caller of [`FileAperture`] that gets no reading is told why in a
+//! [`FileReadError`], and one that gets no causal site in a
+//! [`FileDiscoveryError`]. A denial in either carries nothing of the site it
+//! was asked about.
+//!
 //! [`FileAperture`] is the part of the contract a reader and a writer use,
 //! and [`conformance`] holds its behavioral cases, to run against any
 //! implementation. [`InMemoryFileAperture`] is the reference one.
@@ -59,6 +65,7 @@ pub mod conformance;
 mod evidence;
 #[cfg(test)]
 mod history_tests;
+mod read;
 mod session;
 mod transition;
 
@@ -73,6 +80,7 @@ pub use evidence::{
     FileCommitId, FileContentRevision, FileEvidence, FileEvidenceGap, FileEvidenceRef,
     FileRuntimeEvidence, FileSettlementTick, FileStateRoot, FileSubmissionId,
 };
+pub use read::{FileDiscoveryError, FileReadError};
 
 pub use session::{
     FileApertureIncarnation, FileOperationId, FileSessionError, FileSessionId, FileSessionLimits,
@@ -773,7 +781,7 @@ pub struct FileContractVersion(u32);
 impl FileContractVersion {
     /// The version this crate states, and the one
     /// [`FileContentProposal::new`] stamps on a request.
-    pub const CURRENT: Self = Self(2);
+    pub const CURRENT: Self = Self(3);
 
     /// Wraps a version number, such as one read from a request built
     /// elsewhere.
@@ -804,10 +812,11 @@ impl fmt::Display for FileContractVersion {
 /// bytes that whoever grants authority issued, and the aperture reads
 /// nothing from its value.
 ///
-/// The in-memory reference enforces no capability: it holds no policy and
-/// decides a request on its basis alone. It does treat the capability as
-/// part of what an operation ID names, so a request under another capability
-/// is never answered as a retry.
+/// The in-memory reference enforces one only when it is bound to it with
+/// [`InMemoryFileAperture::bound_to`], and then on proposals alone. Otherwise
+/// it decides a request on its basis. It treats the capability as part of
+/// what an operation ID names, so a request under another capability is never
+/// answered as a retry.
 ///
 /// A reference to such a session can be enough to act under it, so this type does
 /// not print its bytes. Its `Debug` output is the same for every value:
@@ -939,7 +948,12 @@ pub enum FileObstructionReason {
     UnknownBasis,
     /// Another proposal settled in the same step wrote the same site.
     FootprintConflict,
-    /// Policy refused the proposal.
+    /// Policy refused an operation that was admitted with authority: the host
+    /// granted another authority before the operation was decided.
+    ///
+    /// It settles the operation like every other reason here, and its caller
+    /// acknowledges the number as usual. A proposal that has no authority when
+    /// it arrives is no operation, and gets [`FileProposalError::Denied`].
     PolicyDenied,
     /// Evidence the decision needs is not available.
     MissingEvidence,
@@ -949,8 +963,9 @@ pub enum FileObstructionReason {
 
 /// Echo's answer to a content proposal.
 ///
-/// A refusal is a decision. A proposal that got no decision is a
-/// [`FileProposalError`], which has no variant for a refusal.
+/// The refusal of an operation is a decision, and it settles the operation. A
+/// proposal that got no decision is a [`FileProposalError`]. A denied proposal
+/// is one of those, because it is no operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileContentDecision {
     /// The proposal was valid and changed the site's content.
@@ -1003,7 +1018,7 @@ impl FileContentDecision {
 /// it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileContentIntentReceipt {
-    /// The identity of the operation this receipt answers.
+    /// The identity of the operation this receipt answers and settles.
     pub operation_id: FileOperationId,
     /// File site targeted by the content intent.
     pub site_id: FileSiteId,
@@ -1048,10 +1063,23 @@ impl FileContentIntentReceipt {
 
 /// Why a content proposal got no decision.
 ///
-/// None of these is a refusal. A refusal is
+/// None of these settles an operation. The refusal of an operation does: it is
 /// [`FileContentDecision::Obstructed`], and it arrives in a receipt.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FileProposalError {
+    /// The caller has no authority for the proposal. It is an attempt and not
+    /// an operation: nothing was submitted or remembered for it.
+    ///
+    /// It says nothing about an earlier submission under the operation ID the
+    /// proposal named. That one may have committed.
+    ///
+    /// The number is not finished, and an acknowledgement must not count it
+    /// as such. A caller that knows that every proposal it made under the
+    /// number was denied may give the number to any other proposal. One that
+    /// got another answer under it, or does not know, sends the same input
+    /// again once it has authority, and never other input.
+    #[error("the request was denied")]
+    Denied,
     /// The request is malformed. Nothing was submitted for it.
     #[error("malformed file content proposal: {0}")]
     MalformedRequest(#[source] FileApertureError),
@@ -1247,6 +1275,9 @@ pub struct InMemoryFileAperture {
     sites: BTreeMap<CausalSiteId, FileState>,
     issued: IssuedBases,
     sessions: Sessions<OperationRecord>,
+    /// The authority proposals have to claim, when the aperture is bound to
+    /// one.
+    bound_to: Option<FileCapabilityRef>,
 }
 
 impl InMemoryFileAperture {
@@ -1276,7 +1307,20 @@ impl InMemoryFileAperture {
             sites: BTreeMap::new(),
             issued: IssuedBases(BTreeMap::new()),
             sessions: Sessions::new(incarnation, limits),
+            bound_to: None,
         }
+    }
+
+    /// Binds the aperture to one authority: a proposal that claims another
+    /// is denied. One that was never bound decides a proposal under any
+    /// capability.
+    ///
+    /// It covers proposals. A read names no capability, and this reference
+    /// answers one for every caller.
+    #[must_use]
+    pub const fn bound_to(mut self, capability: FileCapabilityRef) -> Self {
+        self.bound_to = Some(capability);
+        self
     }
 
     /// Opens a session for one issuer to number its operations in.
@@ -1650,9 +1694,17 @@ impl InMemoryFileAperture {
         &mut self,
         site_id: FileSiteId,
     ) -> Result<FileContentProjection, FileApertureError> {
-        let (bound, state) = self
-            .held(site_id)
-            .map_err(|failure| FileApertureError::UnresolvedFileSite { site_id, failure })?;
+        self.issue_reading(site_id)
+            .map_err(|failure| FileApertureError::UnresolvedFileSite { site_id, failure })
+    }
+
+    /// The reading [`InMemoryFileAperture::projection`] answers with. The one
+    /// thing that can keep it from being taken is that the site is unresolved.
+    fn issue_reading(
+        &mut self,
+        site_id: FileSiteId,
+    ) -> Result<FileContentProjection, FileBindingFailure> {
+        let (bound, state) = self.held(site_id)?;
         let projection = state.projection(bound.binding, self.coordinate_now());
         let validity = state.validity(bound);
         self.issued.record(&projection, validity);
@@ -1687,11 +1739,17 @@ impl InMemoryFileAperture {
     ///
     /// The contract version is read before anything else in the proposal.
     /// This reference supports [`FileContractVersion::CURRENT`] and no
-    /// other. It carries the proposal's capability and enforces nothing by
-    /// it.
+    /// other. The authority is decided next. An aperture that was bound with
+    /// [`InMemoryFileAperture::bound_to`] denies a proposal that claims
+    /// another capability, as [`FileProposalError::Denied`]. Such a proposal
+    /// is no operation: it takes no operation ID and no acknowledgement, and
+    /// nothing is remembered of it. An aperture that was not bound enforces
+    /// nothing.
     ///
     /// # Errors
     ///
+    /// Returns [`FileProposalError::Denied`] when the aperture is bound to
+    /// another authority than the proposal claims.
     /// Returns [`FileProposalError::MalformedRequest`] when the proposal
     /// names a contract version this aperture does not support, when the
     /// proposed bytes are too long for deterministic encoding, when the
@@ -1703,7 +1761,7 @@ impl InMemoryFileAperture {
     /// [`FileProposalError::WindowFull`] when its session has too many
     /// operations its caller is not finished with.
     /// Returns [`FileProposalError::InfrastructureFailure`] when the site has
-    /// no revision left to advance to. None of these is a refusal.
+    /// no revision left to advance to. None of these is a decision.
     pub fn propose_content(
         &mut self,
         proposal: FileContentProposal,
@@ -1724,24 +1782,30 @@ impl InMemoryFileAperture {
                 },
             ));
         }
+        let content_digest = FileContentDigest::for_bytes(&bytes);
+        let decided = |decision, revisions: Revisions| FileContentIntentReceipt {
+            operation_id,
+            site_id,
+            previous_basis: basis,
+            input_digest: content_digest,
+            decision,
+            prior_revision: revisions.prior,
+            settled_revision: revisions.settled,
+            runtime: FileRuntimeEvidence::unavailable(FileEvidenceGap::NoRuntime),
+        };
+        // Before anything the proposal names is looked at. What it claims
+        // without authority is no operation, so nothing is recorded of it.
+        if self.bound_to.is_some_and(|granted| granted != capability) {
+            return Err(FileProposalError::Denied);
+        }
         let byte_len = ensure_len_fits(bytes.len()).map_err(FileProposalError::MalformedRequest)?;
         let input = OperationInput {
             contract_version,
             capability,
             site_id,
             basis,
-            content_digest: FileContentDigest::for_bytes(&bytes),
+            content_digest,
             byte_len,
-        };
-        let decided = |decision, revisions: Revisions| FileContentIntentReceipt {
-            operation_id,
-            site_id,
-            previous_basis: basis,
-            input_digest: input.content_digest,
-            decision,
-            prior_revision: revisions.prior,
-            settled_revision: revisions.settled,
-            runtime: FileRuntimeEvidence::unavailable(FileEvidenceGap::NoRuntime),
         };
 
         self.check_acknowledgement(operation_id, acknowledged_through)

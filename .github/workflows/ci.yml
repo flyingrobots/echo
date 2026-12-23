@@ -48,6 +48,14 @@ jobs:
               run: bash tests/docs/test_documentation_model.sh
             - name: generated rule truth regression
               run: bash tests/docs/test_generated_rule_truth.sh
+            - name: WAL v2 failure model
+              run: python3 -B docs/architecture/wal-v2-model/model.py verify
+            - name: causal reconstruction lab
+              run: |
+                  python3 -m venv "$RUNNER_TEMP/echo-lab"
+                  "$RUNNER_TEMP/echo-lab/bin/pip" install --require-hashes --only-binary :all: \
+                    -r docs/architecture/causal-reconstruction-lab/requirements.txt
+                  "$RUNNER_TEMP/echo-lab/bin/python" -B docs/architecture/causal-reconstruction-lab/lab.py verify
             - name: pull request router regression
               run: |
                   bash scripts/tests/route_pr_test.sh

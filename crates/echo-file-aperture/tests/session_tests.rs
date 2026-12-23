@@ -19,6 +19,8 @@ type Settlement = Result<FileContentIntentReceipt, FileProposalError>;
 
 const SCOPE: FileBindingScope = FileBindingScope::from_bytes([0x5C; 32]);
 const CAPABILITY: FileCapabilityRef = FileCapabilityRef::from_bytes([0xC4; 32]);
+/// A capability the aperture is not bound to.
+const UNGRANTED: FileCapabilityRef = FileCapabilityRef::from_bytes([0xBA; 32]);
 const FIRST_LIFE: FileApertureIncarnation = FileApertureIncarnation::from_bytes([1; 16]);
 const SECOND_LIFE: FileApertureIncarnation = FileApertureIncarnation::from_bytes([2; 16]);
 /// The first file an aperture here is given. It holds `one`.
@@ -391,5 +393,43 @@ fn an_acknowledged_decision_is_dropped_at_once() -> TestResult {
         Some(FileObstructionReason::StaleBasis)
     );
     assert_eq!(aperture.remembered_operations(), 1);
+    Ok(())
+}
+
+/// The aperture prints everything it holds, so two equal prints are one
+/// state: nothing of a denied proposal is in it, whatever the proposal named.
+#[test]
+fn a_denied_proposal_leaves_the_aperture_as_it_was() -> TestResult {
+    let (aperture, basis) = aperture(limits(1, 2))?;
+    let mut aperture = aperture.bound_to(CAPABILITY);
+    let session = session(&mut aperture)?;
+    let first = save(operation(session, 1), 0, FILE, basis, b"two")?;
+    let settled = aperture.propose_content(first.clone());
+    assert!(committed(&settled));
+    let before = format!("{aperture:?}");
+
+    let made_up = FileBasisToken::from_bytes([0xEE; 32]);
+    for (number, acknowledged, path, basis) in [
+        (1, 0, FILE, basis),
+        (2, 1, FILE, basis),
+        (2, 1, LATER, basis),
+        (2, 1, FILE, made_up),
+        (9, 8, FILE, basis),
+    ] {
+        let mut attempt = save(
+            operation(session, number),
+            acknowledged,
+            path,
+            basis,
+            b"two",
+        )?;
+        attempt.capability = UNGRANTED;
+        assert_eq!(
+            aperture.propose_content(attempt),
+            Err(FileProposalError::Denied)
+        );
+        assert_eq!(format!("{aperture:?}"), before);
+    }
+    assert_eq!(aperture.propose_content(first), settled);
     Ok(())
 }

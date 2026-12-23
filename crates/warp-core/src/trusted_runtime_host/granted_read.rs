@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
-//! A read of one node's atom under the grant the host installed.
+//! Reads of one node under the grant the host installed: its atom, and
+//! whether it is there.
 //!
-//! It answers from the frontier, for a host that needs the bytes and the
-//! basis a later compare-and-set is made on. It is not the bounded read of
+//! Each is an authority of its own. `ReadAtoms` gives the atom and tells of no
+//! absence. `Discover` tells presence or absence and gives no content.
+//!
+//! They answer from the frontier, for a host that needs the answer and the
+//! basis a later operation is made on. Neither is the bounded read of
 //! `compiler-produced-bounded-read/v1`: that one evaluates an authored
 //! program as an Action, so a Tick settles it, the log records it, and its
-//! observation is charged and retained. This read runs no program, records
-//! nothing and retains nothing. The two share the grant and its aperture
+//! observation is charged and retained. These reads run no program, record
+//! nothing and retain nothing. All three share the grant and its aperture
 //! check, so they cannot disagree on which nodes a grant covers.
 
 use thiserror::Error;
@@ -15,9 +19,10 @@ use thiserror::Error;
 use super::TrustedRuntimeHost;
 use crate::coordinator::resolve_echo_operation_frontier_basis_v1;
 use crate::{
-    echo_operation_anchored_node_application_basis_v1, AtomPayload, AttachmentValue,
-    EchoBoundedReadCapabilityV1, EchoBoundedReadGrantV1, EchoOperationEvaluationBasisV1, Hash,
-    NodeKey, RuntimeError, WriterHeadKey,
+    echo_operation_anchored_node_application_basis_v1,
+    echo_operation_anchored_node_creation_application_basis_v1, AtomPayload, AttachmentValue,
+    EchoBoundedReadCapabilityV1, EchoBoundedReadGrantV1, EchoOperationAnchoredNodeOccupancyV1,
+    EchoOperationEvaluationBasisV1, GraphStore, Hash, NodeKey, RuntimeError, TypeId, WriterHeadKey,
 };
 
 /// The longest atom [`TrustedRuntimeHost::read_atom_under_grant`] returns, in
@@ -61,8 +66,9 @@ pub struct GrantedAtomRead {
 
 /// Why a read under a grant returned no atom.
 ///
-/// More answers may follow: whether a caller can be told that a node exists
-/// which it may not read is not decided.
+/// It never says that a node does not exist, whatever else the grant holds.
+/// [`TrustedRuntimeHost::discover_node_under_grant`] says that, to a caller
+/// whose grant holds [`EchoBoundedReadCapabilityV1::Discover`].
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum GrantedAtomReadError {
@@ -79,6 +85,83 @@ pub enum GrantedAtomReadError {
         /// [`MAX_GRANTED_ATOM_READ_BYTES`].
         limit: usize,
     },
+    /// The runtime could not name the basis of a read. This is no denial, and
+    /// it says nothing of the node. The source says what failed.
+    #[error("the runtime could not resolve the basis of the read")]
+    Runtime(#[source] Box<RuntimeError>),
+}
+
+/// Whether one node is there, and the evidence of the read that found out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantedNodeDiscovery {
+    /// Whether the node is there.
+    pub presence: GrantedNodePresence,
+    /// The identity of the grant the read was made under.
+    pub authority_grant_identity: Hash,
+}
+
+/// Whether a node is there, at the frontier a discovery was made at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantedNodePresence {
+    /// The node is there.
+    ///
+    /// This says nothing of its content: not whether it holds an atom, nor of
+    /// which type or length. It carries no evaluation basis for that reason,
+    /// because the basis of a compare-and-set is a digest over the atom, by
+    /// which a caller could check a guess.
+    Present {
+        /// The type of the node. It is not the type of its atom.
+        node_type: TypeId,
+    },
+    /// No node is there.
+    Absent {
+        /// The basis of the absence, for a create-if-absent of this node.
+        ///
+        /// The runtime takes it as current for an Action submitted to the
+        /// writer head it was read under, and to no other, for as long as it
+        /// would take the basis of a [`GrantedAtomRead`]: until the worldline
+        /// advances, and after that for a node of the root warp as long as
+        /// history shows that nothing wrote it. Once the node was created the
+        /// Action is obstructed with `BasisChanged`.
+        ///
+        /// A creation can still be refused on a current basis. Two reasons are
+        /// in the state. An attachment without its node is no node, so the
+        /// node is absent, and the basis names that occupancy: a creation is
+        /// obstructed with `PreconditionMismatch`. And a node of a warp that
+        /// does not exist is absent, and a creation of it is obstructed with
+        /// `FootprintViolation`.
+        ///
+        /// A host MUST NOT pass it on to a caller, nor print it where one can
+        /// read it. It shows more than the absence, by its accessors and in
+        /// its `Debug` output, which this type's own includes:
+        ///
+        /// - The commit ID and the state root are digests over content the
+        ///   grant does not cover. Equal states give an equal basis, and other
+        ///   bytes in one uncovered node can give another. So a caller could
+        ///   check a guess of that content, which is what a present node gets
+        ///   no basis for.
+        /// - The worldline tick shows how often the worldline advanced, and
+        ///   the global tick of the last commit shows activity of the whole
+        ///   host, on other worldlines too.
+        ///
+        /// A host keeps the basis, and gives its caller a token from which
+        /// none of this can be read or checked.
+        creation_basis: EchoOperationEvaluationBasisV1,
+    },
+}
+
+/// Why a discovery under a grant did not say whether the node is there.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum GrantedDiscoveryError {
+    /// The caller may not learn whether the node is there.
+    ///
+    /// This is one answer for every reason, and it carries none: the policy
+    /// does not admit the grant, the grant does not cover the node, or it
+    /// lacks `Discover`. It is the same for a node that is there and for one
+    /// that is not.
+    #[error("the read is denied")]
+    Denied,
     /// The runtime could not name the basis of a read. This is no denial, and
     /// it says nothing of the node. The source says what failed.
     #[error("the runtime could not resolve the basis of the read")]
@@ -141,13 +224,8 @@ impl TrustedRuntimeHost {
         writer_head: WriterHeadKey,
         node: NodeKey,
     ) -> Result<GrantedAtomRead, GrantedAtomReadError> {
-        let covered = self
-            .admitted_read_grant(authority_grant_identity)
-            .is_some_and(|grant| {
-                grant.holds(EchoBoundedReadCapabilityV1::ReadAtoms)
-                    && grant.authorizes_aperture(&writer_head.worldline_id, &[node])
-            });
-        if !covered {
+        let capability = EchoBoundedReadCapabilityV1::ReadAtoms;
+        if !self.grant_gives(authority_grant_identity, capability, writer_head, node) {
             return Err(GrantedAtomReadError::Denied);
         }
         // Before the node is looked at, so a failure does not depend on it.
@@ -171,6 +249,80 @@ impl TrustedRuntimeHost {
         })
     }
 
+    /// Says whether `node` is there at the frontier of `writer_head`'s
+    /// worldline, under the grant the caller presents.
+    ///
+    /// The grant is presented and checked as for
+    /// [`Self::read_atom_under_grant`], and it has to hold
+    /// [`EchoBoundedReadCapabilityV1::Discover`]. `ReadAtoms` does not stand
+    /// in for it. This is decided before the runtime's state is looked at.
+    ///
+    /// The other notes there hold here too: the read runs no Tick, writes
+    /// nothing and moves nothing, it answers from the state this host has
+    /// applied, and naming the basis can take a hash of the state. That is
+    /// done for a node that is there as for one that is not.
+    ///
+    /// # Errors
+    ///
+    /// [`GrantedDiscoveryError::Denied`] when the read is not authorized.
+    /// [`GrantedDiscoveryError::Runtime`] when the runtime cannot name the
+    /// basis, for example for a writer head it does not hold. An authorized
+    /// read gets that answer whether or not the node is there.
+    pub fn discover_node_under_grant(
+        &self,
+        authority_grant_identity: &Hash,
+        writer_head: WriterHeadKey,
+        node: NodeKey,
+    ) -> Result<GrantedNodeDiscovery, GrantedDiscoveryError> {
+        let capability = EchoBoundedReadCapabilityV1::Discover;
+        if !self.grant_gives(authority_grant_identity, capability, writer_head, node) {
+            return Err(GrantedDiscoveryError::Denied);
+        }
+        // Before the node is looked at, so neither a failure nor the work
+        // done depends on it.
+        let frontier =
+            resolve_echo_operation_frontier_basis_v1(&self.runtime, &self.provenance, writer_head)
+                .map_err(|error| GrantedDiscoveryError::Runtime(Box::new(error)))?;
+        let store = self.store_at_frontier(writer_head, node);
+        let presence = if let Some(record) = store.and_then(|store| store.node(&node.local_id)) {
+            GrantedNodePresence::Present {
+                node_type: record.ty,
+            }
+        } else {
+            let orphaned =
+                store.is_some_and(|store| store.node_attachment(&node.local_id).is_some());
+            let occupancy = if orphaned {
+                EchoOperationAnchoredNodeOccupancyV1::AttachmentOnly
+            } else {
+                EchoOperationAnchoredNodeOccupancyV1::Absent
+            };
+            GrantedNodePresence::Absent {
+                creation_basis: frontier.evaluation_basis(
+                    echo_operation_anchored_node_creation_application_basis_v1(node, occupancy),
+                ),
+            }
+        };
+        Ok(GrantedNodeDiscovery {
+            presence,
+            authority_grant_identity: *authority_grant_identity,
+        })
+    }
+
+    /// Whether the policy admits the grant `identity` names, and that grant
+    /// is installed, holds `capability` and covers `node` on the worldline of
+    /// `writer_head`. It looks at no state.
+    fn grant_gives(
+        &self,
+        identity: &Hash,
+        capability: EchoBoundedReadCapabilityV1,
+        writer_head: WriterHeadKey,
+        node: NodeKey,
+    ) -> bool {
+        self.admitted_read_grant(identity).is_some_and(|grant| {
+            grant.holds(capability) && grant.authorizes_aperture(&writer_head.worldline_id, &[node])
+        })
+    }
+
     /// The installed read grant, when the policy admits `identity`. The host
     /// never holds a grant that disagrees with its policy (ruling C009), so
     /// the one it holds is the one `identity` names.
@@ -182,16 +334,20 @@ impl TrustedRuntimeHost {
     /// The atom of a node that exists. An attachment without its node is
     /// none, as the compare-and-set admits none.
     fn atom_at_frontier(&self, writer_head: WriterHeadKey, node: NodeKey) -> Option<&AtomPayload> {
-        let store = self
-            .runtime
-            .worldlines()
-            .get(&writer_head.worldline_id)?
-            .state()
-            .store(&node.warp_id)?;
+        let store = self.store_at_frontier(writer_head, node)?;
         store.node(&node.local_id)?;
         match store.node_attachment(&node.local_id)? {
             AttachmentValue::Atom(atom) => Some(atom),
             AttachmentValue::Descend(_) => None,
         }
+    }
+
+    /// The store of `node`'s warp. `None` when there is no such warp.
+    fn store_at_frontier(&self, writer_head: WriterHeadKey, node: NodeKey) -> Option<&GraphStore> {
+        self.runtime
+            .worldlines()
+            .get(&writer_head.worldline_id)?
+            .state()
+            .store(&node.warp_id)
     }
 }

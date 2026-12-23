@@ -26,7 +26,9 @@ const INCARNATION_LEN: usize = 16;
 /// A session identity is never issued twice, across restarts too. An aperture
 /// with no storage cannot remember which ones an earlier life of it issued,
 /// so whoever builds it says which life this is, in sixteen bytes that no
-/// other aperture is ever built with.
+/// other aperture is ever built with. For an aperture with storage these name
+/// the storage. They are given once, when it is created, and every life on it
+/// has them.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileApertureIncarnation([u8; INCARNATION_LEN]);

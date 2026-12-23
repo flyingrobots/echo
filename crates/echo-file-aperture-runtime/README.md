@@ -34,11 +34,11 @@ fn start(
 
 ## The directory
 
-| Name                 | What it is                                               |
-| -------------------- | -------------------------------------------------------- |
-| `genesis`            | The files, their bindings and what each first held       |
-| `genesis.unfinished` | The same record while the creation has not finished      |
-| `log`                | The runtime's log, with the lock that gives it one owner |
+| Name                 | What it is                                                                |
+| -------------------- | ------------------------------------------------------------------------- |
+| `genesis`            | The name of the store, the files, their bindings and what each first held |
+| `genesis.unfinished` | The same record while the creation has not finished                       |
+| `log`                | The runtime's log, with the lock that gives it one owner                  |
 
 - **Creating and opening are two calls.** Creating needs an empty directory. Opening creates no aperture, and refuses a directory without one.
 - **The genesis record is needed for recovery.** The log records changes. What they started from is only in the record.
@@ -49,11 +49,25 @@ fn start(
 - **The record's digest finds damage.** It does not stop somebody who can write to the directory. Protecting the directory is up to the host.
 - **One owner.** A second process is refused while the first has the log open, and the message names `WriterEpochLeaseUnavailable`.
 
+## Sessions
+
+A caller numbers its operations in a session, as [the contract](../../docs/topics/FileAperture.md#identity-and-retries) says. The log records that a session was opened, confirmed and closed, and each change is synced before the call returns.
+
+- **A session belongs to an authority.** It is the capability the aperture was opened with. The log and the session's identity name it by a digest. A caller that knows a session of another authority cannot propose in it, confirm it or close it, and is not told whether it exists. The aperture looks a session up under its own authority and never under the one an identity states, so a made-up identity reaches nothing.
+- **A store has a name.** The host gives `create` a `FileApertureIncarnation`, sixteen bytes that it gives no other store, such as random ones. It is part of every session identity, so two stores never issue the same one. It is kept in the `genesis` file and is no part of the genesis identity, the log or the worldline. A directory without one does not open.
+- **A copy has the same name.** So does a backup that is restored. Both copies can issue the same identity, and nothing here notices it. A log that was swapped for that of another store with the same genesis is not noticed either. Use one copy. [The WAL v2 proposal](../../docs/architecture/wal-v2-rfc.md) has a lineage for a store that could take the place of this name.
+- **Limits are per authority.** The host gives `FileSessionLimits` each time it opens the aperture. When an authority has as many sessions as its limit, its oldest unconfirmed one gives way, and a session of another authority never does. If all are confirmed, the answer is `NoRoom` with that limit.
+- **The log has one limit for all.** It holds 1024 live sessions of all authorities together. When it is full, `NoRoom` names 1024 and not the limit of the authority. That is the one answer in which the sessions of others show. At the default of 16, 64 authorities fill it. To free the sessions of an authority that is not used any more, open the aperture with its capability and close them.
+- **Acknowledgements are in memory.** A restart loses them. That decides nothing twice, because the log holds every operation. It costs room: the window starts at its beginning again, so a new operation past it gets `WindowFull` until the caller sends its next acknowledgement. That one can cover everything at once, and the aperture then looks at each operation it covers.
+- **Closing decides first.** An operation the log took and did not decide is decided before its session closes. If that fails, the session stays open and the answer is `NotRecorded`.
+
+After a close, an operation the log holds still gets its first receipt. One it does not hold is `OutcomeUnknown`, and is never decided.
+
 ## How a proposal is decided
 
-**Authority comes first.** The aperture is bound to the capability the host opened it with, and Echo's admission policy admits that one and no other. For each proposal the crate asks that policy whether it admits the capability the proposal claims. Echo's policy decides that, and this crate compares no capability itself. A proposal without authority is an attempt and not an operation. It gets `FileProposalError::Denied` before its site, its token, its session, its operation ID or its length is looked at. Nothing is submitted, no Tick runs, and neither the log nor the aperture keeps anything of it. The denial is one value for everything it can name. It says nothing about an earlier submission under the operation ID, which may have committed. Only the contract version is read earlier. The answers are equal, and the time they take may differ, because each has a digest of the proposed bytes.
+**Authority comes first.** The aperture is bound to the capability the host opened it with, and Echo's admission policy admits that one and no other. For each proposal the crate asks that policy whether it admits the capability the proposal claims. The session has to be of that authority too. Echo's policy decides that, and this crate compares no capability itself. A proposal without authority is an attempt and not an operation. It gets `FileProposalError::Denied` before its site, its token, its session, its operation ID or its length is looked at. Nothing is submitted, no Tick runs, and neither the log nor the aperture keeps anything of it. The denial is one value for everything it can name. It says nothing about an earlier submission under the operation ID, which may have committed. Only the contract version is read earlier. The answers are equal, and the time they take may differ, because each has a digest of the proposed bytes.
 
-**Then the operation.** One the log holds gets the decision it first got, also when its site is no longer bound. A new one is submitted to the runtime, and one Tick decides it. A read issued its basis token and kept what the runtime needs to know about that read, so the runtime finds out whether the site was written since.
+**Then the session and the operation.** A new operation needs a confirmed session of this store and a place in its window. What a proposal acknowledges has to be decided. An operation the log holds gets the decision it first got, also when its site is no longer bound. A new one is submitted to the runtime, and one Tick decides it. A read issued its basis token and kept what the runtime needs to know about that read, so the runtime finds out whether the site was written since.
 
 **A refusal is submitted too.** For a site that is not bound, or a token of no read of the site this aperture knows, there is no basis to submit. The request then states that there is none, and the runtime refuses it at admission. So the log holds the refusal with the refused bytes, at most `MAX_CONTENT_BYTES` of them, and the operation gets the same receipt after a restart. The worldline does not advance.
 
@@ -69,14 +83,13 @@ When a Tick fails, its proposal stays in the log undecided. The next proposal is
 | Refused it for a reason that is not the caller's       | `InfrastructureFailure`, and the site is as it was                                           |
 | Failed after it may have logged the proposal           | `IndeterminateSettlement`                                                                    |
 
-Four proposals are answered and not submitted: one in another contract version, one without authority, one under an operation ID the log holds with other input, and one with content above `MAX_CONTENT_BYTES`.
+These proposals are answered and not submitted: one in another contract version, one without authority or in a session of another, one with content above `MAX_CONTENT_BYTES`, one that acknowledges what was not decided, one in a session that was never issued or never confirmed, one under an operation ID the log holds with other input, one past the window, and a new one in a session that is closed or of another store.
 
 ## What is missing
 
 The tasks are part of flyingrobots/echo#1752.
 
-- **Sessions.** An operation's session is part of its identity and nobody checks who issued it. So `FileAperture` is not implemented, and the contract's shared cases do not run here.
-- **Authority to read.** A read asks for none, flyingrobots/echo#1798. So any caller that holds the aperture can still learn from a read whether a site is bound.
+- **Authority to read.** A read asks for none, flyingrobots/echo#1798. So any caller that holds the aperture can still learn from a read whether a site is bound. The four shared cases about it are skipped here, and `tests/conformance_tests.rs` names them.
 - **Ending a binding.** Nothing here ends one.
-- **After a storage failure** an operation that this host no longer shows can be in the log. The crate does not say so yet.
+- **After a storage failure** an operation that this host no longer shows can be in the log. The crate does not say so yet, flyingrobots/echo#1797. A change to a session that failed is `NotRecorded`, whether or not a later opening finds it.
 - **Tokens grow.** Each read at a new coordinate keeps a token for as long as the aperture is open.

@@ -962,6 +962,10 @@ fn the_rules_table_names_every_case_and_nothing_that_does_not_exist() {
             include_str!("../../echo-file-aperture-runtime/tests/runtime_tests.rs"),
         ),
         (
+            "crates/echo-file-aperture-runtime/tests/session_tests.rs",
+            include_str!("../../echo-file-aperture-runtime/tests/session_tests.rs"),
+        ),
+        (
             "crates/echo-file-aperture-runtime/src/aperture/shared_tick_tests.rs",
             include_str!("../../echo-file-aperture-runtime/src/aperture/shared_tick_tests.rs"),
         ),

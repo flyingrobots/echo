@@ -4,13 +4,13 @@
 //! The runtime's read of one node under a grant, as a downstream host.
 //!
 //! This is the part of the contract's "Authority to read" that Echo decides:
-//! `TrustedRuntimeHost::read_atom_under_grant` and the question
-//! `admits_authority_grant`, used with `trusted_runtime` alone. The binding's
+//! `TrustedRuntimeHost::read_atom_under_grant`, `discover_node_under_grant` and
+//! the question `admits_authority_grant`, used with `trusted_runtime` alone. The binding's
 //! own `projection` does not use them and still names no authority.
 
 use warp_core::{
-    EchoBoundedReadCapabilityV1, EchoOperationObstructionKindV1, GrantedAtomReadError, Hash,
-    MAX_GRANTED_ATOM_READ_BYTES,
+    EchoBoundedReadCapabilityV1, EchoOperationObstructionKindV1, GrantedAtomReadError,
+    GrantedDiscoveryError, GrantedNodePresence, Hash, MAX_GRANTED_ATOM_READ_BYTES,
 };
 
 use crate::support::{
@@ -149,6 +149,38 @@ fn a_read_runs_no_tick_writes_nothing_and_moves_nothing() {
     aperture.tick();
     assert!(matches!(aperture.outcome(&waiting), Retained::Committed(_)));
     assert!(aperture.everything_held() != before, "a Tick leaves one");
+}
+
+/// The two authorities at one mount: what is there is told without its
+/// content, and what is not there without the authority to read it. Every
+/// other path gets one denial. No answer leaves a trace.
+#[test]
+fn a_grant_to_discover_tells_what_is_there_and_leaves_no_trace() {
+    let mut aperture = mount();
+    let discover = [EchoBoundedReadCapabilityV1::Discover];
+    let grant = aperture.install_read_grant(&discover, &[README, NO_FILE]);
+    let before = aperture.everything_held();
+
+    let present = aperture.discover_under(&grant, README).expect("an answer");
+    assert!(matches!(
+        present.presence,
+        GrantedNodePresence::Present { .. }
+    ));
+    let absent = aperture.discover_under(&grant, NO_FILE).expect("an answer");
+    assert!(matches!(
+        absent.presence,
+        GrantedNodePresence::Absent { .. }
+    ));
+    let content = denial(&aperture, &grant, README);
+    assert_eq!(content, denial(&aperture, &grant, NO_FILE));
+
+    let withheld = [MAIN, "/not-listed-either"].map(|path| {
+        let error = aperture.discover_under(&grant, path).expect_err("a denial");
+        assert!(matches!(error, GrantedDiscoveryError::Denied), "{error:?}");
+        format!("{error:?}: {error}")
+    });
+    assert_eq!(withheld[0], withheld[1]);
+    assert!(aperture.everything_held() == before, "a read left a trace");
 }
 
 /// A grant is host policy and not in the log, so the next host installs it

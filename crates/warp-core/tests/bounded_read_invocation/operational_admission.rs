@@ -313,6 +313,23 @@ fn aperture_refusal_without_read_capability_is_refused_at_public_admission() {
     assert_eq!(submit_with_grant(&c_prime), unauthorized());
 }
 
+/// No combination of labels stands in for the authorized aperture, and the
+/// refusal is the same under each (the amendment of C009, flyingrobots/echo#1794).
+#[test]
+fn an_unauthorized_aperture_gets_one_refusal_under_every_combination_of_labels() {
+    use EchoBoundedReadCapabilityV1::{Discover, ReadAtoms};
+    for capabilities in [
+        vec![],
+        vec![Discover],
+        vec![ReadAtoms],
+        vec![Discover, ReadAtoms],
+    ] {
+        let elsewhere = nodes_on(host_worldline(), vec![aperture_key(0x31, 0x43)]);
+        let grant = EchoBoundedReadGrantV1::new(capabilities, vec![elsewhere]).unwrap();
+        assert_eq!(submit_with_grant(&grant), unauthorized(), "{grant:?}");
+    }
+}
+
 /// C009 Table 61, grant A and grant A′ (whole worldline): admitted.
 #[test]
 fn authorized_and_whole_worldline_grants_admit() {

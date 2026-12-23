@@ -66,7 +66,7 @@ pub struct GrantedAtomRead {
 
 /// Why a read under a grant returned no atom.
 ///
-/// It never says that a node exists or does not, whatever else the grant holds.
+/// It never says that a node does not exist, whatever else the grant holds.
 /// [`TrustedRuntimeHost::discover_node_under_grant`] says that, to a caller
 /// whose grant holds [`EchoBoundedReadCapabilityV1::Discover`].
 #[derive(Debug, Error)]

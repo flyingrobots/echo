@@ -998,7 +998,7 @@ Ruled on flyingrobots/echo#1296 without counsel; codex re-review queued.
 
 ## Owner amendment of 2026-12-23: C009, the label `Discover`
 
-Ruled by the owner on 2026-12-23, when he accepted [the design for naming files](file-names.md) under flyingrobots/echo#1770. It amends G2, which Claude ruled under the owner's delegation. Not implemented.
+Ruled by the owner on 2026-12-23, when he accepted [the design for naming files](file-names.md) under flyingrobots/echo#1770. It amends G2, which Claude ruled under the owner's delegation. Implemented by flyingrobots/echo#1794.
 
 The owner's words: "Explicitly amend C009 and preserve the meaning and identity of existing grants."
 

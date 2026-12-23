@@ -2990,7 +2990,7 @@ _Table 56e. The outcome at the compiler, the four Echo consumers (the lowerer, t
 
 1. C006's owner item 1 stays open: a grant without the read capability is evaluated and its violation aborts its peers' settlement unit under O10.
 2. `authority_grant_identity` is derived differently by kind: opaque for `FixedOperation`, the grant document's identity for `BoundedRead`. This is a kind-dependent invariant, not a second encoding.
-3. The limits (64 worldlines, 65,536 node keys, at most 5,574,796 encoded bytes) are policy choices, not derived quantities.
+3. The limits (64 worldlines, 65,536 node keys, at most 5,574,796 encoded bytes, and 5,574,805 since [the amendment](#amendment-of-2026-12-23-the-label-discover)) are policy choices, not derived quantities.
 4. Immediate revocation is not provided; requiring it would reopen this ruling.
 5. The specification rule for the typed read's capability belongs to flyingrobots/amblicit#382.
 
@@ -3035,11 +3035,11 @@ _Table 58. An authorization map. A map with both `nodes` and `whole_worldline`, 
 | ----------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `ReadAtoms` | `Capability::ReadAtoms` (oracle `context.rs:13-20`) | A plan with a typed atom read (oracle `static_bound.rs:158-159`), the one read of the v0 subset and of the retained package |
 
-_Table 59. The capability vocabulary of the current grant format. The oracle's `ReadSlots` and `WriteSlots` are not represented: the oracle requires them for slot reads, absence checks and writes (oracle `static_bound.rs:152-157`), and C006 installs a `BoundedRead` only with node-atom reads (C006, installation rule 4). A later format that needs them replaces this vocabulary in the one current decoder. Amended by the owner on 2026-12-23: [`Discover` becomes a second label](#amendment-of-2026-12-23-the-label-discover), which also changes the limits and the decoding below. Not implemented._
+_Table 59. The capability vocabulary of the current grant format. The oracle's `ReadSlots` and `WriteSlots` are not represented: the oracle requires them for slot reads, absence checks and writes (oracle `static_bound.rs:152-157`), and C006 installs a `BoundedRead` only with node-atom reads (C006, installation rule 4). A later format that needs them replaces this vocabulary in the one current decoder. Amended by the owner on 2026-12-23: [`Discover` is a second label](#amendment-of-2026-12-23-the-label-discover), which also changes the limits and the decoding below. It has no counterpart in the oracle, and no plan needs it._
 
 **Limits.** The limits are policy choices, not derived quantities. The aggregate of 65,536 node keys equals the aperture limit (`edict_read/view.rs:11`; C006), so every aperture the decoder accepts can be authorized explicitly on one worldline, and no more. The 64-entry limit caps the per-worldline overhead; no requirement for more worldlines per grant was found. The largest encoded grant is 5,574,796 bytes: one explicit entry of 65,536 keys and 63 whole-worldline entries, computed as 82 (the outer map: a one-byte map header, the `schema` key 7 and its value 28, the `capabilities` key 13 with a one-byte array header and the label `ReadAtoms` 10, and the `read_authorizations` key 20 with a two-byte array header) + 59 (the explicit entry's map, `worldline_id`, `nodes` key and a five-byte array header) + 65,536 × 85 (a node map: one-byte header, two keys of 8 bytes, two 34-byte values) + 63 × 65 (a whole-worldline map: header, `worldline_id` 13 + 34, `whole_worldline` 16, `true` 1). Sixty-four explicit entries of 1,024 keys each total 5,574,290 bytes, which is smaller.
 
-**Decoding.** The decoder must enforce each cardinality before it allocates for the elements: an array header announcing more than 64 authorizations, more than one capability label, or a `nodes` count that would take the running total past 65,536 is refused from its header.
+**Decoding.** The decoder must enforce each cardinality before it allocates for the elements: an array header announcing more than 64 authorizations, more than one capability label (more than two since [the amendment](#amendment-of-2026-12-23-the-label-discover)), or a `nodes` count that would take the running total past 65,536 is refused from its header.
 
 ### Installation, consistency and revocation
 
@@ -3157,15 +3157,17 @@ The work is not free: the grant structure, the paired installer, the worldline p
 
 ### Amendment of 2026-12-23: the label `Discover`
 
-The owner amended ruling C009 on 2026-12-23, with [the design for naming files](file-names.md): "Explicitly amend C009 and preserve the meaning and identity of existing grants." **It is not implemented.** Until it is, the text above describes the format in full.
+The owner amended ruling C009 on 2026-12-23, with [the design for naming files](file-names.md): "Explicitly amend C009 and preserve the meaning and identity of existing grants." It is implemented since flyingrobots/echo#1794. Where the text above speaks of one label, this section replaces it.
 
-- **The label.** `Discover` becomes the second label of Table 59, in the present format. The `schema` text, the identity domain, the field set and the key order do not change.
+- **The label.** `Discover` is the second label of Table 59, in the present format. The `schema` text, the identity domain, the field set and the key order do not change.
 - **What each gives,** within the grant's authorized aperture. `Discover`: whether a node is present or absent. `ReadAtoms`: a node's content. Neither implies the other. Both labels give both. `[]` gives neither.
 - **Existing grants** keep their bytes, their identity and their meaning. One with `["ReadAtoms"]` gives content as before, and a read of an absent node under it stays a denial. One with `[]` still confers nothing.
-- **Order.** The array stays strictly ascending by bytes, so both labels are written `["Discover", "ReadAtoms"]`. The reverse order is refused.
-- **Limits.** The array holds at most two labels, and a header that announces more is refused before anything is allocated. The label takes 9 bytes, so the largest encoded grant grows from 5,574,796 to 5,574,805 bytes.
+- **Order.** The array stays strictly ascending by bytes, so both labels are written `["Discover", "ReadAtoms"]`. The reverse order and a label that is there twice are refused.
+- **Limits.** The array holds at most two labels, and a header that announces more is refused before anything is allocated. The label takes 9 bytes, so the largest encoded grant grew from 5,574,796 to 5,574,805 bytes.
 - **Older hosts** refuse a grant with the new label, as they refuse any label they do not know. A log that holds such a grant needs a host that knows it.
-- **`BoundedRead` invocations** still need `ReadAtoms` for a typed atom read. `Discover` does not satisfy that.
+- **`BoundedRead` invocations** still need `ReadAtoms` for a typed atom read. `Discover` does not satisfy that, and beside `ReadAtoms` it changes nothing for them. The aperture check does not look at it.
+
+The tests are `crates/warp-core/tests/bounded_read_invocation/grant_decoding.rs`, which pins the bytes and the identity of a grant without labels and of one with `ReadAtoms`, `an_unauthorized_aperture_gets_one_refusal_under_every_combination_of_labels` in `operational_admission.rs` beside it, and `crates/warp-core/tests/executable_operation_pipeline/bounded_read_discover_grant.rs`.
 
 ### The direct read of one atom
 
@@ -3182,6 +3184,29 @@ Two answers differ from the bounded read's on purpose. A missing `ReadAtoms` is 
 **What it answers from.** The direct read answers from the state this host has applied. It does not ask whether the log is usable, so it still works after the log failed, and it is no evidence of how a failed Tick was settled. When the sync of a commit marker fails, the live host takes the Tick back and answers with the old bytes. The next host on the log can find that commit and answer with the new ones.
 
 **What it costs.** Naming the basis needs the state root. A state that retains the root of its last commit gives it without hashing. Without one, as at genesis, every authorized direct read hashes the reachable state, also one that is then answered as denied or too large. A read without authority never does.
+
+### The direct read of one node's presence
+
+This is what the label `Discover` is read by. It was added for flyingrobots/echo#1794, beside [the direct read of one atom](#the-direct-read-of-one-atom).
+
+`TrustedRuntimeHost::discover_node_under_grant` says whether one node is present or absent at the frontier of a writer head's worldline. It takes the grant and checks it as the read of an atom does, and the grant must hold `Discover` where that one needs `ReadAtoms`. What the two give under each grant, for a node the grant covers:
+
+| `capabilities`              | Discovery, node present  | Discovery, node absent               | Atom read, atom there | Atom read, node absent or without an atom |
+| --------------------------- | ------------------------ | ------------------------------------ | --------------------- | ----------------------------------------- |
+| `[]`                        | `Denied`                 | `Denied`                             | `Denied`              | `Denied`                                  |
+| `["Discover"]`              | Present, the node's type | Absent, and the basis for a creation | `Denied`              | `Denied`                                  |
+| `["ReadAtoms"]`             | `Denied`                 | `Denied`                             | The atom              | `Denied`                                  |
+| `["Discover", "ReadAtoms"]` | Present, the node's type | Absent, and the basis for a creation | The atom              | `Denied`                                  |
+
+For a node outside the grant, each of the two reads has one denial, the same under all four and whether or not the node exists. The atom read answers as it did before the label existed. A holder of both labels that is denied an atom asks the discovery why. Both answer from the state the host holds, so between two calls without a Tick nothing changes.
+
+- **What a present node shows.** Its type and nothing of what it holds: not whether it has an atom, nor of which type or length. No basis comes with it, because the basis of a compare-and-set is a digest over the atom, and a caller could check a guess of the content by it.
+- **What an absence shows.** The basis a create-if-absent of that node is made on. It is current for as long as [the basis of a read](#the-direct-read-of-one-atom) would be, so for a node of the root warp it survives commits that do not write the node. Once the node was created, the Action is obstructed with `BasisChanged`. The basis also names the frontier's commit and state root, which are digests over more than the node and change with every commit. A host should therefore keep the basis and give its caller a token for it.
+- **An absent node that cannot be created.** An attachment without its node is no node. The answer is absent, the basis names that occupancy, and a creation is obstructed with `PreconditionMismatch`. A node of a warp that does not exist is absent too, and a creation of it is obstructed with `FootprintViolation`.
+- **What it does not protect.** The grant decides what the two reads say, and not what an operation's outcome says. A `FixedOperation` treats the grant's identity as opaque. So a caller that may submit a creation can learn from its outcome whether the node was there, also without `Discover`. A host that submits for a caller has to decide first whether that caller may discover.
+- **Failure and cost.** An authorized discovery resolves the frontier before it looks at the node, so a failure of the runtime and the hashing done do not depend on whether the node is there. A denied one looks at no state.
+
+The tests are `crates/warp-core/src/trusted_runtime_host/granted_read_tests/discovery.rs`, and `tests/file-aperture-host-consumer/granted_read.rs` for a host with `trusted_runtime` alone.
 
 ## Coverage of a bounded read's atom dependencies (ruling C014)
 

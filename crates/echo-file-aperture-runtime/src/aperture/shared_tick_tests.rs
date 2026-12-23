@@ -2,8 +2,9 @@
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 
 //! What a proposal gets that was accepted and not decided when the process
-//! stopped, and what two proposals of one Tick get. No public call leaves a
-//! proposal undecided, so these tests submit one by hand.
+//! stopped or its Tick failed, and what two proposals of one Tick get. A
+//! public call leaves a proposal undecided only when its Tick fails, so these
+//! tests submit one by hand.
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,

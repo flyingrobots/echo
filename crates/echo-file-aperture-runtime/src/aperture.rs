@@ -198,7 +198,8 @@ impl RuntimeFileAperture {
 
     /// Decides a proposal to replace a site's content.
     ///
-    /// It submits the proposal and runs one Tick. An operation the log holds
+    /// It submits the proposal and runs one Tick. When an earlier Tick failed,
+    /// it first decides the proposal of that one. An operation the log holds
     /// is not submitted again. It gets the decision it first got.
     ///
     /// The session a proposal names is part of its identity and is not

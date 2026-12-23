@@ -36,7 +36,7 @@ pub enum FileDiscoveryError {
     /// The caller may not discover the site.
     ///
     /// It is one value with nothing in it, so it is the same for a site that
-    /// is there and for one that is not. It is not evidence of either.
+    /// is there and for one that is not.
     #[error("the request was denied")]
     Denied,
     /// Nothing is there, and the caller has the authority to be told so.
@@ -52,7 +52,7 @@ pub enum FileDiscoveryError {
     /// [`FileDiscoveryError::Denied`] and never this.
     #[error("storage failed before the file site was resolved: {detail}")]
     StorageFailed {
-        /// What failed.
+        /// What failed. It names neither the site nor whether it is bound.
         detail: String,
     },
 }
@@ -66,6 +66,12 @@ pub enum FileReadError {
     /// It is one value with nothing in it, so it is the same for a site that
     /// is there and for one that is not. A caller that may read content and
     /// may not discover gets it for a site that is absent.
+    ///
+    /// The value does not say which of these it was. What a caller knows of
+    /// its own grant can: one that knows that the grant covers the site and
+    /// lets it read content can infer that nothing it could read is there.
+    /// That follows from the owner's ruling, under which such a caller gets
+    /// the content of a file that is there and is told of no absence.
     #[error("the request was denied")]
     Denied,
     /// A file is there, which the caller may discover, and the caller may not
@@ -79,14 +85,15 @@ pub enum FileReadError {
     #[error("the file site is unresolved: {0}")]
     Unresolved(FileBindingFailure),
     /// Storage failed before the aperture had the answer this caller may have.
-    /// It says nothing of what the site holds.
     ///
     /// A caller without authority is told [`FileReadError::Denied`] and never
     /// this. So is one that may read content and not discover, when the
-    /// aperture knows that the site is absent.
+    /// aperture knows that the site is absent. That caller can therefore tell
+    /// from this error that the aperture did not know the site to be absent:
+    /// a file is there, or the failure kept the aperture from knowing.
     #[error("storage failed before the file was read: {detail}")]
     StorageFailed {
-        /// What failed. It does not say that the site is absent.
+        /// What failed. It names neither the site nor whether it is bound.
         detail: String,
     },
 }

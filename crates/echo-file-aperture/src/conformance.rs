@@ -19,10 +19,17 @@
 //!
 //! What a policy decides about a read is here, and an implementation that
 //! enforces none has no aperture to run those cases on:
-//! [`Subject::open_granted`]. What a policy decides about a proposal is not
-//! here, and neither is what needs a restart, a storage failure, a second
-//! host change or two proposals settled in one step. An implementation that
-//! has those tests them itself.
+//! [`Subject::open_granted`]. [`skipped`] names those it did not run.
+//!
+//! Those cases ask about a file that is held and one that is not bound. A
+//! [`CaseFile`] has one binding and content, so no case has a site with more
+//! than one binding, or with a binding to a causal site that holds nothing.
+//! An implementation with a policy that can have such sites tests itself
+//! that only a caller that may discover one is told of it.
+//!
+//! What a policy decides about a proposal is not here, and neither is what
+//! needs a restart, a storage failure, a second host change or two proposals
+//! settled in one step. An implementation that has those tests them itself.
 
 use std::error::Error;
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -83,7 +90,9 @@ pub trait Subject {
     ///
     /// `None` says that the implementation enforces no policy on a read. It
     /// is then held to the answers of one that does not: a site it does not
-    /// hold is unresolved, and never absent.
+    /// hold is unresolved, and never absent. The cases about authority to
+    /// read then count as passed and were not run, which [`skipped`] shows.
+    /// An implementation that enforces a policy never returns `None`.
     ///
     /// # Errors
     ///
@@ -134,6 +143,31 @@ pub fn failures<S: Subject>(subject: &S) -> Vec<(&'static str, String)> {
             Some((case.name(), failure.to_string()))
         })
         .collect()
+}
+
+/// The cases about authority to read, in the order of [`cases`].
+const ABOUT_AUTHORITY_TO_READ: [&str; 4] = [
+    "a_read_without_authority_gets_one_denial_whether_or_not_the_site_is_there",
+    "a_caller_that_may_only_discover_is_told_what_is_there_and_no_content",
+    "a_caller_that_may_only_read_content_is_told_of_no_absence",
+    "a_caller_that_may_discover_and_read_is_told_both",
+];
+
+/// The names of the cases that [`failures`] counts as passed without having
+/// run them, because [`Subject::open_granted`] returned `None`.
+///
+/// An implementation that enforces a policy on reads expects this to be
+/// empty, beside [`failures`]. Otherwise one that returned `None` by mistake
+/// would pass, and nothing would show that its policy was never looked at.
+///
+/// # Errors
+///
+/// Returns why the aperture could not be opened.
+pub fn skipped<S: Subject>(subject: &S) -> Result<Vec<&'static str>, Box<dyn Error>> {
+    Ok(match granted(subject, false, false, &[])? {
+        Some(_) => Vec::new(),
+        None => ABOUT_AUTHORITY_TO_READ.to_vec(),
+    })
 }
 
 macro_rules! cases {

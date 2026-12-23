@@ -49,7 +49,7 @@
 //!
 //! A caller of [`FileAperture`] that gets no reading is told why in a
 //! [`FileReadError`], and one that gets no causal site in a
-//! [`FileDiscoveryError`]. A denial in either says nothing of the site it
+//! [`FileDiscoveryError`]. A denial in either carries nothing of the site it
 //! was asked about.
 //!
 //! [`FileAperture`] is the part of the contract a reader and a writer use,

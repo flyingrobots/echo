@@ -73,6 +73,15 @@ fn contents(directory: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     found
 }
 
+/// A directory of this test's own. Several tests build the same log, and each
+/// can run in a process of its own, where the counter behind the shared helper
+/// starts again. So the name of the test is part of the directory's name.
+fn temp_wal_dir(label: &str) -> PathBuf {
+    let thread = std::thread::current();
+    let test = must_some(thread.name().and_then(|name| name.rsplit("::").next()));
+    super::temp_wal_dir(&format!("{test}-{label}"))
+}
+
 /// A log directory that holds `segments` and nothing else.
 fn log_of(label: &str, segments: &[&[u8]]) -> PathBuf {
     let root = temp_wal_dir(label);
@@ -463,9 +472,16 @@ fn a_write_torn_at_any_byte_is_recovered_and_its_bytes_are_kept() {
     };
     // Each recovery waits for storage several times, so they share the wait.
     let cuts: Vec<_> = (first_commit.end..whole.len()).collect();
+    // They bear the name of the test, for the names of their directories.
+    let test = std::thread::current();
+    let name = must_some(test.name());
     std::thread::scope(|scope| {
         for some in cuts.chunks(cuts.len().div_ceil(16)) {
-            scope.spawn(|| some.iter().copied().for_each(&recover_cut));
+            must_ok(
+                std::thread::Builder::new()
+                    .name(name.to_owned())
+                    .spawn_scoped(scope, || some.iter().copied().for_each(&recover_cut)),
+            );
         }
     });
 }

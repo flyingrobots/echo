@@ -5,9 +5,9 @@
 //! file-aperture contract.
 //!
 //! These tests pass while a disagreement exists. Each one says what the
-//! contract intends and pins what happens instead. The first two follow the
-//! owner's ruling on flyingrobots/echo#719 and are disagreements in the
-//! runtime. The third follows the ruling quoted on flyingrobots/echo#1752
+//! contract intends and pins what happens instead. The first follows the
+//! owner's ruling on flyingrobots/echo#719 and is a disagreement in the
+//! runtime. The second follows the ruling quoted on flyingrobots/echo#1752
 //! and is a disagreement in this binding. When the runtime or the binding
 //! changes, the test for that disagreement fails. It is then rewritten as a
 //! conformance test or deleted. It is never adjusted to keep passing.
@@ -17,59 +17,9 @@ use echo_file_aperture::{
 };
 
 use crate::support::{
-    mount, proposal, reference, site, ungranted, Retained, BASIS_CHANGED, NOTES, POLICY_DENIED,
-    README, README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
+    mount, proposal, reference, site, ungranted, Retained, NOTES, POLICY_DENIED, README,
+    README_AT_GENESIS, UNKNOWN_BASIS, UNRESOLVED_SITE,
 };
-
-/// Intended: a valid proposal whose bytes equal the current content is
-/// `Unchanged`, and it leaves a competing writer's valid basis valid.
-///
-/// The reference does that. The runtime commits the proposal as a Tick whose
-/// state root does not move, and counts the site as written: the binding
-/// answers `Committed`, and the competing writer's basis is then stale.
-/// Closing this needs a runtime change, not a comparison in the binding
-/// before it submits.
-#[test]
-fn a_valid_identical_write_commits_and_stales_a_competing_basis() {
-    let (mut reference, readme, reference_basis) = reference();
-    let unchanged = reference
-        .propose_content(proposal(readme, reference_basis, README_AT_GENESIS))
-        .expect("decided");
-    let FileContentDecision::Unchanged { projection } = &unchanged.decision else {
-        panic!("the reference answers Unchanged, got {unchanged:?}");
-    };
-    assert_eq!(projection.basis, reference_basis);
-    let edited = reference
-        .propose_content(proposal(readme, reference_basis, b"edited\n"))
-        .expect("decided");
-    assert!(
-        matches!(edited.decision, FileContentDecision::Committed { .. }),
-        "the reference still accepts the basis: {edited:?}"
-    );
-
-    let mut runtime = mount();
-    let writer = runtime.projection(readme).expect("projection");
-    let identical = runtime.propose_content(&proposal(readme, writer.basis, README_AT_GENESIS));
-    assert!(
-        matches!(
-            identical.receipt.decision,
-            FileContentDecision::Committed { .. }
-        ),
-        "the binding reports the runtime's commit: {identical:?}"
-    );
-    let evidence = identical.evidence().expect("the runtime's commit facts");
-    assert_eq!(evidence.state_root_after, evidence.state_root_before);
-    assert_eq!(evidence.tick_after, 1, "a Tick was committed all the same");
-
-    // The competing writer read at the same coordinate and holds the same
-    // token. The runtime now refuses it.
-    assert_eq!(
-        runtime
-            .propose_content(&proposal(readme, writer.basis, b"edited\n"))
-            .refusal(),
-        BASIS_CHANGED
-    );
-}
 
 /// Intended: two logical operations are two operations, and every staged
 /// proposal on a stale basis is obstructed, including one whose bytes equal

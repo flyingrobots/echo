@@ -591,17 +591,28 @@ fn prepare_anchored(
             if !budget_meter.charge(1, 0, write_bytes) {
                 return Err(Cause::BudgetExhausted);
             }
-            actual_footprint.a_write.insert(slot);
-            (
-                vec![SlotId::Attachment(slot)],
-                vec![WarpOp::SetAttachment {
-                    key: slot,
-                    value: Some(AttachmentValue::Atom(AtomPayload::new(
-                        required_attachment_type,
-                        Bytes::from(admitted.invocation.replacement_bytes.clone()),
-                    ))),
-                }],
-            )
+            if atom.bytes.as_ref() == admitted.invocation.replacement_bytes.as_slice() {
+                // The attachment already holds the replacement, so the
+                // operation only reads it. Declaring the write anyway would
+                // count the slot as written and make every other basis for
+                // it stale. The budget is charged as for a write, so the
+                // cost does not tell whether the value was the same.
+                // It is the only write this program declares.
+                declared_footprint.a_write = crate::AttachmentSet::default();
+                (Vec::new(), Vec::new())
+            } else {
+                actual_footprint.a_write.insert(slot);
+                (
+                    vec![SlotId::Attachment(slot)],
+                    vec![WarpOp::SetAttachment {
+                        key: slot,
+                        value: Some(AttachmentValue::Atom(AtomPayload::new(
+                            required_attachment_type,
+                            Bytes::from(admitted.invocation.replacement_bytes.clone()),
+                        ))),
+                    }],
+                )
+            }
         }
     };
     let consumed_budget = budget_meter.consumed();

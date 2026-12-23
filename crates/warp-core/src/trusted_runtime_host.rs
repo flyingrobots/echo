@@ -5694,6 +5694,16 @@ fn operation_patch_scope_v1(
                 }
                 Some(node)
             }
+            // The replacement equalled the value, so nothing was written and
+            // the reads alone name the target.
+            [] if patch.out_slots.is_empty() => {
+                let node = patch.in_slots.iter().find_map(|slot| match slot {
+                    crate::SlotId::Node(node) => Some(*node),
+                    _ => None,
+                })?;
+                operation_patch_inputs_match_v1(patch, node, crate::AttachmentKey::node_alpha(node))
+                    .then_some(node)
+            }
             _ => None,
         },
         crate::EchoOperationProgram::AnchoredNodeAttachmentCreateIfAbsent {
@@ -5851,15 +5861,50 @@ fn operation_tick_scope_in_parent_state_v1(
     .then_some(expected_scope)
 }
 
+/// Whether the parent state has what the operation's receipt says it was
+/// prepared on.
+///
+/// A compare-and-set names the value it replaced, so the parent has to hold
+/// a node and an atom of the program's types with that value. The patch has
+/// no operation exactly when the replacement equalled it. Replaying an empty
+/// patch would show none of this.
 fn operation_application_basis_matches_scope_v1(
     program: &crate::EchoOperationProgram,
     node: crate::NodeKey,
     application_basis: EchoOperationApplicationBasisV1,
+    patch: &crate::WorldlineTickPatchV1,
+    parent_state: &crate::WorldlineState,
 ) -> bool {
     match program {
         crate::EchoOperationProgram::EdictEffect(_)
         | crate::EchoOperationProgram::BoundedRead(_) => false,
-        crate::EchoOperationProgram::AnchoredNodeAttachmentCompareAndSet { .. } => true,
+        crate::EchoOperationProgram::AnchoredNodeAttachmentCompareAndSet {
+            required_node_type,
+            required_attachment_type,
+            ..
+        } => {
+            let Some(store) = parent_state.store(&node.warp_id) else {
+                return false;
+            };
+            let held = store.node_attachment(&node.local_id);
+            let Some(crate::AttachmentValue::Atom(atom)) = held else {
+                return false;
+            };
+            let writes_the_held_value = patch.ops.iter().any(|op| {
+                matches!(op, crate::WarpOp::SetAttachment { value, .. } if value.as_ref() == held)
+            });
+            store
+                .node(&node.local_id)
+                .is_some_and(|record| record.ty == *required_node_type)
+                && atom.type_id == *required_attachment_type
+                && application_basis
+                    == crate::echo_operation_anchored_node_application_basis_v1(
+                        node,
+                        atom.type_id,
+                        &atom.bytes,
+                    )
+                && !writes_the_held_value
+        }
         crate::EchoOperationProgram::AnchoredNodeAttachmentCreateIfAbsent { .. } => {
             application_basis
                 == crate::echo_operation_anchored_node_absent_application_basis_v1(node)
@@ -6161,6 +6206,8 @@ fn validate_recovered_echo_operation_parent_states(
                                 installed.program(),
                                 node,
                                 basis.application_basis(),
+                                patch,
+                                parent_state,
                             )
                         });
                         parent_state.state_root() == basis.state_root() && application_basis_matches
@@ -11173,12 +11220,16 @@ pub(crate) mod tests {
             &installed_program,
             node,
             crate::echo_operation_anchored_node_absent_application_basis_v1(node),
+            &patch,
+            &parent_state,
         ));
         assert!(
             !operation_application_basis_matches_scope_v1(
                 &installed_program,
                 node,
                 EchoOperationApplicationBasisV1::new([0x91; 32], [0x92; 32]),
+                &patch,
+                &parent_state,
             ),
             "creation recovery must bind the receipt to the canonical absence proposition"
         );
@@ -11440,6 +11491,68 @@ pub(crate) mod tests {
         );
     }
 
+    /// A compare-and-set has one patch for each outcome: empty when the
+    /// replacement equalled the value, and a write of another value when it
+    /// did not.
+    #[test]
+    fn operation_recovery_refuses_a_write_of_the_value_already_held() {
+        let warp_id = crate::make_warp_id("operation-recovery-held");
+        let root = crate::make_node_id("operation-recovery-held-root");
+        let node = crate::NodeKey {
+            warp_id,
+            local_id: root,
+        };
+        let node_type = crate::make_type_id("operation-recovery-node");
+        let atom_type = crate::make_type_id("operation-recovery-attachment");
+        let atom = |bytes: &'static [u8]| {
+            crate::AttachmentValue::Atom(crate::AtomPayload::new(
+                atom_type,
+                Bytes::from_static(bytes),
+            ))
+        };
+        let mut store = crate::GraphStore::new(warp_id);
+        store.insert_node(root, crate::NodeRecord { ty: node_type });
+        store.set_node_attachment(root, Some(atom(b"held")));
+        let parent = crate::WorldlineState::from_root_store(store, root)
+            .expect("the fixture state has one lawful root");
+        let slot = crate::AttachmentKey::node_alpha(node);
+        let accepts = |ops: Vec<crate::WarpOp>| {
+            let patch = crate::WorldlineTickPatchV1 {
+                header: crate::WorldlineTickHeaderV1 {
+                    commit_global_tick: GlobalTick::from_raw(1),
+                    policy_id: 7,
+                    rule_pack_id: [21; 32],
+                    plan_digest: [22; 32],
+                    decision_digest: [23; 32],
+                    rewrites_digest: [24; 32],
+                },
+                warp_id,
+                ops,
+                in_slots: vec![crate::SlotId::Node(node), crate::SlotId::Attachment(slot)],
+                out_slots: Vec::new(),
+                patch_digest: [25; 32],
+            };
+            operation_application_basis_matches_scope_v1(
+                &crate::EchoOperationProgram::anchored_node_attachment_compare_and_set(
+                    node_type, atom_type, 7,
+                ),
+                node,
+                crate::echo_operation_anchored_node_application_basis_v1(node, atom_type, b"held"),
+                &patch,
+                &parent,
+            )
+        };
+        let write = |bytes| {
+            vec![crate::WarpOp::SetAttachment {
+                key: slot,
+                value: Some(atom(bytes)),
+            }]
+        };
+        assert!(accepts(Vec::new()));
+        assert!(accepts(write(b"other")));
+        assert!(!accepts(write(b"held")));
+    }
+
     #[test]
     fn operation_recovery_requires_tick_scope_to_bind_the_patch_target() {
         let node = crate::NodeKey {
@@ -11523,6 +11636,44 @@ pub(crate) mod tests {
             rule_id,
             &program,
         ));
+
+        // A replacement that equalled the value wrote nothing. Its reads
+        // name the target, and the Tick's scope still has to be that one.
+        let mut unchanged = patch;
+        unchanged.ops.clear();
+        assert!(
+            !operation_tick_binds_patch_v1(&valid, &unchanged, rule_id, &program),
+            "a patch cannot declare a write it does not make"
+        );
+        unchanged.out_slots.clear();
+        assert!(operation_tick_binds_patch_v1(
+            &valid, &unchanged, rule_id, &program,
+        ));
+        assert!(!operation_tick_binds_patch_v1(
+            &self_consistent_wrong_scope,
+            &unchanged,
+            rule_id,
+            &program,
+        ));
+        let mut without_its_value = unchanged.clone();
+        without_its_value
+            .in_slots
+            .retain(|slot| matches!(slot, crate::SlotId::Node(_)));
+        assert!(!operation_tick_binds_patch_v1(
+            &valid,
+            &without_its_value,
+            rule_id,
+            &program,
+        ));
+        let creation = crate::EchoOperationProgram::anchored_node_attachment_create_if_absent(
+            crate::make_type_id("operation-recovery-node"),
+            attachment_type,
+            7,
+        );
+        assert!(
+            !operation_tick_binds_patch_v1(&valid, &unchanged, rule_id, &creation),
+            "a creation always writes"
+        );
     }
 
     #[test]

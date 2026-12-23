@@ -273,24 +273,24 @@ pub enum RuntimeError {
     /// required to build a full persistence snapshot.
     #[error("witnessed intent submission envelope unavailable: {0:?}")]
     WitnessedSubmissionEnvelopeUnavailable(Hash),
-    /// A Continuum occurrence already admitted to this worldline was presented
-    /// again bound to different content, applied intent, or writer head.
+    /// An occurrence already admitted to this worldline was presented again
+    /// bound to different content, applied intent, or writer head.
     ///
-    /// Continuum's binding law makes the same occurrence key with different
-    /// bound content an occurrence conflict. Echo refuses it and keeps the
+    /// The binding law makes the same occurrence key with different bound
+    /// content an occurrence conflict. Echo refuses it and keeps the
     /// existing submission unchanged.
     #[error(
-        "continuum occurrence {occurrence_key_digest:?} on worldline {worldline_id:?} is already bound to submission {existing_submission_id:?}"
+        "occurrence {occurrence_key_digest:?} on worldline {worldline_id:?} is already bound to submission {existing_submission_id:?}"
     )]
-    ContinuumOccurrenceConflict {
+    OccurrenceConflict {
         /// Worldline whose admitted history already holds the occurrence.
         worldline_id: WorldlineId,
-        /// Continuum occurrence key digest.
+        /// Occurrence key digest.
         occurrence_key_digest: Hash,
         /// Submission the occurrence is already bound to.
         existing_submission_id: Hash,
     },
-    /// Echo cannot apply Continuum's occurrence binding law on this worldline
+    /// Echo cannot apply the occurrence binding law on this worldline
     /// because a witnessed submission there lacks its retained envelope.
     ///
     /// Record-only replay restores submissions without envelope material, so
@@ -298,9 +298,9 @@ pub enum RuntimeError {
     /// not an unused occurrence key: occurrence admission stays obstructed
     /// until the envelopes are restored.
     #[error(
-        "continuum occurrence coverage unavailable on worldline {worldline_id:?}: submission {submission_id:?} has no retained envelope"
+        "occurrence coverage unavailable on worldline {worldline_id:?}: submission {submission_id:?} has no retained envelope"
     )]
-    ContinuumOccurrenceCoverageUnavailable {
+    OccurrenceCoverageUnavailable {
         /// Worldline whose occurrence coverage is incomplete.
         worldline_id: WorldlineId,
         /// A witnessed submission on it without retained envelope material.
@@ -733,7 +733,7 @@ pub enum IntentSubmissionDisposition {
         /// identity can be derived from replayed committed state.
         submission_generation: IngressSubmissionGeneration,
     },
-    /// The Continuum occurrence is already present in the causal past this
+    /// The occurrence is already present in the causal past this
     /// worldline inherited at its fork basis.
     ///
     /// This is an idempotency result, not an admission: no submission is
@@ -923,7 +923,7 @@ pub enum IngressDisposition {
         /// identity can be derived from replayed committed state.
         submission_generation: IngressSubmissionGeneration,
     },
-    /// The Continuum occurrence is already present in the causal past this
+    /// The occurrence is already present in the causal past this
     /// worldline inherited at its fork basis.
     ///
     /// This is an idempotency result, not an admission: no submission is
@@ -1510,12 +1510,12 @@ pub struct WorldlineRuntime {
     /// Deterministic lookup from resolved semantic target and ingress id to
     /// witnessed submission id.
     submission_by_target: BTreeMap<(WriterHeadKey, Hash), Hash>,
-    /// Admission mapping from a Continuum occurrence, scoped to its target
+    /// Admission mapping from an occurrence, scoped to its target
     /// worldline, to the one witnessed submission that admits it.
     ///
     /// Derived from retained envelope material and rebuilt when submissions
     /// are restored. Submissions without an occurrence have no entry.
-    continuum_occurrence_bindings: BTreeMap<(WorldlineId, Hash), Hash>,
+    occurrence_bindings: BTreeMap<(WorldlineId, Hash), Hash>,
     /// Witnessed submissions, by worldline, whose envelope material is absent,
     /// so the occurrence mapping cannot be known complete on that worldline.
     submissions_without_envelope: BTreeSet<(WorldlineId, Hash)>,
@@ -1825,8 +1825,8 @@ impl WorldlineRuntime {
                 handle.head_key.worldline_id,
                 occurrence.occurrence_key_digest(),
             );
-            if self.continuum_occurrence_bindings.get(&key) == Some(&handle.submission_id) {
-                self.continuum_occurrence_bindings.remove(&key);
+            if self.occurrence_bindings.get(&key) == Some(&handle.submission_id) {
+                self.occurrence_bindings.remove(&key);
             }
         }
         self.next_submission_generation = marker.next_submission_generation;
@@ -1940,6 +1940,36 @@ impl WorldlineRuntime {
     #[must_use]
     pub fn witnessed_submission_envelope(&self, submission_id: &Hash) -> Option<&IngressEnvelope> {
         self.witnessed_submission_envelopes.get(submission_id)
+    }
+
+    /// Returns the submission that admitted an occurrence on `worldline_id`,
+    /// or `None` when no submission on that worldline admitted it.
+    ///
+    /// The runtime drops no witnessed submission, and recovery rebuilds this
+    /// mapping from the log. `None` therefore shows that the occurrence was
+    /// never admitted there. It says nothing about a worldline this one was
+    /// forked from; admission itself looks that up.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::OccurrenceCoverageUnavailable`] when the
+    /// occurrence has no entry and a submission on the worldline lacks its
+    /// envelope, or [`RuntimeError::AdmissionCoverageUnestablished`] when
+    /// restored history is not accounted for. Either could hold it.
+    pub fn occurrence_submission(
+        &self,
+        worldline_id: WorldlineId,
+        occurrence_key_digest: Hash,
+    ) -> Result<Option<Hash>, RuntimeError> {
+        self.check_admission_coverage(worldline_id)?;
+        let bound = self
+            .occurrence_bindings
+            .get(&(worldline_id, occurrence_key_digest))
+            .copied();
+        if bound.is_none() {
+            self.check_occurrence_coverage(worldline_id)?;
+        }
+        Ok(bound)
     }
 
     /// Iterates witnessed submissions in deterministic submission-id order.
@@ -3093,7 +3123,7 @@ impl WorldlineRuntime {
                             .occurrence()
                             .or_else(|| record.envelope.occurrence())
                         {
-                            Some(occurrence) => RuntimeError::ContinuumOccurrenceConflict {
+                            Some(occurrence) => RuntimeError::OccurrenceConflict {
                                 worldline_id: head_key.worldline_id,
                                 occurrence_key_digest: occurrence.occurrence_key_digest(),
                                 existing_submission_id: record.submission.submission_id,
@@ -3108,13 +3138,13 @@ impl WorldlineRuntime {
             if let Some(occurrence) = record.envelope.occurrence() {
                 let key = (head_key.worldline_id, occurrence.occurrence_key_digest());
                 let bound = self
-                    .continuum_occurrence_bindings
+                    .occurrence_bindings
                     .get(&key)
                     .or_else(|| staged_occurrences.get(&key))
                     .copied();
                 if let Some(existing_submission_id) = bound {
                     if existing_submission_id != record.submission.submission_id {
-                        return Err(RuntimeError::ContinuumOccurrenceConflict {
+                        return Err(RuntimeError::OccurrenceConflict {
                             worldline_id: head_key.worldline_id,
                             occurrence_key_digest: occurrence.occurrence_key_digest(),
                             existing_submission_id,
@@ -3134,8 +3164,7 @@ impl WorldlineRuntime {
             }
         }
         self.witnessed_submission_envelopes.extend(staged_envelopes);
-        self.continuum_occurrence_bindings
-            .extend(staged_occurrences);
+        self.occurrence_bindings.extend(staged_occurrences);
         Ok(())
     }
 
@@ -3465,9 +3494,9 @@ impl WorldlineRuntime {
                 submission_generation: record.submission_generation,
             });
         }
-        self.check_continuum_occurrence_binding(head_key, &envelope)?;
+        self.check_occurrence_binding(head_key, &envelope)?;
         self.refuse_retained_alias(head_key, &envelope)?;
-        if let Some(inherited) = self.inherited_continuum_occurrence(head_key, &envelope)? {
+        if let Some(inherited) = self.inherited_occurrence(head_key, &envelope)? {
             return Ok(
                 IntentSubmissionDisposition::AlreadyPresentInInheritedHistory {
                     ingress_id,
@@ -3518,7 +3547,7 @@ impl WorldlineRuntime {
 
         refuse_new_original_causal_identity(head_key, &retained_envelope)?;
         let record = self.record_witnessed_submission(head_key, ingress_id)?;
-        self.bind_continuum_occurrence(&record, &retained_envelope);
+        self.bind_occurrence(&record, &retained_envelope);
         self.witnessed_submission_envelopes
             .insert(record.submission_id, retained_envelope);
         Ok(IntentSubmissionDisposition::Accepted {
@@ -3604,7 +3633,7 @@ impl WorldlineRuntime {
         }
         // The applied digest is not part of the ingress id, so occurrence
         // material must be checked here, before the staged-duplicate return.
-        self.check_continuum_occurrence_binding(head_key, &envelope)?;
+        self.check_occurrence_binding(head_key, &envelope)?;
 
         let ticketed_ingress_id = derive_ticketed_runtime_ingress_id(
             submission_id,
@@ -3795,9 +3824,9 @@ impl WorldlineRuntime {
             None => (envelope, ingress_id),
         };
         let retained_envelope = envelope.clone();
-        self.check_continuum_occurrence_binding(head_key, &envelope)?;
+        self.check_occurrence_binding(head_key, &envelope)?;
         self.refuse_retained_alias(head_key, &envelope)?;
-        if let Some(inherited) = self.inherited_continuum_occurrence(head_key, &envelope)? {
+        if let Some(inherited) = self.inherited_occurrence(head_key, &envelope)? {
             return Ok(IngressDisposition::AlreadyPresentInInheritedHistory {
                 ingress_id,
                 head_key,
@@ -3838,7 +3867,7 @@ impl WorldlineRuntime {
         match outcome {
             InboxIngestResult::Accepted => {
                 let record = self.record_witnessed_submission(head_key, ingress_id)?;
-                self.bind_continuum_occurrence(&record, &retained_envelope);
+                self.bind_occurrence(&record, &retained_envelope);
                 self.witnessed_submission_envelopes
                     .insert(record.submission_id, retained_envelope);
                 Ok(IngressDisposition::Accepted {
@@ -3869,7 +3898,7 @@ impl WorldlineRuntime {
     /// the restored witnessed submissions are the complete acceptance log, and
     /// the restored receipt correlations are the complete decision log. A
     /// snapshot can omit an accepted request still undecided at the basis
-    /// (for example a Continuum occurrence whose key would then be reusable),
+    /// (for example an occurrence whose key would then be reusable),
     /// and a tick older than attribution cannot say what it decided; final
     /// graph state is no evidence of either. The trusted host can vouch: its
     /// WAL holds every acceptance and a recorded decision for every decided
@@ -3944,7 +3973,7 @@ impl WorldlineRuntime {
     /// was decided within the child's inherited prefix, so an occurrence
     /// pending at the fork basis, or admitted after it, is not inherited.
     /// Missing knowledge about an ancestor obstructs instead of admitting.
-    fn inherited_continuum_occurrence(
+    fn inherited_occurrence(
         &self,
         head_key: WriterHeadKey,
         envelope: &IngressEnvelope,
@@ -3954,7 +3983,7 @@ impl WorldlineRuntime {
         };
         let key = occurrence.occurrence_key_digest();
         if self
-            .continuum_occurrence_bindings
+            .occurrence_bindings
             .contains_key(&(head_key.worldline_id, key))
         {
             return Ok(None);
@@ -4003,11 +4032,7 @@ impl WorldlineRuntime {
                 break;
             };
             self.check_admission_coverage(ancestor_id)?;
-            match self
-                .continuum_occurrence_bindings
-                .get(&(ancestor_id, key))
-                .copied()
-            {
+            match self.occurrence_bindings.get(&(ancestor_id, key)).copied() {
                 Some(submission_id)
                     if inherited.proves_decided(self, submission_id, ancestor_id, cap) =>
                 {
@@ -4018,7 +4043,7 @@ impl WorldlineRuntime {
                         .filter(|(_, existing)| is_same_request(existing, envelope))
                         .map(|(record, _)| record.clone());
                     let Some(record) = same_binding else {
-                        return Err(RuntimeError::ContinuumOccurrenceConflict {
+                        return Err(RuntimeError::OccurrenceConflict {
                             worldline_id: head_key.worldline_id,
                             occurrence_key_digest: key,
                             existing_submission_id: submission_id,
@@ -4041,7 +4066,7 @@ impl WorldlineRuntime {
                         .range((ancestor_id, [0; 32])..=(ancestor_id, [0xff; 32]))
                         .next()
                     {
-                        return Err(RuntimeError::ContinuumOccurrenceCoverageUnavailable {
+                        return Err(RuntimeError::OccurrenceCoverageUnavailable {
                             worldline_id: ancestor_id,
                             submission_id: *submission_id,
                         });
@@ -4160,14 +4185,29 @@ impl WorldlineRuntime {
         }
     }
 
-    /// Applies Continuum's occurrence binding law at admission.
+    /// Refuses when a submission on `worldline_id` lacks the envelope that
+    /// would say which occurrence it admitted. An absent occurrence is an
+    /// unused key only when every submission there has one.
+    fn check_occurrence_coverage(&self, worldline_id: WorldlineId) -> Result<(), RuntimeError> {
+        self.submissions_without_envelope
+            .range((worldline_id, [0; 32])..=(worldline_id, [0xff; 32]))
+            .next()
+            .map_or(Ok(()), |(_, submission_id)| {
+                Err(RuntimeError::OccurrenceCoverageUnavailable {
+                    worldline_id,
+                    submission_id: *submission_id,
+                })
+            })
+    }
+
+    /// Applies the occurrence binding law at admission.
     ///
     /// An envelope without an occurrence, or with an occurrence this worldline
     /// has not admitted, passes. Redelivering an admitted occurrence with the
     /// same content, applied intent and writer head also passes: its ingress
     /// id is unchanged, so the ordinary duplicate path returns the existing
     /// submission. Any other reuse of the occurrence key is a conflict.
-    fn check_continuum_occurrence_binding(
+    fn check_occurrence_binding(
         &self,
         head_key: WriterHeadKey,
         envelope: &IngressEnvelope,
@@ -4176,23 +4216,11 @@ impl WorldlineRuntime {
             return Ok(());
         };
         let Some(existing_submission_id) = self
-            .continuum_occurrence_bindings
+            .occurrence_bindings
             .get(&(head_key.worldline_id, occurrence.occurrence_key_digest()))
             .copied()
         else {
-            // No binding means an unused key only when every submission on
-            // this worldline has retained material the mapping was built from.
-            if let Some((_, submission_id)) = self
-                .submissions_without_envelope
-                .range((head_key.worldline_id, [0; 32])..=(head_key.worldline_id, [0xff; 32]))
-                .next()
-            {
-                return Err(RuntimeError::ContinuumOccurrenceCoverageUnavailable {
-                    worldline_id: head_key.worldline_id,
-                    submission_id: *submission_id,
-                });
-            }
-            return Ok(());
+            return self.check_occurrence_coverage(head_key.worldline_id);
         };
         let retry = self
             .witnessed_submissions
@@ -4207,7 +4235,7 @@ impl WorldlineRuntime {
         if retry {
             Ok(())
         } else {
-            Err(RuntimeError::ContinuumOccurrenceConflict {
+            Err(RuntimeError::OccurrenceConflict {
                 worldline_id: head_key.worldline_id,
                 occurrence_key_digest: occurrence.occurrence_key_digest(),
                 existing_submission_id,
@@ -4215,13 +4243,9 @@ impl WorldlineRuntime {
         }
     }
 
-    fn bind_continuum_occurrence(
-        &mut self,
-        record: &IntentSubmissionRecord,
-        envelope: &IngressEnvelope,
-    ) {
+    fn bind_occurrence(&mut self, record: &IntentSubmissionRecord, envelope: &IngressEnvelope) {
         if let Some(occurrence) = envelope.occurrence() {
-            self.continuum_occurrence_bindings.insert(
+            self.occurrence_bindings.insert(
                 (
                     record.head_key.worldline_id,
                     occurrence.occurrence_key_digest(),
@@ -4765,8 +4789,8 @@ fn scheduler_fault_scope_for_error(
         | RuntimeError::IntentSubmissionReplayMismatch(_)
         | RuntimeError::ReceiptCorrelationReplayMismatch(_)
         | RuntimeError::WitnessedSubmissionEnvelopeUnavailable(_)
-        | RuntimeError::ContinuumOccurrenceConflict { .. }
-        | RuntimeError::ContinuumOccurrenceCoverageUnavailable { .. }
+        | RuntimeError::OccurrenceConflict { .. }
+        | RuntimeError::OccurrenceCoverageUnavailable { .. }
         | RuntimeError::AdmissionCoverageUnestablished { .. }
         | RuntimeError::IngressIdentityAmbiguous { .. }
         | RuntimeError::OriginalIngressIdentityUnverifiable { .. }
@@ -5533,7 +5557,7 @@ fn scheduler_error_cause_digest(err: &RuntimeError) -> Hash {
             hasher.update(b"witnessed-submission-envelope-unavailable");
             hasher.update(submission_id);
         }
-        RuntimeError::ContinuumOccurrenceConflict {
+        RuntimeError::OccurrenceConflict {
             worldline_id,
             occurrence_key_digest,
             existing_submission_id,
@@ -5543,7 +5567,7 @@ fn scheduler_error_cause_digest(err: &RuntimeError) -> Hash {
             hasher.update(occurrence_key_digest);
             hasher.update(existing_submission_id);
         }
-        RuntimeError::ContinuumOccurrenceCoverageUnavailable {
+        RuntimeError::OccurrenceCoverageUnavailable {
             worldline_id,
             submission_id,
         } => {
@@ -7105,29 +7129,50 @@ mod tests {
     }
 
     /// A submission retracted after a failed WAL commit was never admitted, so
-    /// its Continuum occurrence must not stay bound to it.
+    /// its occurrence must not stay bound to it.
     #[cfg(feature = "trusted_runtime")]
     #[test]
-    fn a_rolled_back_submission_releases_its_continuum_occurrence() {
+    fn a_rolled_back_submission_releases_its_occurrence() {
         let (mut runtime, _engine, worldline_id) = toy_contract_runtime();
         let occurred = |bytes: &[u8]| {
-            IngressEnvelope::continuum_occurred_intent(
+            IngressEnvelope::occurred_intent(
                 IngressTarget::DefaultWriter { worldline_id },
                 make_intent_kind("echo.intent/eint-v1"),
                 bytes.to_vec(),
                 Vec::new(),
-                crate::ContinuumOccurrence::new([1; 32], [0xa1; 32]),
+                crate::IngressOccurrence::new([1; 32], [0xa1; 32]),
             )
         };
         let marker = runtime.intent_submission_rollback_marker();
         let handle =
             IntentSubmissionHandle::from(runtime.submit_intent(occurred(b"lost")).unwrap());
+        assert_eq!(
+            runtime
+                .occurrence_submission(worldline_id, [1; 32])
+                .unwrap(),
+            Some(handle.submission_id)
+        );
         runtime.rollback_intent_submission(marker, &handle);
+        assert_eq!(
+            runtime
+                .occurrence_submission(worldline_id, [1; 32])
+                .unwrap(),
+            None
+        );
 
-        assert!(matches!(
-            runtime.submit_intent(occurred(b"kept")).unwrap(),
-            IntentSubmissionDisposition::Accepted { .. }
-        ));
+        let kept = accepted_intent(runtime.submit_intent(occurred(b"kept")).unwrap());
+        assert_eq!(
+            runtime
+                .occurrence_submission(worldline_id, [1; 32])
+                .unwrap(),
+            Some(kept)
+        );
+        let elsewhere = WorldlineId::from_bytes([0xee; 32]);
+        assert_eq!(
+            runtime.occurrence_submission(elsewhere, [1; 32]).unwrap(),
+            None,
+            "an occurrence is bound on one worldline"
+        );
     }
 
     fn occurrence_envelope(
@@ -7135,12 +7180,12 @@ mod tests {
         bytes: &[u8],
         applied: Hash,
     ) -> IngressEnvelope {
-        IngressEnvelope::continuum_occurred_intent(
+        IngressEnvelope::occurred_intent(
             IngressTarget::DefaultWriter { worldline_id },
             make_intent_kind("echo.intent/eint-v1"),
             bytes.to_vec(),
             Vec::new(),
-            crate::ContinuumOccurrence::new([1; 32], applied),
+            crate::IngressOccurrence::new([1; 32], applied),
         )
     }
 
@@ -7189,7 +7234,7 @@ mod tests {
         let is_refusal = |result: Result<(), RuntimeError>| {
             matches!(
                 result,
-                Err(RuntimeError::ContinuumOccurrenceConflict {
+                Err(RuntimeError::OccurrenceConflict {
                     existing_submission_id,
                     ..
                 }) if existing_submission_id == original
@@ -7251,7 +7296,7 @@ mod tests {
         let is_obstruction = |result: Result<IntentSubmissionDisposition, RuntimeError>| {
             matches!(
                 result,
-                Err(RuntimeError::ContinuumOccurrenceCoverageUnavailable {
+                Err(RuntimeError::OccurrenceCoverageUnavailable {
                     worldline_id: obstructed,
                     submission_id,
                 }) if obstructed == worldline_id && submission_id == original
@@ -7266,6 +7311,12 @@ mod tests {
             replayed.submit_intent(original_envelope.clone())
         ));
         assert_eq!(replayed.witnessed_submission_count(), 1);
+        // A lookup does not call the occurrence unused either.
+        assert!(matches!(
+            replayed.occurrence_submission(worldline_id, [1; 32]),
+            Err(RuntimeError::OccurrenceCoverageUnavailable { submission_id, .. })
+                if submission_id == original
+        ));
         // Ingress without an occurrence needs no occurrence coverage.
         accepted_intent(
             replayed
@@ -7283,7 +7334,7 @@ mod tests {
         assert_retry_of(&mut replayed, original_envelope, original);
         assert!(matches!(
             replayed.submit_intent(occurrence_envelope(worldline_id, b"changed", [0xa1; 32])),
-            Err(RuntimeError::ContinuumOccurrenceConflict {
+            Err(RuntimeError::OccurrenceConflict {
                 existing_submission_id,
                 ..
             }) if existing_submission_id == original
@@ -7328,7 +7379,7 @@ mod tests {
 
         assert!(matches!(
             runtime.ingest_ticketed_invocation(&authority, original, &ticket, altered_envelope),
-            Err(RuntimeError::ContinuumOccurrenceConflict {
+            Err(RuntimeError::OccurrenceConflict {
                 existing_submission_id,
                 ..
             }) if existing_submission_id == original
@@ -7382,12 +7433,12 @@ mod tests {
     fn a_strand_inherits_the_occurrences_of_its_fork_basis() {
         let (mut runtime, mut engine, source) = toy_contract_runtime();
         let occurred = |worldline_id: WorldlineId, key: u8, bytes: &[u8]| {
-            IngressEnvelope::continuum_occurred_intent(
+            IngressEnvelope::occurred_intent(
                 IngressTarget::DefaultWriter { worldline_id },
                 make_intent_kind("test/occurrence"),
                 bytes.to_vec(),
                 Vec::new(),
-                crate::ContinuumOccurrence::new([key; 32], [0xa1; 32]),
+                crate::IngressOccurrence::new([key; 32], [0xa1; 32]),
             )
         };
         let mut provenance = mirrored_provenance(&runtime);
@@ -7426,7 +7477,7 @@ mod tests {
         );
         assert!(matches!(
             runtime.ingest(occurred(child, 1, b"other")),
-            Err(RuntimeError::ContinuumOccurrenceConflict {
+            Err(RuntimeError::OccurrenceConflict {
                 worldline_id,
                 existing_submission_id,
                 ..
@@ -7453,7 +7504,7 @@ mod tests {
         );
         assert!(matches!(
             runtime.ingest(occurred(grandchild, 4, b"changed")),
-            Err(RuntimeError::ContinuumOccurrenceConflict {
+            Err(RuntimeError::OccurrenceConflict {
                 existing_submission_id,
                 ..
             }) if existing_submission_id == child_own
@@ -7713,12 +7764,12 @@ mod tests {
     fn a_causal_occurrence_resend_keeps_its_original_binding() {
         let (mut runtime, _engine, worldline_id) = toy_contract_runtime();
         let occurred = |applied: Hash| {
-            IngressEnvelope::continuum_occurred_intent(
+            IngressEnvelope::occurred_intent(
                 IngressTarget::DefaultWriter { worldline_id },
                 make_intent_kind("test/causal"),
                 b"causal payload".to_vec(),
                 causal_request(worldline_id, 40).causal_parents().to_vec(),
-                crate::ContinuumOccurrence::new([9; 32], applied),
+                crate::IngressOccurrence::new([9; 32], applied),
             )
         };
         let separated = occurred([0xa1; 32]);
@@ -7730,7 +7781,7 @@ mod tests {
         ));
         assert!(matches!(
             runtime.submit_intent(occurred([0xb2; 32])),
-            Err(RuntimeError::ContinuumOccurrenceConflict { existing_submission_id, .. })
+            Err(RuntimeError::OccurrenceConflict { existing_submission_id, .. })
                 if existing_submission_id == legacy
         ));
     }
@@ -7744,12 +7795,12 @@ mod tests {
     fn inherited_decisions_are_stable_and_post_fork_decisions_do_not_leak() {
         let (mut runtime, mut engine, source) = toy_contract_runtime();
         let occurred = |worldline_id: WorldlineId, key: u8, bytes: &[u8]| {
-            IngressEnvelope::continuum_occurred_intent(
+            IngressEnvelope::occurred_intent(
                 IngressTarget::DefaultWriter { worldline_id },
                 make_intent_kind("test/occurrence"),
                 bytes.to_vec(),
                 Vec::new(),
-                crate::ContinuumOccurrence::new([key; 32], [0xa1; 32]),
+                crate::IngressOccurrence::new([key; 32], [0xa1; 32]),
             )
         };
         let mut provenance = mirrored_provenance(&runtime);
@@ -7801,12 +7852,12 @@ mod tests {
     fn a_strand_registered_without_forking_obstructs_occurrence_admission() {
         let (mut runtime, mut engine, source) = toy_contract_runtime();
         let occurred = |worldline_id: WorldlineId| {
-            IngressEnvelope::continuum_occurred_intent(
+            IngressEnvelope::occurred_intent(
                 IngressTarget::DefaultWriter { worldline_id },
                 make_intent_kind("test/occurrence"),
                 b"one".to_vec(),
                 Vec::new(),
-                crate::ContinuumOccurrence::new([1; 32], [0xa1; 32]),
+                crate::IngressOccurrence::new([1; 32], [0xa1; 32]),
             )
         };
         let mut provenance = mirrored_provenance(&runtime);
@@ -7853,12 +7904,12 @@ mod tests {
     fn an_unproven_intermediate_relation_obstructs_inheritance_through_it() {
         let (mut runtime, mut engine, source) = toy_contract_runtime();
         let occurred = |worldline_id: WorldlineId| {
-            IngressEnvelope::continuum_occurred_intent(
+            IngressEnvelope::occurred_intent(
                 IngressTarget::DefaultWriter { worldline_id },
                 make_intent_kind("test/occurrence"),
                 b"one".to_vec(),
                 Vec::new(),
-                crate::ContinuumOccurrence::new([1; 32], [0xa1; 32]),
+                crate::IngressOccurrence::new([1; 32], [0xa1; 32]),
             )
         };
         let mut provenance = mirrored_provenance(&runtime);
@@ -7930,12 +7981,12 @@ mod tests {
     fn an_unproven_intermediate_binding_is_not_trusted() {
         let (mut runtime, mut engine, source) = toy_contract_runtime();
         let occurred = |worldline_id: WorldlineId| {
-            IngressEnvelope::continuum_occurred_intent(
+            IngressEnvelope::occurred_intent(
                 IngressTarget::DefaultWriter { worldline_id },
                 make_intent_kind("test/occurrence"),
                 b"one".to_vec(),
                 Vec::new(),
-                crate::ContinuumOccurrence::new([1; 32], [0xa1; 32]),
+                crate::IngressOccurrence::new([1; 32], [0xa1; 32]),
             )
         };
         let mut provenance = mirrored_provenance(&runtime);
@@ -8131,12 +8182,12 @@ mod tests {
         SchedulerCoordinator::super_tick(&mut source, &mut provenance, &mut engine).unwrap();
         // Accepted but undecided at the basis: no tick names it.
         let occurrence_at = |bytes: &[u8]| {
-            IngressEnvelope::continuum_occurred_intent(
+            IngressEnvelope::occurred_intent(
                 IngressTarget::DefaultWriter { worldline_id },
                 make_intent_kind("test/occurrence"),
                 bytes.to_vec(),
                 Vec::new(),
-                crate::ContinuumOccurrence::new([5; 32], [0xa5; 32]),
+                crate::IngressOccurrence::new([5; 32], [0xa5; 32]),
             )
         };
         let pending = accepted_submission(source.ingest(occurrence_at(b"pending")).unwrap());
@@ -8256,7 +8307,7 @@ mod tests {
         }
         assert!(matches!(
             restored.ingest(occurrence_at(b"other")),
-            Err(RuntimeError::ContinuumOccurrenceConflict { existing_submission_id, .. })
+            Err(RuntimeError::OccurrenceConflict { existing_submission_id, .. })
                 if existing_submission_id == pending
         ));
         accepted_submission(restored.ingest(fresh).unwrap());
@@ -8291,6 +8342,10 @@ mod tests {
         restored
             .restore_causal_runtime_history(&provenance, &entries, &[])
             .unwrap();
+        assert!(matches!(
+            restored.occurrence_submission(worldline_id, [1; 32]),
+            Err(RuntimeError::AdmissionCoverageUnestablished { .. })
+        ));
         assert!(matches!(
             restored.ingest(committed),
             Err(RuntimeError::AdmissionCoverageUnestablished { .. })
@@ -8552,18 +8607,18 @@ mod tests {
         let bytes = toy_increment_intent(TOY_INCREMENT_VARS);
         let applied = [0xa1; 32];
         let occurred = |key: u8, bytes: &[u8], applied: Hash| {
-            IngressEnvelope::continuum_occurred_intent(
+            IngressEnvelope::occurred_intent(
                 IngressTarget::DefaultWriter { worldline_id },
                 kind,
                 bytes.to_vec(),
                 Vec::new(),
-                crate::ContinuumOccurrence::new([key; 32], applied),
+                crate::IngressOccurrence::new([key; 32], applied),
             )
         };
         let is_conflict_with = |result: Result<IngressDisposition, RuntimeError>, existing| {
             matches!(
                 result,
-                Err(RuntimeError::ContinuumOccurrenceConflict {
+                Err(RuntimeError::OccurrenceConflict {
                     worldline_id: conflict_worldline,
                     occurrence_key_digest,
                     existing_submission_id,
@@ -8611,12 +8666,12 @@ mod tests {
                 first
             ));
             assert!(is_conflict_with(
-                runtime.ingest(IngressEnvelope::continuum_occurred_intent(
+                runtime.ingest(IngressEnvelope::occurred_intent(
                     IngressTarget::ExactHead { key: other_head },
                     kind,
                     bytes.clone(),
                     Vec::new(),
-                    crate::ContinuumOccurrence::new([1; 32], applied),
+                    crate::IngressOccurrence::new([1; 32], applied),
                 )),
                 first
             ));

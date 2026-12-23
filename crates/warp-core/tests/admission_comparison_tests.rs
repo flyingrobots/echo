@@ -16,7 +16,7 @@
 use std::collections::BTreeSet;
 
 use warp_core::{
-    make_head_id, make_intent_kind, ContinuumOccurrence, Hash, InboxPolicy, IngressEnvelope,
+    make_head_id, make_intent_kind, Hash, InboxPolicy, IngressEnvelope, IngressOccurrence,
     IngressSubmissionGeneration, IngressTarget, IntentSubmissionDisposition,
     IntentSubmissionRecord, OpticAdmissionTicket, OpticArtifactHandle, PlaybackMode, RuntimeError,
     TicketedRuntimeIngressAuthority, TicketedRuntimeIngressDisposition,
@@ -74,14 +74,14 @@ fn intent(label: &str) -> IngressEnvelope {
 }
 
 fn occurred(label: &str, key: u8, applied: u8) -> IngressEnvelope {
-    IngressEnvelope::continuum_occurred_intent(
+    IngressEnvelope::occurred_intent(
         IngressTarget::DefaultWriter {
             worldline_id: worldline(),
         },
         make_intent_kind(KIND),
         label.as_bytes().to_vec(),
         Vec::new(),
-        ContinuumOccurrence::new([key; 32], [applied; 32]),
+        IngressOccurrence::new([key; 32], [applied; 32]),
     )
 }
 
@@ -358,7 +358,7 @@ fn t34_occurrence_binding_precedes_duplicate_returns() {
         "the applied digest does not change the ingress id"
     );
 
-    let conflict = |result: String| result.contains("ContinuumOccurrenceConflict");
+    let conflict = |result: String| result.contains("IngressOccurrenceConflict");
     assert!(conflict(shown(
         &bound.submit_intent(occurred("y", 1, 0xa1))
     )));

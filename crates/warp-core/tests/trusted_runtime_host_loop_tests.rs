@@ -26,18 +26,18 @@ use warp_core::{
     CausalAnchorAdmissionRequest, CausalAnchorAppRootRole, CausalAnchorCasRole,
     CausalAnchorPurpose, CausalAnchorRoot, CausalAnchorRootSupportGrant,
     CausalAnchorRootSupportPolicy, CausalAnchorSubject, CausalAnchorSupportError,
-    CausalFrontierRef, CausalTickReceiptRef, ContinuumOccurrence, ContractMutationHandler,
-    ContractOperationKind, ContractPackageIdentity, ContractQueryObserver,
-    ContractQueryObserverResult, EngineBuilder, GlobalTick, GraphStore, GraphView, Hash,
-    InboxPolicy, IngressCausalParent, IngressEnvelope, IngressTarget, IntentOutcome, NodeId,
-    NodeRecord, ObservationAt, ObservationCoordinate, ObservationFrame, ObservationPayload,
-    ObservationProjection, ObservationReadBudget, ObservationRequest, ObserverPlanId,
-    OpticAdmissionTicket, OpticArtifactHandle, PatternGraph, PlaybackMode, ProvenanceStore,
-    RuntimeError, RuntimeWalActivationGap, SchedulerKind, TickDelta, TrustedRuntimeHost,
-    TrustedRuntimeHostError, TrustedRuntimeWal, TrustedRuntimeWalConfig, TrustedRuntimeWalError,
-    TrustedRuntimeWalStoreKind, WarpOp, WorldlineId, WorldlineRuntime, WorldlineState,
-    WorldlineTick, WriterHead, WriterHeadKey, CAUSAL_ANCHOR_SCHEMA_VERSION,
-    OPTIC_ADMISSION_TICKET_KIND, OPTIC_ARTIFACT_HANDLE_KIND,
+    CausalFrontierRef, CausalTickReceiptRef, ContractMutationHandler, ContractOperationKind,
+    ContractPackageIdentity, ContractQueryObserver, ContractQueryObserverResult, EngineBuilder,
+    GlobalTick, GraphStore, GraphView, Hash, InboxPolicy, IngressCausalParent, IngressEnvelope,
+    IngressOccurrence, IngressTarget, IntentOutcome, NodeId, NodeRecord, ObservationAt,
+    ObservationCoordinate, ObservationFrame, ObservationPayload, ObservationProjection,
+    ObservationReadBudget, ObservationRequest, ObserverPlanId, OpticAdmissionTicket,
+    OpticArtifactHandle, PatternGraph, PlaybackMode, ProvenanceStore, RuntimeError,
+    RuntimeWalActivationGap, SchedulerKind, TickDelta, TrustedRuntimeHost, TrustedRuntimeHostError,
+    TrustedRuntimeWal, TrustedRuntimeWalConfig, TrustedRuntimeWalError, TrustedRuntimeWalStoreKind,
+    WarpOp, WorldlineId, WorldlineRuntime, WorldlineState, WorldlineTick, WriterHead,
+    WriterHeadKey, CAUSAL_ANCHOR_SCHEMA_VERSION, OPTIC_ADMISSION_TICKET_KIND,
+    OPTIC_ARTIFACT_HANDLE_KIND,
 };
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -379,12 +379,12 @@ fn occurred_eint_envelope(
     applied_digest: Hash,
     vars: &[u8],
 ) -> IngressEnvelope {
-    IngressEnvelope::continuum_occurred_intent(
+    IngressEnvelope::occurred_intent(
         IngressTarget::DefaultWriter { worldline_id },
         make_intent_kind("echo.intent/eint-v1"),
         echo_wasm_abi::pack_intent_v1(MUTATION_OP_ID, vars).expect("EINT should pack"),
         Vec::new(),
-        ContinuumOccurrence::new([occurrence_key; 32], applied_digest),
+        IngressOccurrence::new([occurrence_key; 32], applied_digest),
     )
 }
 
@@ -4072,7 +4072,7 @@ fn continuum_occurrence_identity_survives_host_restart_and_redelivery() {
             Err(TrustedRuntimeHostError::Runtime(error))
                 if matches!(
                     *error,
-                    RuntimeError::ContinuumOccurrenceConflict {
+                    RuntimeError::OccurrenceConflict {
                         worldline_id: conflict_worldline,
                         occurrence_key_digest,
                         existing_submission_id,
@@ -4152,12 +4152,12 @@ fn a_strand_inherits_its_fork_basis_occurrences_across_restart() {
         .register_contract_package(package())
         .expect("package");
     let to_child = |key: u8, vars: &[u8]| {
-        IngressEnvelope::continuum_occurred_intent(
+        IngressEnvelope::occurred_intent(
             IngressTarget::ExactHead { key: child },
             make_intent_kind("echo.intent/eint-v1"),
             echo_wasm_abi::pack_intent_v1(MUTATION_OP_ID, vars).expect("EINT should pack"),
             Vec::new(),
-            ContinuumOccurrence::new([key; 32], applied),
+            IngressOccurrence::new([key; 32], applied),
         )
     };
     let acceptances = restored
@@ -4197,7 +4197,7 @@ fn a_strand_inherits_its_fork_basis_occurrences_across_restart() {
         conflict,
         TrustedRuntimeHostError::Runtime(error) if matches!(
             *error,
-            RuntimeError::ContinuumOccurrenceConflict { existing_submission_id, .. }
+            RuntimeError::OccurrenceConflict { existing_submission_id, .. }
                 if existing_submission_id == original.submission_id
         )
     ));
@@ -4292,14 +4292,14 @@ fn causal_requests_accepted_before_the_separated_recipe_survive_restart_and_rese
     assert_eq!(resend.ingress_id, hex_hash(LEGACY_DECIDED_INGRESS));
     let pending_resend = host
         .app()
-        .submit_intent_with_runtime_wal_ack(IngressEnvelope::continuum_occurred_intent(
+        .submit_intent_with_runtime_wal_ack(IngressEnvelope::occurred_intent(
             IngressTarget::DefaultWriter { worldline_id: lane },
             make_intent_kind("echo.intent/eint-v1"),
             echo_wasm_abi::pack_intent_v1(MUTATION_OP_ID, b"amount=9").expect("EINT"),
             vec![IngressCausalParent::TickReceipt {
                 receipt_ref: parent,
             }],
-            ContinuumOccurrence::new([7; 32], [0xa7; 32]),
+            IngressOccurrence::new([7; 32], [0xa7; 32]),
         ))
         .expect("a resend of the pending occurrence");
     assert!(pending_resend.duplicate);
@@ -4394,14 +4394,14 @@ fn a_legacy_resolved_resend_records_the_retained_envelope() {
     let parent = causal_receipt_ref(lane, "legacy-parent", 41);
     let resend = host
         .app()
-        .submit_intent_with_runtime_wal_ack(IngressEnvelope::continuum_occurred_intent(
+        .submit_intent_with_runtime_wal_ack(IngressEnvelope::occurred_intent(
             IngressTarget::DefaultWriter { worldline_id: lane },
             make_intent_kind("echo.intent/eint-v1"),
             echo_wasm_abi::pack_intent_v1(MUTATION_OP_ID, b"amount=9").expect("EINT"),
             vec![IngressCausalParent::TickReceipt {
                 receipt_ref: parent,
             }],
-            ContinuumOccurrence::new([7; 32], [0xa7; 32]),
+            IngressOccurrence::new([7; 32], [0xa7; 32]),
         ))
         .expect("the resend resolves to the legacy submission");
     assert!(resend.duplicate);

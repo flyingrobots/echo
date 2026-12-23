@@ -33,7 +33,7 @@ guarded container, by a throwaway test added to
   `2348e63b4cd2b630e659d9bcac2e5456d56c35c7a5f04f717d07820a113888f7`, ingress
   `811015cf74795d042fc637d41d506024f538206586707d533fede984a2dddcbf`;
 - one WAL-acknowledged causal Continuum occurrence, `pack_intent_v1(MUTATION_OP_ID,
-b"amount=9")` with the same parent and `ContinuumOccurrence::new([7; 32],
+b"amount=9")` with the same parent and `IngressOccurrence::new([7; 32],
 [0xa7; 32])`, left pending: submission
   `8879b31036123e5b70962a068958f51e379750627e13abecf5b585d43fdd3f63`, ingress
   `4af4cf66ff6f479386420b7d1df87e762ee5964323d402b3f378d007381acf8e`.

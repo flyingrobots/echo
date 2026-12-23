@@ -114,7 +114,10 @@ use crate::{
     clock::{GlobalTick, WorldlineTick},
     footprint::{Footprint, WarpScopedPortKey},
     head::{HeadId, WriterHeadKey},
-    head_inbox::{make_intent_kind, IngressEnvelope, IngressPayload, IngressTarget, IntentKind},
+    head_inbox::{
+        make_intent_kind, IngressEnvelope, IngressOccurrence, IngressPayload, IngressTarget,
+        IntentKind,
+    },
     ident::{EdgeKey, Hash, NodeKey, TypeId},
     receipt::{
         TickReceipt, TickReceiptDisposition, TickReceiptEntry, TickReceiptRejection,
@@ -414,18 +417,52 @@ pub fn echo_operation_action_envelope_v1(
     target: IngressTarget,
     canonical_invocation_bytes: Vec<u8>,
 ) -> Result<IngressEnvelope, EchoOperationArtifactErrorV1> {
-    let invocation = EchoOperationInvocation::from_canonical_bytes(&canonical_invocation_bytes)?;
-    if invocation.to_canonical_bytes()? != canonical_invocation_bytes {
-        return Err(artifact_error(
-            EchoOperationArtifactErrorKindV1::NonCanonical,
-            "executable-operation Action must carry exact canonical invocation bytes",
-        ));
-    }
+    require_canonical_invocation(&canonical_invocation_bytes)?;
     Ok(IngressEnvelope::local_intent(
         target,
         echo_operation_action_intent_kind_v1(),
         canonical_invocation_bytes,
     ))
+}
+
+/// Wraps one canonical executable-operation invocation in an Action envelope
+/// that admits one occurrence of it.
+///
+/// [`echo_operation_action_envelope_v1`] identifies an Action by its
+/// invocation, so two callers that make the same invocation make one
+/// submission. Here each occurrence is a submission of its own, and
+/// presenting one again is a retry of it. The occurrence says which call
+/// this is. It grants nothing.
+///
+/// # Errors
+///
+/// Refuses invocation bytes that are unsupported or not canonical, as
+/// [`echo_operation_action_envelope_v1`] does.
+pub fn echo_operation_action_occurrence_envelope_v1(
+    target: IngressTarget,
+    canonical_invocation_bytes: Vec<u8>,
+    occurrence: IngressOccurrence,
+) -> Result<IngressEnvelope, EchoOperationArtifactErrorV1> {
+    require_canonical_invocation(&canonical_invocation_bytes)?;
+    Ok(IngressEnvelope::occurred_intent(
+        target,
+        echo_operation_action_intent_kind_v1(),
+        canonical_invocation_bytes,
+        Vec::new(),
+        occurrence,
+    ))
+}
+
+fn require_canonical_invocation(bytes: &[u8]) -> Result<(), EchoOperationArtifactErrorV1> {
+    let invocation = EchoOperationInvocation::from_canonical_bytes(bytes)?;
+    if invocation.to_canonical_bytes()? == bytes {
+        Ok(())
+    } else {
+        Err(artifact_error(
+            EchoOperationArtifactErrorKindV1::NonCanonical,
+            "executable-operation Action must carry exact canonical invocation bytes",
+        ))
+    }
 }
 
 pub(crate) fn echo_operation_action_invocation_bytes_v1(

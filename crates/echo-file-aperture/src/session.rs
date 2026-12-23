@@ -163,7 +163,7 @@ impl Default for FileSessionLimits {
     }
 }
 
-/// Why a session was not opened or not confirmed.
+/// Why a session was not opened, confirmed or closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FileSessionError {
     /// Every session is held by an issuer that confirmed it. None is taken
@@ -183,6 +183,11 @@ pub enum FileSessionError {
     /// The aperture has issued every session identity it has.
     #[error("the file aperture has no session identity left to issue")]
     Exhausted,
+    /// An aperture with storage could not record the change durably. It may
+    /// or may not have been made. Confirming or closing again is safe. A
+    /// session that was being opened is left unconfirmed, so it gives way.
+    #[error("the file aperture could not record a change to its sessions")]
+    NotRecorded,
 }
 
 /// What an aperture can say of an operation before it decides anything.

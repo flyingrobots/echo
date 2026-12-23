@@ -356,3 +356,40 @@ fn no_delivery_order_gives_one_operation_two_settlements() -> TestResult {
     assert!(unknown > 0 && full > 0 && settled > 0);
     Ok(())
 }
+
+/// Of the sessions nobody confirmed the reference gives up the oldest.
+#[test]
+fn the_oldest_unconfirmed_session_gives_way() -> TestResult {
+    let (mut aperture, _) = aperture(limits(2, 2))?;
+    let oldest = aperture.open_session()?;
+    let newer = aperture.open_session()?;
+    aperture.open_session()?;
+    assert_eq!(
+        aperture.confirm_session(oldest),
+        Err(FileSessionError::NotLive { session: oldest })
+    );
+    assert_eq!(aperture.confirm_session(newer), Ok(()));
+    Ok(())
+}
+
+/// What an acknowledgement covers is dropped at once, also when the proposal
+/// that carries it gets no decision or is refused.
+#[test]
+fn an_acknowledged_decision_is_dropped_at_once() -> TestResult {
+    let (mut aperture, basis) = aperture(limits(1, 2))?;
+    let session = session(&mut aperture)?;
+    aperture.propose_content(save(operation(session, 1), 0, FILE, basis, b"two")?)?;
+    aperture.propose_content(save(operation(session, 2), 0, FILE, basis, b"two")?)?;
+
+    let far = save(operation(session, 9), 1, FILE, basis, b"two")?;
+    assert!(aperture.propose_content(far).is_err());
+    assert_eq!(aperture.remembered_operations(), 1);
+    let refused = save(operation(session, 3), 2, FILE, basis, b"two")?;
+    let refused = aperture.propose_content(refused);
+    assert_eq!(
+        obstructed(&refused),
+        Some(FileObstructionReason::StaleBasis)
+    );
+    assert_eq!(aperture.remembered_operations(), 1);
+    Ok(())
+}

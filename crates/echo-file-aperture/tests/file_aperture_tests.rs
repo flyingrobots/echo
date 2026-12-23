@@ -1342,3 +1342,26 @@ fn keeping_a_reading_under_a_name_already_kept_replaces_it() -> TestResult {
     assert_eq!(cache.get(&second.reading), Some(&second));
     Ok(())
 }
+
+/// The reference has no policy, so it has one answer for a used ID under
+/// another capability: the ID was reused.
+#[test]
+fn the_reference_refuses_a_used_id_under_another_capability_as_reuse() -> TestResult {
+    let mut aperture = aperture_in(SCOPE);
+    let initial = observe_bound(&mut aperture, snapshot("/tmp/demo.txt", b"one")?)?;
+    let (site_id, basis) = (initial.site_id, initial.projection.basis);
+    propose(&mut aperture, 1, site_id, basis, b"two")?;
+
+    let another = FileCapabilityRef::from_bytes([0x5E; 32]);
+    let proposal = FileContentProposal::new(operation(1), another, site_id, basis, b"two")?;
+
+    assert_eq!(
+        aperture.propose_content(proposal),
+        Err(FileProposalError::MalformedRequest(
+            FileApertureError::OperationIdReused {
+                operation_id: operation(1)
+            }
+        ))
+    );
+    Ok(())
+}

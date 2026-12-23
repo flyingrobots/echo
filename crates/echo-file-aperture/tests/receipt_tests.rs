@@ -163,3 +163,18 @@ fn evidence_is_a_value_or_a_stated_reason() {
         .collect();
     assert_eq!(texts.len(), gaps.len());
 }
+
+/// The reference names both revisions of every save it accepts.
+#[test]
+fn an_accepted_save_names_both_revisions() -> TestResult {
+    let (mut aperture, read) = aperture()?;
+    let same = propose(&mut aperture, 1, read.site_id, read.basis, b"one")?;
+    let saved = propose(&mut aperture, 2, read.site_id, read.basis, b"two")?;
+
+    assert!(same.settled_revision.available().is_some());
+    assert_eq!(same.settled_revision, same.prior_revision);
+    assert_eq!(saved.prior_revision, same.settled_revision);
+    assert!(saved.settled_revision.available().is_some());
+    assert_ne!(saved.settled_revision, saved.prior_revision);
+    Ok(())
+}

@@ -22,7 +22,9 @@ pub trait FileAperture {
     /// # Errors
     ///
     /// Returns a [`FileSessionError`] when no session was opened. A session
-    /// that is confirmed is never taken away to make room.
+    /// that is confirmed is never taken away to make room. This method and
+    /// the next two return [`FileSessionError::NotRecorded`] when an
+    /// implementation with storage cannot record the change.
     fn open_session(&mut self) -> Result<FileSessionId, FileSessionError>;
 
     /// Confirms that the issuer of `session` has written it down.
@@ -38,7 +40,7 @@ pub trait FileAperture {
     ///
     /// # Errors
     ///
-    /// Returns a [`FileSessionError`] when the close could not be recorded.
+    /// Returns [`FileSessionError::NotRecorded`] when it could not be recorded.
     /// An implementation with storage records a close durably before it
     /// gives the session's place away. One without has nothing to fail.
     fn close_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError>;

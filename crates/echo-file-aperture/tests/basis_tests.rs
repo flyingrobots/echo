@@ -10,9 +10,9 @@
 
 use echo_file_aperture::{
     CausalSiteId, FileApertureIncarnation, FileBasisToken, FileBindingScope, FileCapabilityRef,
-    FileContentDecision, FileContentProjection, FileContentProposal, FileObstructionReason,
-    FileOperationId, FileSessionId, FileSiteBinding, FileSiteId, HostFileIdentity,
-    HostFileSnapshot, InMemoryFileAperture, MaterializationVerificationPosture,
+    FileContentDecision, FileContentDigest, FileContentProjection, FileContentProposal,
+    FileObstructionReason, FileOperationId, FileSessionId, FileSiteBinding, FileSiteId,
+    HostFileIdentity, HostFileSnapshot, InMemoryFileAperture, MaterializationVerificationPosture,
 };
 use std::num::NonZeroU64;
 
@@ -109,10 +109,12 @@ fn an_external_change_makes_a_token_stale() -> TestResult {
     let first = read(&mut aperture, FILE)?.basis;
     aperture.observe(host_file(FILE, b"edited")?)?;
 
-    assert_eq!(
-        decide(&mut aperture, 1, FILE, first, b"two")?,
-        refused(FileObstructionReason::StaleBasis)
-    );
+    for (number, bytes) in (1..).zip([b"two".as_slice(), b"one", b"edited"]) {
+        assert_eq!(
+            decide(&mut aperture, number, FILE, first, bytes)?,
+            refused(FileObstructionReason::StaleBasis)
+        );
+    }
     Ok(())
 }
 
@@ -199,6 +201,67 @@ fn a_materialization_is_checked_against_any_valid_token() -> TestResult {
             posture(&aperture, basis)?,
             MaterializationVerificationPosture::BasisNotCurrent
         );
+    }
+    Ok(())
+}
+
+/// The reference answers a save that changed nothing with the very reading
+/// its basis was issued with, also when that was at an earlier coordinate.
+/// So a reading taken now is never another reading under the same key.
+#[test]
+fn an_unchanged_proposal_is_answered_with_the_reading_it_was_made_on() -> TestResult {
+    let mut aperture = aperture(SCOPE, b"one")?;
+    let read_first = read(&mut aperture, FILE)?;
+    save(&mut aperture, 1, OTHER, b"moved")?;
+
+    let decision = decide(&mut aperture, 2, FILE, read_first.basis, b"one")?;
+
+    let read_now = read(&mut aperture, FILE)?;
+    assert_ne!(read_now.reading, read_first.reading);
+    assert_eq!(
+        decision,
+        FileContentDecision::Unchanged {
+            projection: read_first
+        }
+    );
+    Ok(())
+}
+
+/// The token is the public derivation of the causal site, the coordinate and
+/// the content. It is unknown until the site is read there, and that read
+/// issues it.
+#[test]
+fn a_correctly_derived_token_is_unknown_until_a_read_issues_it() -> TestResult {
+    let mut aperture = aperture(SCOPE, b"one")?;
+    save(&mut aperture, 1, OTHER, b"moved")?;
+    let coordinate = read(&mut aperture, OTHER)?.reading.coordinate;
+    let derived = FileBasisToken::derive(
+        CausalSiteId::from_bytes([0xA1; 32]),
+        coordinate,
+        FileContentDigest::for_bytes(b"one"),
+    );
+
+    let early = decide(&mut aperture, 2, FILE, derived, b"two")?;
+    assert_eq!(early, refused(FileObstructionReason::UnknownBasis));
+    assert_eq!(read(&mut aperture, FILE)?.basis, derived);
+    let decision = decide(&mut aperture, 3, FILE, derived, b"two")?;
+    assert!(matches!(decision, FileContentDecision::Committed { .. }));
+    Ok(())
+}
+
+/// A refusal moves no coordinate in the reference, so a reading taken after
+/// one is the reading taken before it.
+#[test]
+fn a_refusal_leaves_the_reading_as_it_was() -> TestResult {
+    let mut aperture = aperture(SCOPE, b"one")?;
+    let first = read(&mut aperture, FILE)?.basis;
+    save(&mut aperture, 1, FILE, b"two")?;
+    let now = read(&mut aperture, FILE)?;
+    let never_issued = FileBasisToken::from_bytes([0xEE; 32]);
+
+    for (number, basis) in (2..).zip([first, never_issued]) {
+        decide(&mut aperture, number, FILE, basis, b"three")?;
+        assert_eq!(read(&mut aperture, FILE)?, now);
     }
     Ok(())
 }

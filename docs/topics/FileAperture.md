@@ -220,7 +220,7 @@ A receipt's evidence is part of what a caller observes. This topic reads the own
 
 ### Conformance
 
-Each normative rule above has an executable assertion. Shared behavioral cases run against both the in-memory reference and the runtime binding, as that binding lands. The cases exist, in `echo_file_aperture::conformance`, and the reference passes them. The runtime does not run them yet, flyingrobots/echo#1752. The crate's [rules table](../../crates/echo-file-aperture/README.md#running-the-contracts-cases) maps each rule to what asserts it, and names the rules that nothing asserts yet. Tests that describe a current disagreement are kept apart from tests of the intended contract, and each runtime change the contract requires is tracked.
+Each normative rule above is to have an executable assertion. Shared behavioral cases run against both the in-memory reference and the runtime binding, as that binding lands. The cases exist, in `echo_file_aperture::conformance`, and the reference passes them. The runtime does not run them yet, flyingrobots/echo#1752. The crate's [rules table](../../crates/echo-file-aperture/README.md#running-the-contracts-cases) maps each rule to what asserts it, and names the rules that nothing asserts yet. Tests that describe a current disagreement are kept apart from tests of the intended contract, and each runtime change the contract requires is tracked.
 
 ## What exists today
 

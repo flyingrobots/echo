@@ -93,8 +93,10 @@ faults![
     HidesTheReason,
     /// A commit is answered with the reading from before it.
     AnswersWithTheReadingBefore,
-    /// A save that changed nothing is answered with a reading taken now.
-    AnswersWithAReadingTakenNow,
+    /// A save that changed nothing is answered with a basis nobody can use.
+    AnswersWithAnUnusableBasis,
+    /// A refusal for an unbound site or an unknown token is not remembered.
+    ForgetsARefusalItGaveByItself,
     /// A save that changed nothing is called a commit.
     CallsUnchangedACommit,
     /// A commit is called a save that changed nothing.
@@ -171,7 +173,6 @@ impl Faulty {
             | Fault::TakesOnlyTheLatestToken
             | Fault::TakesATokenItNeverIssued
             | Fault::AnswersWithTheReadingBefore
-            | Fault::AnswersWithAReadingTakenNow
             | Fault::NamesARevisionByItsContent
             | Fault::SettlesARefusal => self.inner.projection(site_id).ok(),
             _ => None,
@@ -210,6 +211,12 @@ impl Faulty {
         }
     }
 
+    /// Whether a binding could refuse `proposal` before it asks a runtime.
+    fn refuses_by_itself(&self, proposal: &FileContentProposal) -> bool {
+        self.inner.resolve(proposal.site_id).is_err()
+            || !self.issued.contains(&(proposal.site_id, proposal.basis))
+    }
+
     /// Changes what the reference answered.
     fn answer(
         &mut self,
@@ -219,6 +226,9 @@ impl Faulty {
         match (self.fault, &mut receipt.decision) {
             (Fault::HidesTheReason, FileContentDecision::Obstructed { reason }) => {
                 *reason = FileObstructionReason::MissingEvidence;
+            }
+            (Fault::AnswersWithAnUnusableBasis, FileContentDecision::Unchanged { projection }) => {
+                projection.basis = FileBasisToken::from_bytes([0; 32]);
             }
             (Fault::CallsUnchangedACommit, FileContentDecision::Unchanged { projection }) => {
                 receipt.decision = FileContentDecision::Committed {
@@ -244,9 +254,7 @@ impl Faulty {
             (Fault::AnswersWithTheReadingBefore, FileContentDecision::Committed { projection }) => {
                 *projection = before;
             }
-            (Fault::AnswersWithAReadingTakenNow, FileContentDecision::Unchanged { projection }) => {
-                *projection = now;
-            }
+
             (Fault::NamesARevisionByItsContent, _) => {
                 receipt.prior_revision = by_content(&before);
                 receipt.settled_revision = by_content(&now);
@@ -326,8 +334,11 @@ impl FileAperture for Faulty {
                     return Ok(first.clone());
                 }
             }
-            Fault::ForgetsEveryOperation => {
-                // Each arrival is the one operation of a session of its own.
+            Fault::ForgetsEveryOperation | Fault::ForgetsARefusalItGaveByItself
+                if self.fault == Fault::ForgetsEveryOperation
+                    || self.refuses_by_itself(&proposal) =>
+            {
+                // The arrival is the one operation of a session of its own.
                 if let Ok(session) = self.inner.open_session() {
                     if self.inner.confirm_session(session).is_ok() {
                         proposal.operation_id = FileOperationId::new(session, NonZeroU64::MIN);
@@ -348,7 +359,7 @@ impl FileAperture for Faulty {
         self.replace_basis(&mut proposal);
         let asked = proposal.operation_id.session();
         let decided = self.inner.propose_content(proposal);
-        if self.fault == Fault::ForgetsEveryOperation {
+        if asked != operation_id.session() && self.fault != Fault::IgnoresTheSession {
             self.inner.close_session(asked);
         }
         let mut receipt = decided?;
@@ -439,7 +450,6 @@ fn skipping_the_basis_when_the_bytes_match_fails_the_cases_about_it() {
             "a_site_that_returned_to_the_same_bytes_still_refuses_the_older_token",
             "a_token_never_issued_for_the_site_is_unknown_and_nothing_changes",
             "an_acknowledgement_only_moves_forward",
-            "an_unchanged_proposal_keeps_the_basis_it_was_made_on",
             "one_number_in_two_sessions_is_two_operations",
             "two_writers_with_one_basis_and_the_same_bytes_get_two_decisions",
         ])

@@ -103,9 +103,9 @@ The owner's ruling of 2026-12-23:
 
 Setting aside is not deleting. What was set aside is kept with its reason, and a report says how much there was, to those who may know. Arrival order changes neither the result nor what is set aside.
 
-**The issuer's statement is judged apart from the packet around it.** Its own signature vouches for it, whoever carries it and however badly it was wrapped. Otherwise a broken wrapper would hide a genuine contradiction behind a reason like "unverifiable". Two statements are compared at every place they share, so a statement about a shorter or a longer interval can contradict too. If they agree, they are used together, and fields that say nothing about the history make no dispute. If the issuer attests to more than was asked for, the answer says so.
+**The issuer's statement is judged apart from the packet around it.** Its own signature vouches for it, whoever carries it and however badly it was wrapped. Otherwise a broken wrapper would hide a genuine contradiction behind a reason like "unverifiable". Two statements are compared at every place they share, so a statement about a shorter or a longer interval can contradict too. If they agree, they are used together, and fields that say nothing about the history make no dispute. If the issuer attests to more than was asked for, the answer says so. If it attests only to a part, nothing is established about the target, not even that it existed, and the answer says how far the statements reach.
 
-**A denied sender.** Its packet is kept unopened. The sender gets the uniform denial, and the asker's answer says only that a number of packets were not examined. So "reconstructed" means: from the evidence that was admitted. A contradiction in a denied packet stays unseen at this point, which is the price of the denial. **Before a candidate is put in place,** someone who decides about participation has to admit or dismiss each such packet, and that decision is recorded.
+**A denied sender.** Its packet is kept unopened. The sender gets the uniform denial, and the asker's answer says only that a number of packets were not examined. So "reconstructed" means: from the evidence that was admitted. A contradiction in a denied packet stays unseen at this point, which is the price of the denial. **Before a candidate is put in place,** someone who decides about participation has to deal with them. Since anyone can send packets, a decision about each one would let strangers block every repair. So the proposal is a cutoff: packets that arrive later do not count for this repair. Those before it may be admitted one by one, and the rest dismissed together. The record names who did it, when, how many, and their digests. The packets are kept, so a contradiction can still be found afterwards. How to limit what is kept is open.
 
 **A dispute stops the reconstruction**, even if one of the candidates is complete, and preserves both statements. It takes two genuine signatures of the issuer, or one against the local basis. A dispute ends when a person with the authority settles it. The usual ways are a recorded fork, which makes one statement superseded, and a revoked key.
 
@@ -134,7 +134,7 @@ flowchart TD
 
 Four sets are enough and have no smaller set in them that is: James and Astra, Fable and Pip, Fable with Astra and Luna, and James with Pip and Luna. Every set gave the same answer in every order of arrival. Two well-chosen witnesses were enough while three others were not, so where copies are placed matters more than how many there are. Sixteen of 32 is a count of sets and no estimate of availability.
 
-Quarantine was tested with 27 pairings of a sufficient set and one packet from outside it, altered and denied, at every place in the order, and with 25 sets of signed packets for the rest of the table in section 6. An earlier version of the lab restored the history although a genuine contradiction had arrived: in a packet with a broken signature, in one whose records were malformed, and in statements about a shorter and a longer interval. All four are disputes now.
+Quarantine was tested with 27 pairings of a sufficient set and one packet from outside it, altered and denied, at every place in the order, and with 26 sets of signed packets for the rest of the table in section 6. An earlier version of the lab restored the history although a genuine contradiction had arrived: in a packet with a broken signature, in one whose records were malformed, and in statements about a shorter and a longer interval. All four are disputes now.
 
 **What Axio does here.** Axio's evaluator decides, for each set, whether the evidence is enough to restore the exact history. A correct "incomplete" is therefore not eligible, and that is an expected result. The evaluator is given claims by a trusted research adapter, which reads the records and checks the signatures. That is not a native Axio implementation. A native one would decode Echo's records and check the statements by itself, against keys and a list of cases fixed elsewhere. The two must be named apart wherever a receipt is shown. In neither case is a receipt an approval to repair.
 
@@ -142,6 +142,7 @@ Quarantine was tested with 27 pairings of a sufficient set and one packet from o
 
 - A real rollback with witnesses in separate storage, and recovery in a process that sees neither the unselected evidence nor the original.
 - Echo's own encoding, checkpoints, changed keys, and evidence that is out of reach told apart from evidence that does not exist.
+- Lineage and forks in the lab for several witnesses, which today compares only store and worldline. A superseded statement would still be a dispute there.
 - Late, repeated, contradictory and hostile answers, with limits on size and time.
 - An outside observer that counts no submissions, sees the store unchanged, and finds the holds after a crash.
 - The second way of section 3 with an Echo operation: remove every copy of a transaction, keep its causes, run the law apart, and report the level that was reached.
@@ -153,7 +154,7 @@ The pilot publishes no recovered history. Keeping copies stays voluntary unless 
 Each has a recommendation.
 
 1. **A wrong record in a signed packet.** Is only the record set aside, or the whole packet? _Recommended:_ only the record.
-2. **A denied packet.** Is it enough that it is counted, and examined before anything is put in place? _Recommended:_ yes.
+2. **Denied packets.** Is it enough that they are counted, and dealt with before anything is put in place? Who may set the cutoff and dismiss them together? _Recommended:_ yes, and whoever decides about participation, but not the program that reconstructs.
 3. **The level Echo aims at.** Exact transactions need Echo to hand out its records. Is that wanted, and to whom? _Recommended:_ existence first, and an export of durable records to authorized witnesses after WAL v2.
 4. **Authority.** Every repair needs authority bound to the store, the damage, the plan and the basis ([WAL v2, decision 5](wal-v2-rfc.md#11-the-owners-decisions)). Who holds it for putting a reconstructed history in place, and who may settle a dispute? _Recommended:_ the same person for both, who is neither the program that reconstructs nor a witness.
 5. **Lineage.** Does a store that was restored from witnesses keep its storage lineage? _Recommended:_ only if every restored transaction is exact. Anything less starts a new lineage that names the old one.

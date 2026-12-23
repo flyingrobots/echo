@@ -70,22 +70,23 @@ A statement grants nothing and holds no content. It leaves out raw authority ref
 ## 5. Presenting it
 
 1. **Authorize the presenter** for the scope it asks about, before comparing anything. Limit the input. A caller without authority gets one uniform denial, whether or not there is something to find.
-2. **Verify the statement** against the known keys of the issuer and the period each was valid in. An unknown key or a bad signature gives a statement no force. "Could not verify" and "is false" are kept apart internally.
-3. **Settle the lineage.** A higher tick proves nothing. In a graph, compare ancestry. Never invent an order for concurrent branches. If an authorized fork left the statement's lineage before the position it names, the statement is superseded. A replica that may be behind is no authority on what is missing.
+2. **Verify the statement** against the known keys of the issuer, the period each was valid in, and **the one lineage each speaks for**. A key of one lineage proves nothing about another. An unknown key or a bad signature gives a statement no force. "Could not verify" and "is false" are kept apart internally.
+3. **Settle the lineage.** A higher tick proves nothing. In a graph, compare ancestry. Never invent an order for concurrent branches. If an authorized fork left the statement's lineage before the position it names, the statement is superseded. After several forks, the earliest common position along the ancestry counts, since a later fork at an earlier place gives up more of every older lineage. A replica that may be behind is no authority on what is missing.
 4. **Inspect one fixed generation** of the store, with its checkpoints. If continuity cannot be decided, say so. A commitment whose segment was reclaimed under a verified checkpoint is still confirmed.
 5. **Record a contradiction** under the writer lease, after checking that neither the store nor the authority has changed. If one has, inspect again from step 3. The evidence and the affected scope go to a journal outside the suspect history. If that write fails, the scope stays unavailable. The journal is read before the store opens for writing, so a restart clears no hold.
 6. **Answer** with what the caller may know. The same statement presented again adds no hold, submits no work and moves no worldline.
 
-| Finding              | Meaning                                                                                                                        | Hold on dependent writes |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------ |
-| Confirmed            | The commitment is in the history, or under a verified checkpoint                                                               | No                       |
-| MissingHistory       | The authoritative history of this lineage ends before the position of a commitment it must contain, **however far before**     | Yes                      |
-| ConflictingHistory   | Another commit stands where this one, or its named predecessor, must be. Both are kept, and none is chosen                     | Yes                      |
-| Superseded           | An authorized fork left this lineage before the position. The statement stays true of the old lineage                          | No                       |
-| Foreign              | The statement is about another store, lineage or branch. Nothing is imported                                                   | No                       |
-| InsufficientEvidence | Ancestry, durability or scope cannot be decided, this is a replica that may be behind, or the store is closed by its own check | No                       |
-| Unverifiable         | The statement does not verify                                                                                                  | No                       |
-| Denied               | The caller may not ask                                                                                                         | No                       |
+| Finding              | Meaning                                                                                                                                            | Hold on dependent writes                              |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Confirmed            | The commitment is in the history, or under a verified checkpoint                                                                                   | No                                                    |
+| MissingHistory       | The authoritative history of this lineage ends before the position of a commitment it must contain, **however far before**                         | Yes                                                   |
+| ConflictingHistory   | Another commit stands where this one, or its named predecessor, must be. Both are kept, and none is chosen                                         | Yes                                                   |
+| Superseded           | An authorized fork left this lineage before the position. The statement stays true of the old lineage                                              | No                                                    |
+| UnrecordedLoss       | As Superseded, but the position lies beyond the last one that the fork record knew. So something was lost that nobody had noticed when they forked | No, but it is reported to whoever holds the authority |
+| Foreign              | The statement is about another store, lineage or branch. Nothing is imported                                                                       | No                                                    |
+| InsufficientEvidence | Ancestry, durability or scope cannot be decided, this is a replica that may be behind, or the store is closed by its own check                     | No                                                    |
+| Unverifiable         | The statement does not verify                                                                                                                      | No                                                    |
+| Denied               | The caller may not ask                                                                                                                             | No                                                    |
 
 The lab adds NoWitness for silence, which shows nothing.
 
@@ -98,10 +99,10 @@ A finding of missing history is stronger than an unknown outcome. The operation 
 A hold names the lineage, the position and the commit. The same statement presented again adds none. It ends in one of three ways, each recorded and none by a restart:
 
 1. **The history was repaired,** and a new inspection confirms the commitment. A repair that puts something else there leaves the hold.
-2. **Someone with the authority recorded a fork** that leaves the old lineage before the contradiction. The old statement is then superseded, now and whenever it is replayed. A rollback is never quietly renamed a fork: the record says who decided it and what was given up.
-3. **Someone with the authority revoked the key** for the period of the statement. It no longer verifies.
+2. **Someone with the authority recorded a fork** that leaves the old lineage before the contradiction. The old statement is then superseded, now and whenever it is replayed. A rollback is never quietly renamed a fork: the record says who decided it, what was given up, and **the last position that was known** then. A statement beyond that position does not vanish as superseded. It is reported as an unrecorded loss.
+3. **Someone with the authority revoked the key** for the period of the statement. It no longer verifies. That also silences the honest statements of the same period, and with them the evidence of a real loss. So the holds and statements of that key are reviewed first, and the record names those that were given up.
 
-**A hold must not be a way to stop a store.** It takes a caller who may present for this scope and a genuine statement of the issuer for this very lineage. An old statement cannot hold a store after an authorized fork. What remains is a store that somebody restored on purpose without recording it. It is held until they do, and that is the intention.
+**A hold must not be a way to stop a store.** It takes a caller who may present for this scope and a genuine statement of the issuer for this very lineage. An old statement cannot hold a store after an authorized fork. **A stolen key can.** With it, and with a caller who may present, someone can name any position and hold the whole store until a person has reviewed and revoked the key. What remains is a store that somebody restored on purpose without recording it. It is held until they do, and that is the intention.
 
 ### How far a hold reaches
 
@@ -139,18 +140,20 @@ All three are proposals and nothing here depends on them. What each system can d
 
 ## 7. The experiment
 
-`witnessed.py` in [the lab](causal-reconstruction-lab/README.md) runs 29 trials. In 25 of them a statement, or none, is presented, the store is restarted and it is presented again. They cover every finding above, among them the loss of one save with both its commits. Four trials go further: a repair, a repair with another history, a fork with and without authority, and a history that is caught up between the inspection and the hold.
+`witnessed.py` in [the lab](causal-reconstruction-lab/README.md) runs 34 trials. In 28 of them a statement, or none, is presented, the store is restarted and it is presented again. They cover every finding above, among them the loss of one save with both its commits. Six trials go further: a repair, a repair with another history, a fork and a revoked key, each first without authority, a fork after a loss that nobody knew of, and a history that is caught up between the inspection and the hold.
 
-The store in the lab has an admission port that counts and a log that can be written. An observer reads both, not the report of the code under test. Eleven controls run a wrong procedure on every trial, for example one that submits the operation again, cuts a conflict away, sees only the next commit, or loses its journal. Three change the evidence. Axio's receipts name what each one broke.
+The store in the lab has an admission port that counts and a log that can be written. An observer reads both, not the report of the code under test. Fifteen controls run a wrong procedure on every trial, for example one that submits the operation again, cuts a conflict away, sees only the next commit, or loses its journal. Three change the evidence. Axio's receipts name what each one broke.
 
-The issuer is synthetic, the store and its journal are objects in memory, and a restart does not read a disk. Checkpoints, real ancestry, the size of a hold, and any interface of Echo are not tested. A trusted adapter checks the signatures and makes the claims. Axio judges the claims and decodes nothing. A native Axio implementation that reads the statement and the log by itself is later work, and only that one could be evidence about Echo.
+The issuer is synthetic, the store and its journal are objects in memory, and a restart does not read a disk. **A hold in the lab is only an entry in the journal. It blocks no write**, so nothing here shows that a hold protects anything. How far it reaches, checkpoints, ancestry that is more than a line of forks, the review before a key is revoked, and any interface of Echo are not tested either. A trusted adapter checks the signatures and makes the claims. Axio judges the claims and decodes nothing. A native Axio implementation that reads the statement and the log by itself is later work, and only that one could be evidence about Echo.
 
 ## 8. Before it is switched on
 
-- **Echo** reproduces the rollback with a real statement and a separate process as the witness. It covers forks, lagging replicas, lost answers, checkpoints, and a kill while a hold is written. Submissions are counted at the admission port.
+- **Echo** reproduces the rollback with a real statement and a separate process as the witness. It covers forks, lagging replicas, lost answers, checkpoints, and a kill while a hold is written. Submissions are counted at the admission port, and a hold is shown to refuse them there.
 - **A witness** shows which statements survive when the store is restored from a backup.
 - **Continuum** shows that a denial looks the same whether or not the history exists.
 - **Axio** judges a campaign that was fixed outside the tested program, with its own decoder.
+
+**Open for later design:** whether a statement about another worldline, which is Foreign today, should reveal a loss that concerns the whole store. The chain of WAL commits is shared, so it could. It would also tell a caller something about a worldline outside its scope.
 
 The first milestone is to detect a loss and preserve the evidence. Repair comes later.
 
@@ -159,15 +162,16 @@ The first milestone is to detect a loss and preserve the evidence. Repair comes 
 Each has a recommendation.
 
 1. **Signing.** May Echo hold a signing key? Who issues, rotates and revokes it? _Recommended:_ yes, a key for each store lineage, issued and revoked by the host, with a validity period in every statement.
-2. **Forks.** Who may record one, so that a rollback can be told apart from it? [WAL v2](wal-v2-rfc.md#still-open) leaves open which lineage a restored or copied store has. _Recommended:_ whoever holds recovery authority for the store, and a restored or copied store gets a new lineage unless its history is shown to be complete.
-3. **How far a hold reaches:** the store, the worldline or the file (section 5). _Recommended:_ the store first, narrowed to the worldline by an authorized decision that accepts the loss of exact repair in place.
-4. **The journal of holds** can be lost in a second rollback. _Recommended:_ accept that the witness presents again, and keep the journal outside the store's snapshot where that is possible.
-5. **Coverage.** Does any product promise it, and so wait for a witness before it answers? _Recommended:_ none for now.
-6. **A journal in WARP DRIVE** (section 6). Should it exist before Echo signs statements? _Recommended:_ wait for signed statements, since before them it proves nothing by itself.
+2. **Presenting.** Who may present a statement, when a genuine one can hold the store? _Recommended:_ callers who may write to that worldline, and whoever holds recovery authority.
+3. **Forks.** Who may record one, so that a rollback can be told apart from it? [WAL v2](wal-v2-rfc.md#still-open) leaves open which lineage a restored or copied store has. _Recommended:_ whoever holds recovery authority for the store, and a restored or copied store gets a new lineage unless its history is shown to be complete.
+4. **How far a hold reaches:** the store, the worldline or the file (section 5). _Recommended:_ the store first, narrowed to the worldline by an authorized decision that accepts the loss of exact repair in place. The price is that a stolen key can stop every writer until it is revoked, and not only those of one worldline.
+5. **The journal of holds** can be lost in a second rollback. _Recommended:_ accept that the witness presents again, and keep the journal outside the store's snapshot where that is possible.
+6. **Coverage.** Does any product promise it, and so wait for a witness before it answers? _Recommended:_ none for now.
+7. **A journal in WARP DRIVE** (section 6). Should it exist before Echo signs statements? _Recommended:_ wait for signed statements, since before them it proves nothing by itself.
 
 ## 10. What the draft had wrong
 
-This RFC follows a draft of the owner of 2026-12-23. Its decision, protocol and findings are kept, with Superseded added for an old statement after an authorized fork. Three assumptions do not hold in the code:
+This RFC follows a draft of the owner of 2026-12-23. Its decision, protocol and findings are kept, with Superseded and UnrecordedLoss added for old statements after an authorized fork. Three assumptions do not hold in the code:
 
 - It started from existing receipts with evidence that can be unavailable. The evidence that is available is not a WAL commit either (section 3).
 - It bound a "commit identity" without saying which. Echo has two, and only the WAL commit pins the log.

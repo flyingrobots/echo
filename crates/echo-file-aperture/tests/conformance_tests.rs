@@ -3,14 +3,17 @@
 //! The in-memory reference passes every shared case of the contract, and
 //! every case can fail.
 
-use echo_file_aperture::conformance::{cases, failures, Case, CaseFile, Subject};
+use echo_file_aperture::conformance::{
+    cases, failures, skipped, Case, CaseFile, CaseGrant, Subject,
+};
 use echo_file_aperture::{
-    CausalSiteId, FileAperture, FileApertureError, FileApertureIncarnation, FileBasisToken,
-    FileBindingFailure, FileBindingScope, FileCapabilityRef, FileContentDecision,
-    FileContentDigest, FileContentIntentReceipt, FileContentProjection, FileContentProposal,
-    FileContentRevision, FileContractVersion, FileEvidence, FileObstructionReason, FileOperationId,
-    FileProposalError, FileReadingKey, FileSessionError, FileSessionId, FileSessionLimits,
-    FileSiteBinding, FileSiteId, HostFileSnapshot, InMemoryFileAperture,
+    CausalSiteId, FileAperture, FileApertureIncarnation, FileBasisToken, FileBindingFailure,
+    FileBindingScope, FileCapabilityRef, FileContentDecision, FileContentDigest,
+    FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileContentRevision,
+    FileContractVersion, FileDiscoveryError, FileEvidence, FileObstructionReason, FileOperationId,
+    FileProposalError, FileReadError, FileReadingKey, FileSessionError, FileSessionId,
+    FileSessionLimits, FileSiteBinding, FileSiteId, HostFileIdentity, HostFileSnapshot,
+    InMemoryFileAperture,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -47,6 +50,16 @@ impl Subject for Reference {
         Ok(aperture)
     }
 
+    /// The reference holds no policy.
+    fn open_granted(
+        &self,
+        _: &[CaseFile],
+        _: FileSessionLimits,
+        _: &CaseGrant,
+    ) -> Result<Option<InMemoryFileAperture>, Box<dyn Error>> {
+        Ok(None)
+    }
+
     fn capability(&self) -> FileCapabilityRef {
         CAPABILITY
     }
@@ -55,6 +68,305 @@ impl Subject for Reference {
 #[test]
 fn the_reference_passes_every_case() {
     assert_eq!(failures(&Reference), []);
+}
+
+/// The reference behind a policy on reads, and the ways to get one wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Policy {
+    /// The policy the contract asks for.
+    Kept,
+    /// Anybody may discover what the grant covers.
+    LetsAnybodyDiscover,
+    /// The authority to read content is taken for the authority to discover.
+    TakesReadingForDiscovering,
+    /// The authority to discover is taken for the authority to read content.
+    TakesDiscoveringForReading,
+    /// The grant is taken to cover every site.
+    IgnoresWhatTheGrantCovers,
+    /// A caller that may read content and not discover is told of an absence.
+    TellsAReaderOfAnAbsence,
+    /// Nobody is told of an absence.
+    DeniesEveryAbsence,
+    /// A caller that may discover is not told that the content is withheld.
+    HidesThatTheContentIsWithheld,
+    /// An absence is answered as an aperture without a policy does.
+    CallsAnAbsenceUnresolved,
+    /// A caller that may read content and not discover is told that a site
+    /// has more than one binding.
+    TellsAReaderOfAnAmbiguity,
+    /// A caller that may read content and not discover is told that a
+    /// binding names a causal site that holds nothing.
+    TellsAReaderOfAnEmptyBinding,
+    /// A caller that may discover is told that such a site is unresolved and
+    /// not that it is absent.
+    CallsAnEmptyBindingUnresolved,
+}
+
+/// The policies that are wrong only about a site whose binding cannot be
+/// used. No shared case has such a site, so none fails for them.
+const WRONG_ABOUT_A_BINDING: &[Policy] = &[
+    Policy::TellsAReaderOfAnAmbiguity,
+    Policy::TellsAReaderOfAnEmptyBinding,
+    Policy::CallsAnEmptyBindingUnresolved,
+];
+
+/// The policy the contract asks for, and the wrong ones a shared case fails.
+const POLICIES: &[Policy] = &[
+    Policy::Kept,
+    Policy::LetsAnybodyDiscover,
+    Policy::TakesReadingForDiscovering,
+    Policy::TakesDiscoveringForReading,
+    Policy::IgnoresWhatTheGrantCovers,
+    Policy::TellsAReaderOfAnAbsence,
+    Policy::DeniesEveryAbsence,
+    Policy::HidesThatTheContentIsWithheld,
+    Policy::CallsAnAbsenceUnresolved,
+];
+
+/// The reference, held by a caller with some authority to read.
+struct Guarded {
+    policy: Policy,
+    inner: InMemoryFileAperture,
+    discover: bool,
+    read_content: bool,
+    /// The sites the authority covers, or every one.
+    covers: Option<BTreeSet<FileSiteId>>,
+}
+
+impl Subject for Policy {
+    type Aperture = Guarded;
+
+    fn open(
+        &self,
+        files: &[CaseFile],
+        limits: FileSessionLimits,
+    ) -> Result<Guarded, Box<dyn Error>> {
+        Ok(Guarded {
+            policy: *self,
+            inner: Reference.open(files, limits)?,
+            discover: true,
+            read_content: true,
+            covers: None,
+        })
+    }
+
+    fn open_granted(
+        &self,
+        files: &[CaseFile],
+        limits: FileSessionLimits,
+        grant: &CaseGrant,
+    ) -> Result<Option<Guarded>, Box<dyn Error>> {
+        let covers = grant.covers.iter().map(HostFileIdentity::site_id);
+        Ok(Some(Guarded {
+            discover: grant.discover,
+            read_content: grant.read_content,
+            covers: Some(covers.collect::<Result<_, _>>()?),
+            ..self.open(files, limits)?
+        }))
+    }
+
+    fn capability(&self) -> FileCapabilityRef {
+        CAPABILITY
+    }
+}
+
+impl Guarded {
+    fn covers(&self, site_id: FileSiteId) -> bool {
+        self.policy == Policy::IgnoresWhatTheGrantCovers
+            || self
+                .covers
+                .as_ref()
+                .is_none_or(|covers| covers.contains(&site_id))
+    }
+
+    fn may_discover(&self, site_id: FileSiteId) -> bool {
+        let may = match self.policy {
+            Policy::LetsAnybodyDiscover => true,
+            Policy::TakesReadingForDiscovering => self.discover || self.read_content,
+            _ => self.discover,
+        };
+        may && self.covers(site_id)
+    }
+
+    fn may_read(&self, site_id: FileSiteId) -> bool {
+        let may = match self.policy {
+            Policy::TakesDiscoveringForReading => self.discover || self.read_content,
+            _ => self.read_content,
+        };
+        may && self.covers(site_id)
+    }
+
+    /// The answer for a site that does not resolve, to a caller that may
+    /// discover it.
+    fn not_there(&self, failure: FileBindingFailure) -> FileDiscoveryError {
+        match (self.policy, failure) {
+            (Policy::DeniesEveryAbsence, _) => FileDiscoveryError::Denied,
+            (Policy::CallsAnAbsenceUnresolved, _)
+            | (Policy::CallsAnEmptyBindingUnresolved, FileBindingFailure::Invalid)
+            | (_, FileBindingFailure::Ambiguous) => FileDiscoveryError::Unresolved(failure),
+            (_, FileBindingFailure::Missing | FileBindingFailure::Invalid) => {
+                FileDiscoveryError::Absent
+            }
+        }
+    }
+}
+
+impl FileAperture for Guarded {
+    fn open_session(&mut self) -> Result<FileSessionId, FileSessionError> {
+        self.inner.open_session()
+    }
+
+    fn confirm_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
+        self.inner.confirm_session(session)
+    }
+
+    fn close_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
+        self.inner.close_session(session);
+        Ok(())
+    }
+
+    fn resolve(&self, site_id: FileSiteId) -> Result<CausalSiteId, FileDiscoveryError> {
+        if !self.may_discover(site_id) {
+            return Err(FileDiscoveryError::Denied);
+        }
+        let resolved = self.inner.resolve(site_id);
+        resolved.map_err(|failure| self.not_there(failure))
+    }
+
+    fn projection(&mut self, site_id: FileSiteId) -> Result<FileContentProjection, FileReadError> {
+        let (may_discover, may_read) = (self.may_discover(site_id), self.may_read(site_id));
+        if !may_discover && !may_read {
+            return Err(FileReadError::Denied);
+        }
+        if let Err(failure) = self.inner.resolve(site_id) {
+            if !may_discover {
+                match (self.policy, failure) {
+                    (Policy::TellsAReaderOfAnAbsence, _) => {}
+                    (Policy::TellsAReaderOfAnAmbiguity, FileBindingFailure::Ambiguous)
+                    | (Policy::TellsAReaderOfAnEmptyBinding, FileBindingFailure::Invalid) => {
+                        return Err(FileReadError::Unresolved(failure));
+                    }
+                    _ => return Err(FileReadError::Denied),
+                }
+            }
+            return Err(match self.not_there(failure) {
+                FileDiscoveryError::Absent => FileReadError::Absent,
+                FileDiscoveryError::Unresolved(failure) => FileReadError::Unresolved(failure),
+                _ => FileReadError::Denied,
+            });
+        }
+        if may_read {
+            FileAperture::projection(&mut self.inner, site_id)
+        } else if self.policy == Policy::HidesThatTheContentIsWithheld {
+            Err(FileReadError::Denied)
+        } else {
+            Err(FileReadError::ContentDenied)
+        }
+    }
+
+    fn propose_content(
+        &mut self,
+        proposal: FileContentProposal,
+    ) -> Result<FileContentIntentReceipt, FileProposalError> {
+        self.inner.propose_content(proposal)
+    }
+}
+
+/// The cases of a policy on reads can be passed by an aperture that has one.
+#[test]
+fn an_aperture_with_a_policy_passes_every_case() {
+    assert_eq!(failures(&Policy::Kept), []);
+}
+
+/// What `policy` answers wrongly for a site with two bindings and for one
+/// whose binding names a causal site that holds nothing, under every grant.
+fn wrong_about_a_binding(policy: Policy) -> Result<Vec<String>, Box<dyn Error>> {
+    let site = |name: &[u8]| HostFileIdentity::new(name, None)?.site_id();
+    let (ambiguous, empty) = (site(b"/bound-twice")?, site(b"/holds-nothing")?);
+    let two = FileBindingFailure::Ambiguous;
+    let mut wrong = Vec::new();
+    for (discover, read_content, covered) in [
+        (false, false, true),
+        (true, false, true),
+        (false, true, true),
+        (true, true, true),
+        (true, true, false),
+    ] {
+        let mut aperture = Guarded {
+            discover,
+            read_content,
+            covers: Some(if covered {
+                BTreeSet::from([ambiguous, empty])
+            } else {
+                BTreeSet::new()
+            }),
+            ..policy.open(&[], FileSessionLimits::DEFAULT)?
+        };
+        for (host_site, causal) in [(ambiguous, 1), (ambiguous, 2), (empty, 3)] {
+            aperture.inner.declare_binding(FileSiteBinding {
+                scope: SCOPE,
+                host_site,
+                causal_site: CausalSiteId::from_bytes([causal; 32]),
+            })?;
+        }
+        let answers = if discover && covered {
+            [
+                (
+                    ambiguous,
+                    FileDiscoveryError::Unresolved(two),
+                    FileReadError::Unresolved(two),
+                ),
+                (empty, FileDiscoveryError::Absent, FileReadError::Absent),
+            ]
+        } else {
+            [ambiguous, empty].map(|site| (site, FileDiscoveryError::Denied, FileReadError::Denied))
+        };
+        for (site_id, unresolved, unread) in answers {
+            let grant = format!("discover {discover}, read {read_content}, covered {covered}");
+            let resolved = aperture.resolve(site_id);
+            if resolved != Err(unresolved) {
+                wrong.push(format!("{grant}: resolve answered {resolved:?}"));
+            }
+            let read = aperture.projection(site_id);
+            if read != Err(unread) {
+                wrong.push(format!("{grant}: projection answered {read:?}"));
+            }
+        }
+    }
+    Ok(wrong)
+}
+
+/// The shared cases pass each of these wrong policies, so an implementation
+/// with a policy needs a test like this one of its own.
+#[test]
+fn only_a_caller_that_may_discover_is_told_of_an_unusable_binding() {
+    let wrong = |policy| wrong_about_a_binding(policy).map_err(|error| error.to_string());
+    assert_eq!(wrong(Policy::Kept), Ok(Vec::new()));
+    for policy in WRONG_ABOUT_A_BINDING {
+        assert_eq!(failures(policy), [], "{policy:?}");
+        let wrong = wrong(*policy);
+        assert!(
+            wrong.as_ref().is_ok_and(|wrong| !wrong.is_empty()),
+            "{policy:?}: {wrong:?}"
+        );
+    }
+}
+
+/// An aperture that says it has no policy passes the cases about one without
+/// running them, and that can be seen.
+#[test]
+fn the_cases_an_aperture_without_a_policy_skips_are_named() {
+    let named = |skipped: Result<Vec<_>, Box<dyn Error>>| skipped.map_err(|e| e.to_string());
+    assert_eq!(
+        named(skipped(&Reference)),
+        Ok(vec![
+            "a_read_without_authority_gets_one_denial_whether_or_not_the_site_is_there",
+            "a_caller_that_may_only_discover_is_told_what_is_there_and_no_content",
+            "a_caller_that_may_only_read_content_is_told_of_no_absence",
+            "a_caller_that_may_discover_and_read_is_told_both",
+        ])
+    );
+    assert_eq!(named(skipped(&Policy::Kept)), Ok(Vec::new()));
 }
 
 /// Declares the ways to get the contract wrong, and the list of them.
@@ -157,6 +469,15 @@ impl Subject for Fault {
             behind: BTreeMap::new(),
             replaced: BTreeMap::new(),
         })
+    }
+
+    fn open_granted(
+        &self,
+        _: &[CaseFile],
+        _: FileSessionLimits,
+        _: &CaseGrant,
+    ) -> Result<Option<Faulty>, Box<dyn Error>> {
+        Ok(None)
     }
 
     fn capability(&self) -> FileCapabilityRef {
@@ -295,15 +616,12 @@ impl FileAperture for Faulty {
         Ok(())
     }
 
-    fn resolve(&self, site_id: FileSiteId) -> Result<CausalSiteId, FileBindingFailure> {
-        self.inner.resolve(site_id)
+    fn resolve(&self, site_id: FileSiteId) -> Result<CausalSiteId, FileDiscoveryError> {
+        FileAperture::resolve(&self.inner, site_id)
     }
 
-    fn projection(
-        &mut self,
-        site_id: FileSiteId,
-    ) -> Result<FileContentProjection, FileApertureError> {
-        let mut reading = self.inner.projection(site_id)?;
+    fn projection(&mut self, site_id: FileSiteId) -> Result<FileContentProjection, FileReadError> {
+        let mut reading = FileAperture::projection(&mut self.inner, site_id)?;
         let token = reading.basis;
         self.issued.insert((site_id, token));
         match self.fault {
@@ -375,9 +693,12 @@ impl FileAperture for Faulty {
     }
 }
 
-/// The names of the cases `fault` fails.
-fn failed_by(fault: Fault) -> BTreeSet<&'static str> {
-    failures(&fault).into_iter().map(|(name, _)| name).collect()
+/// The names of the cases `subject` fails.
+fn failed_by<S: Subject>(subject: &S) -> BTreeSet<&'static str> {
+    failures(subject)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// The README maps each rule to what asserts it. Every name there is a case
@@ -400,6 +721,14 @@ fn the_rules_table_names_every_case_and_nothing_that_does_not_exist() {
         ),
         ("tests/receipt_tests.rs", include_str!("receipt_tests.rs")),
         ("tests/session_tests.rs", include_str!("session_tests.rs")),
+        (
+            "tests/conformance_tests.rs",
+            include_str!("conformance_tests.rs"),
+        ),
+        (
+            "tests/read_answer_tests.rs",
+            include_str!("read_answer_tests.rs"),
+        ),
         (
             "tests/file-aperture-host-consumer/conformance.rs",
             include_str!("../../../tests/file-aperture-host-consumer/conformance.rs"),
@@ -459,7 +788,7 @@ fn the_rules_table_names_every_case_and_nothing_that_does_not_exist() {
 #[test]
 fn skipping_the_basis_when_the_bytes_match_fails_the_cases_about_it() {
     assert_eq!(
-        failed_by(Fault::SkipsTheBasisWhenTheBytesMatch),
+        failed_by(&Fault::SkipsTheBasisWhenTheBytesMatch),
         BTreeSet::from([
             "a_proposal_on_a_basis_the_site_left_is_obstructed_and_nothing_changes",
             "a_site_that_returned_to_the_same_bytes_still_refuses_the_older_token",
@@ -477,8 +806,22 @@ fn every_case_is_failed_by_some_fault_and_every_fault_fails_some_case() {
     assert_eq!(failures(&Fault::Nothing), []);
 
     let faults = FAULTS.iter().filter(|fault| **fault != Fault::Nothing);
-    let failed = faults.map(|fault| (*fault, failed_by(*fault)));
+    let failed = faults.map(|fault| (format!("{fault:?}"), failed_by(fault)));
     let failed = failed.collect::<Vec<_>>();
+    // No fault has a policy, so what `skipped` names is what none can fail.
+    let by_a_fault = failed.iter().flat_map(|(_, cases)| cases);
+    let by_a_fault = by_a_fault.copied().collect::<BTreeSet<_>>();
+    let unreached = cases::<Reference>();
+    let unreached = unreached.iter().map(Case::name);
+    let unreached = unreached.filter(|name| !by_a_fault.contains(name));
+    assert_eq!(
+        skipped(&Reference).ok(),
+        Some(unreached.collect::<Vec<_>>())
+    );
+
+    let policies = POLICIES.iter().filter(|policy| **policy != Policy::Kept);
+    let leaky = policies.map(|policy| (format!("{policy:?}"), failed_by(policy)));
+    let failed = failed.into_iter().chain(leaky).collect::<Vec<_>>();
     let harmless = failed.iter().filter(|(_, cases)| cases.is_empty());
     assert_eq!(harmless.count(), 0, "{failed:#?}");
 

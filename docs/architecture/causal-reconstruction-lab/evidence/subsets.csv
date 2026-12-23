@@ -1,0 +1,33 @@
+mask,witnesses,status,missing,eligible,minimal
+0,,NoWitness,,False,False
+1,James,Incomplete,"[104, 105]",False,False
+2,Fable,Incomplete,"[102, 105]",False,False
+3,James + Fable,Incomplete,[105],False,False
+4,Astra,Incomplete,"[102, 103]",False,False
+5,James + Astra,Reconstructed,,True,True
+6,Fable + Astra,Incomplete,[102],False,False
+7,James + Fable + Astra,Reconstructed,,True,False
+8,Pip,Incomplete,"[103, 104]",False,False
+9,James + Pip,Incomplete,[104],False,False
+10,Fable + Pip,Reconstructed,,True,True
+11,James + Fable + Pip,Reconstructed,,True,False
+12,Astra + Pip,Incomplete,[103],False,False
+13,James + Astra + Pip,Reconstructed,,True,False
+14,Fable + Astra + Pip,Reconstructed,,True,False
+15,James + Fable + Astra + Pip,Reconstructed,,True,False
+16,Luna,Incomplete,"[103, 105]",False,False
+17,James + Luna,Incomplete,[105],False,False
+18,Fable + Luna,Incomplete,[105],False,False
+19,James + Fable + Luna,Incomplete,[105],False,False
+20,Astra + Luna,Incomplete,[103],False,False
+21,James + Astra + Luna,Reconstructed,,True,False
+22,Fable + Astra + Luna,Reconstructed,,True,True
+23,James + Fable + Astra + Luna,Reconstructed,,True,False
+24,Pip + Luna,Incomplete,[103],False,False
+25,James + Pip + Luna,Reconstructed,,True,True
+26,Fable + Pip + Luna,Reconstructed,,True,False
+27,James + Fable + Pip + Luna,Reconstructed,,True,False
+28,Astra + Pip + Luna,Incomplete,[103],False,False
+29,James + Astra + Pip + Luna,Reconstructed,,True,False
+30,Fable + Astra + Pip + Luna,Reconstructed,,True,False
+31,James + Fable + Astra + Pip + Luna,Reconstructed,,True,False

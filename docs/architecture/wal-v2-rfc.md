@@ -212,7 +212,7 @@ If a log has to be kept after all, a separate tool converts it into a new store.
 
 The frontier lies in the same store as the log. A restored backup, a restored machine image or a storage device that forgets both leaves a consistent older store, and recovery opens it. No check inside the store can see that. "Open" means that the local evidence agrees with itself, not that nothing is missing.
 
-**What receipts as witnesses need from this format.** A separate RFC of the owner will say how receipts held outside Echo show such a loss and help to rebuild it. From this format it needs four things: a commit digest that names its store and pins all earlier history, that digest and its LSN handed to the caller, a statement made only after the frontier is durable, and records that can be checked against the digest whoever supplies them.
+**What receipts as witnesses need from this format.** [Witnessed commitments](witnessed-commitments-rfc.md) proposes how statements held outside Echo show such a loss, and [Causal reconstruction](causal-reconstruction-rfc.md) how several witnesses help to rebuild it. From this format it needs four things: a commit digest that names its store and pins all earlier history, that digest and its LSN handed to the caller, a statement made only after the frontier is durable, and records that can be checked against the digest whoever supplies them.
 
 ## 10. The failure model
 

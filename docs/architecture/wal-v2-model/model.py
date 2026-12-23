@@ -471,13 +471,17 @@ ORDERS = {
 }
 
 
-def main(argv):
-    if argv not in (["verify"], ["write"], ["observations"]):
-        raise SystemExit(__doc__)
+def check_vendored():
     for line in (VENDOR / "SHA256SUMS").read_text().splitlines():
         digest, name = line.split()
         if sha256((VENDOR / name).read_bytes()).hexdigest() != digest:
             raise SystemExit(f"{name} is not the file taken from Axio")
+
+
+def main(argv):
+    if argv not in (["verify"], ["write"], ["observations"]):
+        raise SystemExit(__doc__)
+    check_vendored()
     rows = observe(recover)
     names = [row["case"] for row in rows]
     if len(set(names)) != len(names):

@@ -70,8 +70,9 @@ impl RuntimeFileAperture {
     /// # Errors
     ///
     /// Returns [`OpenError::NotEmpty`] when the directory holds anything, and
-    /// changes nothing then. After any other error the directory holds an
-    /// unfinished creation. It is not repaired: use another one.
+    /// changes nothing then. After any other error the directory can hold a
+    /// part of a creation, which is not repaired. When only the last step
+    /// failed, it holds an aperture that opens.
     pub fn create(
         directory: &Path,
         genesis: &FileGenesis,
@@ -86,6 +87,10 @@ impl RuntimeFileAperture {
     /// Opens the aperture that was created in `directory`, and recovers
     /// everything it accepted. It creates none.
     ///
+    /// A proposal the log holds without a decision is decided here, under
+    /// `granted`, before anybody reads or proposes. So no later proposal
+    /// shares its Tick.
+    ///
     /// `granted` is not stored. The host names it each time.
     ///
     /// # Errors
@@ -95,7 +100,9 @@ impl RuntimeFileAperture {
     /// both be used.
     pub fn open(directory: &Path, granted: FileCapabilityRef) -> Result<Self, OpenError> {
         let (genesis, log) = directory::read(directory)?;
-        Self::start(&genesis, granted, Log::Existing(&log))
+        let mut aperture = Self::start(&genesis, granted, Log::Existing(&log))?;
+        aperture.runtime.settle_recovered()?;
+        Ok(aperture)
     }
 
     /// An aperture whose log is in memory. Everything it accepts is gone
@@ -188,8 +195,7 @@ impl RuntimeFileAperture {
     /// Decides a proposal to replace a site's content.
     ///
     /// It submits the proposal and runs one Tick. An operation the log holds
-    /// is not submitted again. It gets the decision it first got, or the one
-    /// this Tick makes when a restart came before its own.
+    /// is not submitted again. It gets the decision it first got.
     ///
     /// The session a proposal names is part of its identity and is not
     /// checked. A refusal for the site or the token is not remembered. Both
@@ -441,3 +447,6 @@ fn infrastructure(detail: Failure) -> FileProposalError {
 fn indeterminate(detail: Failure) -> FileProposalError {
     FileProposalError::IndeterminateSettlement { detail }
 }
+
+#[cfg(test)]
+mod shared_tick_tests;

@@ -37,8 +37,10 @@ fn start(directory: &Path, first: &FileGenesis) -> Result<(), OpenError> {
 
 - **Creating and opening are two calls.** Creating needs an empty directory. Opening creates no aperture, and refuses a directory without one.
 - **The genesis record is needed for recovery.** The log records changes. What they started from is only in the record.
-- **The record gets its final name last**, after the log is on disk. A creation that stopped earlier is refused by both calls and never repaired. It gave out no aperture, so it holds no save.
-- **The two belong together.** The operation the log holds is named after the genesis. A log beside the record of another genesis is refused, also when it holds no save.
+- **The record gets its final name last**, after the log is on disk. A creation that stopped earlier is refused by both calls and never repaired. It holds no save, because opening first makes that name durable.
+- **Opening decides what is undecided.** A process can stop after the log took a proposal and before its Tick. The next opening runs that Tick, under the capability it was given, before it returns the aperture.
+- **The two belong together.** The operation the log holds is named after the genesis. A log beside the record of another genesis is refused, also when it holds no save. So is a log that was emptied.
+- **A shortened log is not always noticed.** The runtime takes a log that ends early for one whose last write was torn, and drops the rest. So a log that was cut, or an older copy, opens with fewer saves. Damage to a record's stored length can look the same, and then the saves after it are lost.
 - **The record's digest finds damage.** It does not stop somebody who can write to the directory. Protecting the directory is up to the host.
 - **One owner.** A second process is refused while the first has the log open, and the message names `WriterEpochLeaseUnavailable`.
 
@@ -46,14 +48,14 @@ fn start(directory: &Path, first: &FileGenesis) -> Result<(), OpenError> {
 
 A read issues a basis token and keeps what the runtime needs to know about that read. A proposal is submitted to the runtime on that basis, and one Tick decides it. The runtime finds out whether the site was written since the read. This crate compares nothing itself.
 
-| What the runtime did                                | The answer                                         |
-| --------------------------------------------------- | -------------------------------------------------- |
-| Committed it                                        | `Committed`, or `Unchanged` when nothing differed  |
-| Found the site written since the read               | `Obstructed`, stale basis                          |
-| Committed another save of the site in the same Tick | `Obstructed`, footprint conflict                   |
-| Refused the capability                              | `Obstructed`, policy denial                        |
-| Refused it for a reason that is not the caller's    | `InfrastructureFailure`, and the site is as it was |
-| Failed after it may have logged the proposal        | `IndeterminateSettlement`                          |
+| What the runtime did                                   | The answer                                                                                   |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| Committed it                                           | `Committed`, or `Unchanged` when nothing differed                                            |
+| Found the site written since the read                  | `Obstructed`, stale basis                                                                    |
+| Decided another proposal for the site in the same Tick | `Obstructed`, footprint conflict. Each proposal gets its own Tick here, so no caller sees it |
+| Refused the capability                                 | `Obstructed`, policy denial                                                                  |
+| Refused it for a reason that is not the caller's       | `InfrastructureFailure`, and the site is as it was                                           |
+| Failed after it may have logged the proposal           | `IndeterminateSettlement`                                                                    |
 
 The crate answers four things without the runtime: another contract version, an operation ID the log holds with other input, content above `MAX_CONTENT_BYTES`, and a site or a token it does not know.
 

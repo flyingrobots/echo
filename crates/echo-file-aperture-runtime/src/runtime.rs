@@ -118,8 +118,8 @@ impl Runtime {
         let id = genesis.id();
         let (store, root) = genesis_graph(genesis);
         let head = WriterHeadKey {
-            // A log names its worldline. One written for another genesis
-            // names another, and the runtime refuses it.
+            // A log that holds a submission names its worldline. One written
+            // for another genesis names another, and the runtime refuses it.
             worldline_id: WorldlineId::from_bytes(of_genesis("worldline", id)),
             head_id: make_head_id(HEAD),
         };
@@ -156,7 +156,7 @@ impl Runtime {
                 .installed_echo_operation_package(package_id)
                 .is_none()
         {
-            return Err(OpenError::LogOfAnotherGenesis);
+            return Err(OpenError::LogMismatch);
         }
         let policy = EchoOperationAdmissionPolicy::exact(
             package_id.as_hash(),
@@ -274,6 +274,18 @@ impl Runtime {
     /// Runs one Tick, which settles everything that was submitted.
     pub(crate) fn tick(&mut self) -> Result<(), Failure> {
         self.host.tick_once().map(drop).map_err(failure)
+    }
+
+    /// Decides what a recovered log holds without a decision. It does nothing
+    /// when every submission has one.
+    pub(crate) fn settle_recovered(&mut self) -> Result<(), OpenError> {
+        let pending = self.host.runtime().pending_witnessed_submission_count() as u64;
+        if pending == 0 {
+            return Ok(());
+        }
+        // Each pass decides something or is the last one.
+        let passes = pending.saturating_mul(2).saturating_add(2);
+        self.host.run_until_idle(passes).map(drop).map_err(refused)
     }
 
     /// How `submission` was settled, or `None` when it was not. `proposed`
@@ -466,6 +478,10 @@ fn log_refused(error: TrustedRuntimeHostError) -> OpenError {
         TrustedRuntimeHostError::Wal(TrustedRuntimeWalError::Store(
             WalStoreError::WriterEpochLeaseUnavailable,
         )) => OpenError::InUse,
+        // The runtime holds a worldline the log does not know.
+        TrustedRuntimeHostError::Wal(TrustedRuntimeWalError::RuntimeAuthorityNotDurable {
+            ..
+        }) => OpenError::LogMismatch,
         error => refused(error),
     }
 }

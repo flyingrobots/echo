@@ -14,6 +14,10 @@
 //! What is not here yet is listed in the crate's README: sessions, authority
 //! for reads, and the `FileAperture` trait.
 
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
+
 mod aperture;
 mod directory;
 mod genesis;
@@ -27,6 +31,9 @@ pub use genesis::{FileGenesis, FileGenesisError, FileGenesisId, GenesisFile};
 use std::io;
 
 /// The most content one site can hold, in bytes.
+///
+/// It is part of the operation the log holds. An aperture created under
+/// another limit does not open: its log is answered as a mismatch.
 pub const MAX_CONTENT_BYTES: usize = 1024 * 1024;
 
 /// Why a file aperture was not created or opened.
@@ -38,9 +45,9 @@ pub enum OpenError {
     /// The directory holds no file aperture. Nothing was created.
     #[error("the directory holds no file aperture; create one first")]
     NotCreated,
-    /// A creation stopped before it finished. It never gave out an aperture,
-    /// so the directory holds no save.
-    #[error("the creation of a file aperture in this directory did not finish; create one in an empty directory")]
+    /// A creation stopped before it finished, or is still running. The
+    /// directory holds no save.
+    #[error("the creation of a file aperture in this directory has not finished; if no process is running it, create one in another, empty directory")]
     CreationUnfinished,
     /// The record of what the files first held cannot be used.
     #[error("the genesis record cannot be used: {0}")]
@@ -49,9 +56,10 @@ pub enum OpenError {
     /// would be missing.
     #[error("the log of this file aperture is missing")]
     LogMissing,
-    /// The log was not written for this genesis.
-    #[error("the log does not belong to the genesis record beside it")]
-    LogOfAnotherGenesis,
+    /// The log was not written for this genesis by this version, or its start
+    /// is gone.
+    #[error("the log does not match the genesis record beside it, or lost its start")]
+    LogMismatch,
     /// Another live aperture owns the log.
     #[error("another process has this file aperture open (WriterEpochLeaseUnavailable)")]
     InUse,

@@ -5,7 +5,8 @@
 //!
 //! It holds the genesis record and the log. The record gets its final name
 //! last, when the log beside it is on disk. So a directory with that name in
-//! it was created completely, and one without it never gave out an aperture.
+//! it was created completely. Opening makes that name durable before it gives
+//! out an aperture, so a directory without it holds no save.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -33,16 +34,18 @@ impl<'a> Creation<'a> {
         if fs::read_dir(root)?.next().is_some() {
             return Err(OpenError::NotEmpty);
         }
-        // Two creations can both find the directory empty. One gets the name.
-        let mut record = match File::create_new(root.join(UNFINISHED_GENESIS_FILE)) {
+        // Two creations can both find the directory empty. The log's
+        // directory keeps its name from here on, so one of them gets it,
+        // also when the other has finished in between.
+        match fs::create_dir(root.join(LOG_DIRECTORY)) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 return Err(OpenError::NotEmpty)
             }
-            record => record?,
-        };
+            claimed => claimed?,
+        }
+        let mut record = File::create_new(root.join(UNFINISHED_GENESIS_FILE))?;
         record.write_all(&genesis.encode())?;
         record.sync_all()?;
-        fs::create_dir(root.join(LOG_DIRECTORY))?;
         sync_directory(root)?;
         Ok(Self { root })
     }
@@ -67,7 +70,8 @@ impl<'a> Creation<'a> {
 pub(crate) fn read(root: &Path) -> Result<(FileGenesis, PathBuf), OpenError> {
     let stored = match fs::read(root.join(GENESIS_FILE)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(if root.join(UNFINISHED_GENESIS_FILE).try_exists()? {
+            // A creation makes the log's directory first and never removes it.
+            return Err(if root.join(LOG_DIRECTORY).try_exists()? {
                 OpenError::CreationUnfinished
             } else {
                 OpenError::NotCreated
@@ -76,6 +80,9 @@ pub(crate) fn read(root: &Path) -> Result<(FileGenesis, PathBuf), OpenError> {
         stored => stored?,
     };
     let genesis = FileGenesis::decode(&stored)?;
+    // The creation can have stopped between the rename and its sync. A save
+    // must not depend on a name that a power loss can undo.
+    sync_directory(root)?;
     let log = root.join(LOG_DIRECTORY);
     if log.is_dir() {
         Ok((genesis, log))

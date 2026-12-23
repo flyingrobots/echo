@@ -19,7 +19,8 @@ use echo_file_aperture::{
     FileSiteId, FileSiteIdentityPosture,
 };
 use echo_file_aperture_runtime::{
-    FileGenesis, FileGenesisError, GenesisFile, OpenError, RuntimeFileAperture, GENESIS_FILE,
+    FileGenesis, FileGenesisError, GenesisFile, LiveSessionState, OpenError, RuntimeFileAperture,
+    GENESIS_FILE,
 };
 
 const FILE: FileSiteId = FileSiteId::from_bytes([0xF1; 32]);
@@ -392,8 +393,45 @@ fn each_authority_has_the_limit_to_itself() {
     aperture.confirm_session(last).unwrap();
 }
 
+/// A caller that stops after each confirmation and writes nothing down fills
+/// its authority. The list is how it gets the sessions back to close them.
+#[test]
+fn an_authority_can_list_its_own_live_sessions_and_free_them() {
+    let directory = empty_directory("listed");
+    let mut confirmed = Vec::new();
+    drop(create(&directory, limits(3, 1)));
+    let theirs = session(&mut open(&directory, THEIRS, limits(3, 1)));
+    for _ in 0..3 {
+        confirmed.push(session(&mut open(&directory, MINE, limits(3, 1))));
+    }
+    let mut aperture = open(&directory, MINE, limits(3, 1));
+    let full = FileSessionError::NoRoom {
+        limit: limits(3, 1).sessions,
+    };
+    assert_eq!(aperture.open_session(), Err(full));
+    let want: Vec<_> = confirmed
+        .iter()
+        .map(|session| (*session, LiveSessionState::Confirmed))
+        .collect();
+    assert_eq!(aperture.live_sessions().unwrap(), want);
+
+    aperture.close_session(confirmed[1]).unwrap();
+    let next = aperture.open_session().unwrap();
+    let want = [
+        (confirmed[0], LiveSessionState::Confirmed),
+        (confirmed[2], LiveSessionState::Confirmed),
+        (next, LiveSessionState::Unconfirmed),
+    ];
+    assert_eq!(aperture.live_sessions().unwrap(), want);
+    drop(aperture);
+    let aperture = open(&directory, THEIRS, limits(3, 1));
+    let want = [(theirs, LiveSessionState::Confirmed)];
+    assert_eq!(aperture.live_sessions().unwrap(), want);
+}
+
 /// The record from before a store had a name. Without one, a session of it
-/// could be taken for a session of another store.
+/// could be taken for a session of another store. The bytes are whole, so the
+/// refusal says that they are older and not that they are damaged.
 #[test]
 fn a_genesis_record_without_the_name_of_the_store_is_refused() {
     let directory = empty_directory("unnamed");
@@ -403,6 +441,16 @@ fn a_genesis_record_without_the_name_of_the_store_is_refused() {
     let genesis = &stored[24..stored.len() - 32];
     let mut unnamed = genesis.to_vec();
     unnamed.extend_from_slice(blake3::hash(genesis).as_bytes());
+    fs::write(&path, &unnamed).unwrap();
+    let before = contents(&directory);
+    let refused = RuntimeFileAperture::open(&directory, MINE, limits(1, 1)).unwrap_err();
+    assert!(
+        matches!(refused, OpenError::Genesis(FileGenesisError::OlderFormat)),
+        "{refused:?}"
+    );
+    assert!(contents(&directory) == before, "the refusal changed it");
+    // A damaged one shows nothing.
+    unnamed[0] ^= 1;
     fs::write(&path, unnamed).unwrap();
     let refused = RuntimeFileAperture::open(&directory, MINE, limits(1, 1)).unwrap_err();
     assert!(

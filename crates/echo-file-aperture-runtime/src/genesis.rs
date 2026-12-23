@@ -76,6 +76,10 @@ pub enum FileGenesisError {
         /// The length of its content.
         len: usize,
     },
+    /// The stored record is whole and from before a store had a name. This
+    /// version does not read it, and changed nothing.
+    #[error("the stored record has an older format, without the name of the store")]
+    OlderFormat,
     /// The stored record is damaged, or is not one this version reads.
     #[error("the stored record is damaged or has an unknown format")]
     Unreadable,
@@ -170,6 +174,10 @@ impl FileGenesis {
         let (record, digest) = stored.split_last_chunk::<DIGEST_LEN>().ok_or(unreadable)?;
         if blake3::hash(record).as_bytes() != digest {
             return Err(unreadable);
+        }
+        // Before a store had a name the record was the genesis alone.
+        if record.starts_with(MAGIC) {
+            return Err(FileGenesisError::OlderFormat);
         }
         let mut body = record.strip_prefix(RECORD_MAGIC).ok_or(unreadable)?;
         let store = FileApertureIncarnation::from_bytes(take(&mut body)?);

@@ -28,6 +28,7 @@ mod sessions;
 pub use aperture::RuntimeFileAperture;
 pub use directory::{GENESIS_FILE, LOG_DIRECTORY, UNFINISHED_GENESIS_FILE};
 pub use genesis::{FileGenesis, FileGenesisError, FileGenesisId, GenesisFile};
+pub use sessions::{LiveSessionState, SessionsUnavailable};
 
 use std::io;
 

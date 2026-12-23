@@ -3,7 +3,7 @@
 
 //! The contract's reads and proposals, answered from the runtime.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -25,7 +25,7 @@ use crate::names::{authority_grant, operation_key, request_digest, revision, Poi
 use crate::runtime::{
     atom_digest, point_of, Commit, Decided, Failure, Log, NoRead, Runtime, SessionState, Settlement,
 };
-use crate::sessions::{Sessions, Standing};
+use crate::sessions::{LiveSessionState, Sessions, SessionsUnavailable, Standing};
 use crate::{OpenError, MAX_CONTENT_BYTES};
 
 /// The site a host file site is bound to.
@@ -60,6 +60,8 @@ pub struct RuntimeFileAperture {
     declared: BTreeMap<FileSiteId, Bound>,
     origins: BTreeMap<FileBasisToken, Origin>,
     sessions: Sessions,
+    /// The operations whose submission failed and may be in the log.
+    unsure: BTreeSet<Hash>,
 }
 
 impl fmt::Debug for RuntimeFileAperture {
@@ -180,6 +182,7 @@ impl RuntimeFileAperture {
             bindings,
             origins: BTreeMap::new(),
             sessions,
+            unsure: BTreeSet::new(),
         })
     }
 
@@ -207,6 +210,25 @@ impl RuntimeFileAperture {
     ///   unconfirmed one can have given way by then.
     pub fn open_session(&mut self) -> Result<FileSessionId, FileSessionError> {
         self.sessions.open(&mut self.runtime)
+    }
+
+    /// The sessions of this aperture's authority that are not closed, in the
+    /// order they were opened. An issuer that lost the identities it was
+    /// given finds them here, to close them. Sessions of other authorities
+    /// are not in it, and nothing says that there are any.
+    ///
+    /// A session in the list can belong to another user of the same authority
+    /// that is still running. Closing it gives up every outcome that one
+    /// waits for, so it is for the owner of the authority to decide. No
+    /// confirmed session closes by itself.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionsUnavailable`] when the log cannot say.
+    pub fn live_sessions(
+        &self,
+    ) -> Result<Vec<(FileSessionId, LiveSessionState)>, SessionsUnavailable> {
+        self.sessions.live(&self.runtime)
     }
 
     /// Records that the issuer of `session` has written it down.
@@ -302,14 +324,16 @@ impl RuntimeFileAperture {
     ///   never confirmed, or an operation that was submitted with other
     ///   input. Nothing is submitted.
     /// - [`FileProposalError::OutcomeUnknown`] in a session of another store,
-    ///   and for an operation the log does not hold in a session that is
-    ///   closed.
+    ///   for an operation the log does not hold in a session that is closed,
+    ///   and for one this host does not hold when the log cannot be read or
+    ///   an earlier submission of it failed. One it holds gets its receipt.
     /// - [`FileProposalError::WindowFull`] for a new operation that is too far
     ///   past the last one the caller acknowledged since the aperture was
     ///   opened.
-    /// - [`FileProposalError::InfrastructureFailure`] when the runtime failed
-    ///   before it was given the proposal, or refused it for a reason that is
-    ///   not the caller's. The site is as it was.
+    /// - [`FileProposalError::InfrastructureFailure`] when the runtime was
+    ///   never given the operation, because an earlier one could not be
+    ///   decided, or when it refused it for a reason that is not the
+    ///   caller's. The operation changed nothing.
     /// - [`FileProposalError::IndeterminateSettlement`] when the proposal may
     ///   be in the log and its decision is not known.
     pub fn propose_content(
@@ -341,31 +365,29 @@ impl RuntimeFileAperture {
                 number,
             }));
         }
-        let standing = self.sessions.standing(&self.runtime, session);
-        let decides = match standing.map_err(infrastructure)? {
-            Standing::Elsewhere => return Err(FileProposalError::OutcomeUnknown { operation_id }),
+        let unknown = FileProposalError::OutcomeUnknown { operation_id };
+        let occurrence = (operation_key(operation_id), request_digest(proposal));
+        let Ok(standing) = self.sessions.standing(&self.runtime, session) else {
+            // The log cannot be read. What this host holds of the operation is
+            // still true. It proves nothing of one that it does not hold.
+            let submission = self.recorded(operation_id, occurrence)?.ok_or(unknown)?;
+            return self.settle(proposal, submission);
+        };
+        let decides = match standing {
+            Standing::Elsewhere => return Err(unknown),
             Standing::NeverIssued => {
                 return Err(malformed(FileApertureError::UnknownSession { session }));
             }
             Standing::Here(SessionState::Closed) => false,
             Standing::Here(state) => {
-                self.check_acknowledgement(session, acknowledged)?;
+                self.check_acknowledgement(operation_id, acknowledged)?;
                 if state != SessionState::Confirmed {
                     return Err(malformed(FileApertureError::UnconfirmedSession { session }));
                 }
                 true
             }
         };
-        let occurrence = (operation_key(operation_id), request_digest(proposal));
-        let recorded = match self.runtime.recorded(occurrence.0) {
-            Ok(Some((_, input))) if input != occurrence.1 => {
-                return Err(malformed(FileApertureError::OperationIdReused {
-                    operation_id,
-                }));
-            }
-            Ok(recorded) => recorded.map(|(submission, _)| submission),
-            Err(detail) => return Err(infrastructure(detail)),
-        };
+        let recorded = self.recorded(operation_id, occurrence)?;
         // The proposal is well formed, so its acknowledgement is taken, also
         // when it gets no decision itself.
         let last = decides.then(|| self.sessions.acknowledge(session, acknowledged));
@@ -375,17 +397,46 @@ impl RuntimeFileAperture {
             // The log holds every operation that was submitted. So this one is
             // new, and it is not among the acknowledged ones.
             let Some(last) = last else {
-                return Err(FileProposalError::OutcomeUnknown { operation_id });
+                return Err(unknown);
             };
             if number.get() > last {
                 return Err(FileProposalError::WindowFull { operation_id, last });
             }
             // An earlier proposal can be in the log undecided, when its Tick
             // failed. This one is not submitted before that one is decided.
-            self.runtime.settle_undecided().map_err(infrastructure)?;
-            self.submit(proposal, occurrence).map_err(indeterminate)?
+            if let Err(detail) = self.runtime.settle_undecided() {
+                // Nothing was sent for this proposal now. It may have been
+                // before.
+                let sent = self.unsure.contains(&occurrence.0);
+                return Err(if sent {
+                    unknown
+                } else {
+                    infrastructure(detail)
+                });
+            }
+            self.unsure.insert(occurrence.0);
+            let submission = self.submit(proposal, occurrence).map_err(indeterminate)?;
+            self.unsure.remove(&occurrence.0);
+            submission
         };
         self.settle(proposal, submission)
+    }
+
+    /// The submission this host holds for an operation, if it holds one.
+    fn recorded(
+        &self,
+        operation_id: FileOperationId,
+        (key, input): (Hash, Hash),
+    ) -> Result<Option<Hash>, FileProposalError> {
+        match self.runtime.recorded(key) {
+            Ok(Some((_, held))) if held != input => {
+                Err(malformed(FileApertureError::OperationIdReused {
+                    operation_id,
+                }))
+            }
+            Ok(recorded) => Ok(recorded.map(|(submission, _)| submission)),
+            Err(_) => Err(FileProposalError::OutcomeUnknown { operation_id }),
+        }
     }
 
     /// Refuses an acknowledgement of an operation that was not decided. The
@@ -393,15 +444,22 @@ impl RuntimeFileAperture {
     /// operation of the session it covers.
     fn check_acknowledgement(
         &self,
-        session: FileSessionId,
+        proposed: FileOperationId,
         through: u64,
     ) -> Result<(), FileProposalError> {
+        let session = proposed.session();
         // It ends at the first number the log has no decision for, so it
         // takes no more steps than the session has operations.
         let mut next = NonZeroU64::MIN.saturating_add(self.sessions.acknowledged(session));
         while next.get() <= through {
             let key = operation_key(FileOperationId::new(session, next));
-            if !self.runtime.is_decided(key).map_err(infrastructure)? {
+            let decided =
+                self.runtime
+                    .is_decided(key)
+                    .map_err(|_| FileProposalError::OutcomeUnknown {
+                        operation_id: proposed,
+                    })?;
+            if !decided {
                 return Err(malformed(FileApertureError::UnsettledAcknowledged {
                     session,
                     number: next,
@@ -481,7 +539,7 @@ impl RuntimeFileAperture {
         Ok(match settled {
             Settlement::Committed(commit) => {
                 let bound = *self.declared.get(&proposal.site_id).ok_or_else(|| {
-                    infrastructure("the log holds a save of a site nobody declared".to_owned())
+                    indeterminate("the log holds a save of a site nobody declared".to_owned())
                 })?;
                 self.accept(proposal, bound, submission, &commit)
             }

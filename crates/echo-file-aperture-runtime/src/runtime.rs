@@ -253,11 +253,8 @@ impl Runtime {
     }
 
     /// The sessions of `owner` that are not closed, the oldest first.
-    pub(crate) fn live_sessions(
-        &self,
-        owner: Hash,
-    ) -> Result<Vec<(u64, SessionState)>, FileSessionError> {
-        let live = self.host.live_host_sessions().map_err(session_failure)?;
+    pub(crate) fn live_sessions(&self, owner: Hash) -> Result<Vec<(u64, SessionState)>, Failure> {
+        let live = self.host.live_host_sessions().map_err(failure)?;
         Ok(live
             .into_iter()
             .filter(|(session, _)| session.owner() == owner)
@@ -507,7 +504,8 @@ impl Runtime {
                     tick: at.worldline_tick_after().as_u64(),
                 }))
             }
-            other => Settlement::Broken(format!("an outcome no save has: {other:?}")),
+            // It does not show that nothing was written.
+            other => return Err(format!("an outcome no save has: {other:?}")),
         }))
     }
 

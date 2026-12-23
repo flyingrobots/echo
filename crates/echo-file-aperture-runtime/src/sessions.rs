@@ -17,6 +17,24 @@ use echo_file_aperture::{
 
 use crate::runtime::{Failure, Runtime, SessionState};
 
+/// How a session that is not closed stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveSessionState {
+    /// Nobody confirmed it. Nothing was decided in it, and it gives way when
+    /// its authority needs the room.
+    Unconfirmed,
+    /// Its issuer confirmed it. Only closing it ends it.
+    Confirmed,
+}
+
+/// The log cannot say how sessions stand. The aperture has to be opened again.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the record of sessions cannot be read: {detail}")]
+pub struct SessionsUnavailable {
+    /// What the runtime reported.
+    pub detail: String,
+}
+
 /// How a session of the caller's own authority stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Standing {
@@ -62,7 +80,9 @@ impl Sessions {
 
     pub(crate) fn open(&self, runtime: &mut Runtime) -> Result<FileSessionId, FileSessionError> {
         let owner = *self.authority.as_bytes();
-        let live = runtime.live_sessions(owner)?;
+        let live = runtime
+            .live_sessions(owner)
+            .map_err(|_| FileSessionError::NotRecorded)?;
         let limit = self.limits.sessions;
         let waiting: Vec<_> = live
             .iter()
@@ -87,7 +107,31 @@ impl Sessions {
             }
             (issued, _) => issued,
         };
-        issued.map(|ordinal| FileSessionId::from_parts(self.authority, self.incarnation, ordinal))
+        issued.map(|ordinal| self.named(ordinal))
+    }
+
+    /// The sessions of this authority that are not closed, the oldest first.
+    pub(crate) fn live(
+        &self,
+        runtime: &Runtime,
+    ) -> Result<Vec<(FileSessionId, LiveSessionState)>, SessionsUnavailable> {
+        let live = runtime
+            .live_sessions(*self.authority.as_bytes())
+            .map_err(|detail| SessionsUnavailable { detail })?;
+        Ok(live
+            .into_iter()
+            .map(|(ordinal, state)| {
+                let state = match state {
+                    SessionState::Confirmed => LiveSessionState::Confirmed,
+                    _ => LiveSessionState::Unconfirmed,
+                };
+                (self.named(ordinal), state)
+            })
+            .collect())
+    }
+
+    fn named(&self, ordinal: u64) -> FileSessionId {
+        FileSessionId::from_parts(self.authority, self.incarnation, ordinal)
     }
 
     pub(crate) fn confirm(

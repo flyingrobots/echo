@@ -505,3 +505,158 @@ fn a_change_to_a_session_that_the_log_cannot_take_is_not_recorded() {
     aperture.confirm_session(waiting).unwrap();
     aperture.close_session(first_session()).unwrap();
 }
+
+/// Nobody can read or write the log, so how a session stands is not known.
+/// What this host holds of an operation is still true, and gives its receipt.
+/// For any other the answer never says that nothing happened: the second may
+/// have reached the log.
+#[cfg(unix)]
+#[test]
+fn no_answer_says_that_nothing_happened_while_the_log_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = empty_directory("unreadable");
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
+    let first = proposal(&mut aperture, 1, FILE, b"two");
+    let settled = aperture.propose_content(&first).unwrap();
+    let second = proposal(&mut aperture, 2, FILE, b"three");
+    let third = proposal(&mut aperture, 3, OTHER, b"four");
+    let mut reuse = second.clone();
+    reuse.operation_id = first.operation_id;
+
+    let log = files_below(&directory.join(crate::LOG_DIRECTORY));
+    let set = |mode| {
+        for path in &log {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    set(0o000);
+    let reads_anyway = fs::File::open(&log[0]).is_ok();
+    let sent = aperture.propose_content(&second);
+    let answers = [
+        &second,
+        &first,
+        &reuse,
+        &third,
+        &second.clone().acknowledging(1),
+    ]
+    .map(|made| aperture.propose_content(made));
+    let listed = aperture.live_sessions();
+    set(0o600);
+    if reads_anyway {
+        assert!(std::env::var_os("CI").is_none(), "CI has to run this test");
+        eprintln!("skipped: this user reads every file");
+        return;
+    }
+    assert!(
+        matches!(sent, Err(FileProposalError::IndeterminateSettlement { .. })),
+        "{sent:?}"
+    );
+    let unknown = |made: &FileContentProposal| {
+        Err(FileProposalError::OutcomeUnknown {
+            operation_id: made.operation_id,
+        })
+    };
+    let reused = Err(malformed(FileApertureError::OperationIdReused {
+        operation_id: first.operation_id,
+    }));
+    let want = [
+        unknown(&second),
+        Ok(settled.clone()),
+        reused,
+        unknown(&third),
+        unknown(&second),
+    ];
+    assert_eq!(answers, want);
+    assert!(listed.is_err(), "{listed:?}");
+    drop(aperture);
+
+    // The next host answers each with one decision.
+    let mut aperture = open(&directory, GRANTED).unwrap();
+    assert_eq!(aperture.propose_content(&first).unwrap(), settled);
+    aperture.projection(FILE).unwrap();
+    let decided = aperture.propose_content(&second).unwrap();
+    assert!(matches!(
+        decided.decision,
+        FileContentDecision::Committed { .. }
+    ));
+    assert_eq!(aperture.propose_content(&second).unwrap(), decided);
+}
+
+/// The proposal may be in the log since its append failed. While an earlier
+/// one keeps it from being sent again, it is not told that it was not sent.
+/// One this host never sent is.
+#[cfg(unix)]
+#[test]
+fn a_proposal_that_may_be_in_the_log_is_not_called_unsubmitted_while_it_waits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = empty_directory("unsure");
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
+    let unsure = proposal(&mut aperture, 1, FILE, b"two");
+    let waiting = proposal(&mut aperture, 2, OTHER, b"waiting");
+    let never = proposal(&mut aperture, 3, FILE, b"never");
+    let log = files_below(&directory.join(crate::LOG_DIRECTORY));
+    let set = |mode| {
+        for path in &log {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    set(0o400);
+    let writes_anyway = fs::OpenOptions::new().append(true).open(&log[0]).is_ok();
+    let sent = aperture.propose_content(&unsure);
+    set(0o600);
+    submit_alone(&mut aperture, &waiting);
+    set(0o400);
+    let answers = [&unsure, &never].map(|made| aperture.propose_content(made));
+    set(0o600);
+    if writes_anyway {
+        assert!(std::env::var_os("CI").is_none(), "CI has to run this test");
+        eprintln!("skipped: this user writes to a read-only file");
+        return;
+    }
+    assert!(
+        matches!(sent, Err(FileProposalError::IndeterminateSettlement { .. })),
+        "{sent:?}"
+    );
+    let operation_id = unsure.operation_id;
+    let [unsure_answer, never_answer] = answers;
+    assert_eq!(
+        unsure_answer,
+        Err(FileProposalError::OutcomeUnknown { operation_id })
+    );
+    assert!(
+        matches!(
+            never_answer,
+            Err(FileProposalError::InfrastructureFailure { .. })
+        ),
+        "{never_answer:?}"
+    );
+    // The log takes writes again, so it is sent again and decided once.
+    let decided = aperture.propose_content(&unsure).unwrap();
+    assert!(matches!(
+        decided.decision,
+        FileContentDecision::Committed { .. }
+    ));
+    drop(aperture);
+    let mut aperture = open(&directory, GRANTED).unwrap();
+    assert_eq!(aperture.propose_content(&unsure).unwrap(), decided);
+}
+
+/// No aperture loses a declaration. If one did, a save that landed is not
+/// answered as one that did not.
+#[test]
+fn a_commit_that_cannot_be_described_is_not_called_undone() {
+    let mut aperture = ephemeral(&genesis(), GRANTED).unwrap();
+    let made = proposal(&mut aperture, 1, FILE, b"two");
+    aperture.propose_content(&made).unwrap();
+    aperture.declared.remove(&FILE).unwrap();
+    let answer = aperture.propose_content(&made);
+    assert!(
+        matches!(
+            answer,
+            Err(FileProposalError::IndeterminateSettlement { .. })
+        ),
+        "{answer:?}"
+    );
+}

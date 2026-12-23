@@ -826,6 +826,11 @@ impl RuntimeFileAperture {
         let retained = self.outcome(&submission);
         let runtime = self.runtime_evidence(&submission);
         let settled_revision = match (retained, self.resolve(site_id)) {
+            // Nothing wrote the site, so its revision is the prior one,
+            // which Echo does not name.
+            (Retained::Committed(_), _) if self.unchanged(proposal) => {
+                FileEvidence::Unavailable(FileEvidenceGap::NotReported)
+            }
             (Retained::Committed(evidence), Ok(causal_site)) => {
                 FileEvidence::Available(revision(causal_site, &evidence.commit_id))
             }
@@ -837,6 +842,14 @@ impl RuntimeFileAperture {
             ) => obstructed(FileObstructionReason::PolicyDenied),
             Retained::RefusedAtAdmission(kind) => {
                 panic!("a refusal at admission this witness maps no contract reason to: {kind:?}")
+            }
+            Retained::Committed(_) if self.unchanged(proposal) => {
+                let origin = &self.origins[&proposal.basis];
+                let point = Point::of_read(&origin.basis);
+                let bytes = proposal.bytes.clone();
+                FileContentDecision::Unchanged {
+                    projection: reading_at(site_id, origin.causal_site, point, bytes),
+                }
             }
             Retained::Committed(evidence) => {
                 // A read made now retains the origin of the token below when
@@ -866,6 +879,14 @@ impl RuntimeFileAperture {
             }
         };
         answer(decision, settled_revision, runtime, Some(retained))
+    }
+
+    /// Whether a proposal the runtime committed wrote nothing. The runtime
+    /// validated that the site was not written since the read the basis
+    /// names, so the content of that read is what the site held.
+    fn unchanged(&self, proposal: &FileContentProposal) -> bool {
+        self.origins[&proposal.basis].atom_digest
+            == echo_operation_atom_value_digest_v1(content_type(), &proposal.bytes)
     }
 
     pub(crate) fn committed(

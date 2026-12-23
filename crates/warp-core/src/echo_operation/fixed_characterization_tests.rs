@@ -563,6 +563,50 @@ fn recovery_reconstructs_the_pinned_preparation() {
     );
 }
 
+/// A replacement that equals the value writes nothing. The attachment is a
+/// read in both footprints, the patch has no operation and no output, and
+/// the budget consumed is that of a write of the same length.
+#[test]
+fn a_replacement_equal_to_the_value_prepares_no_write() {
+    let cas = compare_and_set_installation();
+    let present = node("present");
+    let state = state_with(&[present]);
+    let prepared = |replacement: &[u8]| {
+        let invocation = compare_and_set_invocation(
+            &cas,
+            &state,
+            present,
+            b"before",
+            replacement,
+            package_budget(),
+        );
+        match prepare(&cas, &invocation, &state, &state) {
+            EchoOperationPreparationV1::Prepared(prepared) => prepared,
+            other => panic!("the operation prepares, got {other:?}"),
+        }
+    };
+    let slot = AttachmentKey::node_alpha(present);
+    let equal = prepared(b"before");
+    let other = prepared(b"beforf");
+
+    assert!(equal.patch().ops().is_empty());
+    assert!(equal.patch().out_slots().is_empty());
+    assert_eq!(equal.patch().in_slots(), other.patch().in_slots());
+    assert_eq!(equal.declared_footprint(), equal.actual_footprint());
+    assert!(equal
+        .actual_footprint()
+        .a_read
+        .iter()
+        .any(|key| *key == slot));
+    assert!(equal.actual_footprint().a_write.is_empty());
+    assert!(other
+        .actual_footprint()
+        .a_write
+        .iter()
+        .any(|key| *key == slot));
+    assert_eq!(equal.consumed_budget(), other.consumed_budget());
+}
+
 /// 64 independent create-if-absent preparations, one per node, ready for one
 /// batch. The count is the literal fixture size, not the candidate limit.
 fn sixty_four_creates(

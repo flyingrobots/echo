@@ -2029,6 +2029,125 @@ fn filesystem_wal_recovers_installed_meaning_consequence_and_typed_receipt() {
     );
 }
 
+/// Commits one compare-and-set of `before` on a node the state root does not
+/// reach, and opens the log on a host whose initial state holds
+/// `recovered_node` there instead. The root is the same, so nothing but the
+/// check of the parent state can tell. Returns what recovery said, and the
+/// value the node then holds.
+fn recover_a_detached_save(
+    replacement: &[u8],
+    recovered_type: &str,
+    recovered_atom: Option<(warp_core::TypeId, &'static [u8])>,
+) -> Result<Option<AttachmentValue>, String> {
+    let wal_dir = TempWalDir::new();
+    let atom_type = make_type_id("operation-fixture-atom");
+    let detached = make_node_id("operation-fixture-detached");
+    let budget = EchoOperationBudgetV1::new(16, 4_096, 4_096);
+    {
+        let (mut host, head_key, _, node) = fixture_host_with_bare_node(
+            detached,
+            make_type_id("operation-fixture-node"),
+            Some((atom_type, b"before")),
+        );
+        host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+            .expect("the fresh filesystem WAL opens");
+        let installed = install_fixture_operation(&mut host);
+        let basis = host
+            .echo_operation_evaluation_basis_v1(
+                head_key,
+                warp_core::echo_operation_anchored_node_application_basis_v1(
+                    node, atom_type, b"before",
+                ),
+            )
+            .expect("Echo resolves the exact basis");
+        let invocation = canonical_invocation(
+            &installed,
+            basis,
+            node,
+            warp_core::echo_operation_atom_value_digest_v1(atom_type, b"before"),
+            replacement.to_vec(),
+            budget,
+        );
+        let admitted = host
+            .admit_echo_operation_invocation(&invocation_policy(), &invocation)
+            .expect("the invocation is admitted");
+        let EchoOperationPreparationV1::Prepared(prepared) =
+            host.prepare_echo_operation_v1(admitted)
+        else {
+            panic!("the lawful invocation must prepare");
+        };
+        assert_eq!(
+            prepared.patch().ops().is_empty(),
+            replacement == b"before",
+            "only a replacement equal to the value writes nothing"
+        );
+        host.commit_prepared_echo_operation_v1(prepared)
+            .expect("the durable operation commits");
+    }
+    let (mut fresh, head_key, _, node) =
+        fixture_host_with_bare_node(detached, make_type_id(recovered_type), recovered_atom);
+    fresh
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .map_err(|error| error.to_string())?;
+    Ok(fresh
+        .runtime()
+        .worldlines()
+        .get(&head_key.worldline_id)
+        .expect("the recovered worldline exists")
+        .state()
+        .store(&node.warp_id)
+        .and_then(|store| store.node_attachment(&node.local_id))
+        .cloned())
+}
+
+/// Recovery checks a compare-and-set against the parent state it was made
+/// on: the node, its type, and the value its receipt names. An unchanged
+/// save writes nothing, so replaying its patch cannot show a difference.
+#[test]
+fn recovery_refuses_a_compare_and_set_its_parent_state_contradicts() {
+    let atom_type = make_type_id("operation-fixture-atom");
+    let node_type = "operation-fixture-node";
+    for replacement in [b"before".as_slice(), b"after"] {
+        assert_eq!(
+            recover_a_detached_save(replacement, node_type, Some((atom_type, b"before"))),
+            Ok(Some(AttachmentValue::Atom(AtomPayload::new(
+                atom_type,
+                Bytes::copy_from_slice(replacement),
+            )))),
+            "an honest log recovers"
+        );
+        for (contradiction, recovered_type, recovered_atom) in [
+            (
+                "another value",
+                node_type,
+                Some((atom_type, b"OTHER!".as_slice())),
+            ),
+            ("no attachment", node_type, None),
+            (
+                "another atom type",
+                node_type,
+                Some((
+                    make_type_id("operation-fixture-other"),
+                    b"before".as_slice(),
+                )),
+            ),
+            (
+                "another node type",
+                "operation-fixture-other-node",
+                Some((atom_type, b"before".as_slice())),
+            ),
+        ] {
+            let recovered = recover_a_detached_save(replacement, recovered_type, recovered_atom);
+            assert!(
+                recovered.as_ref().is_err_and(|error| error.contains(
+                    "operation receipt patch disagrees with its reconstructed parent state"
+                )),
+                "{contradiction}: {recovered:?}"
+            );
+        }
+    }
+}
+
 /// ADR 0024: the create-if-absent program, invoked against a node and
 /// attachment that genuinely do not exist yet, commits one atomic patch that
 /// creates both using exactly the program's declared

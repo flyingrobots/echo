@@ -881,6 +881,14 @@ fn the_rules_table_names_every_case_and_nothing_that_does_not_exist() {
             "tests/file-aperture-host-consumer/granted_read.rs",
             include_str!("../../../tests/file-aperture-host-consumer/granted_read.rs"),
         ),
+        (
+            "crates/echo-file-aperture-runtime/tests/runtime_tests.rs",
+            include_str!("../../echo-file-aperture-runtime/tests/runtime_tests.rs"),
+        ),
+        (
+            "crates/echo-file-aperture-runtime/src/aperture/shared_tick_tests.rs",
+            include_str!("../../echo-file-aperture-runtime/src/aperture/shared_tick_tests.rs"),
+        ),
     ];
     let mut unnamed = cases::<Reference>()
         .iter()

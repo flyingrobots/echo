@@ -1782,7 +1782,7 @@ impl InMemoryFileAperture {
         if self.bound_to.is_some_and(|granted| granted != capability) {
             let reason = FileObstructionReason::PolicyDenied;
             let denial = FileContentDecision::Obstructed { reason };
-            return Ok(decided(denial, Revisions::UNVERIFIED));
+            return Ok(decided(denial, Revisions::NOT_LOOKED_AT));
         }
         let byte_len = ensure_len_fits(bytes.len()).map_err(FileProposalError::MalformedRequest)?;
         let input = OperationInput {
@@ -2068,6 +2068,13 @@ impl Revisions {
     /// aperture can verify.
     const UNVERIFIED: Self = Self {
         prior: FileEvidence::Unavailable(FileEvidenceGap::UnverifiedBasis),
+        settled: FileEvidence::Unavailable(FileEvidenceGap::Refused),
+    };
+
+    /// Those of a denial. The basis was not looked at, so nothing is said of
+    /// it.
+    const NOT_LOOKED_AT: Self = Self {
+        prior: FileEvidence::Unavailable(FileEvidenceGap::NotReported),
         settled: FileEvidence::Unavailable(FileEvidenceGap::Refused),
     };
 

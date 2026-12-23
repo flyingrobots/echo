@@ -9,7 +9,7 @@
 
 use echo_file_aperture::{
     CausalSiteId, FileCapabilityRef, FileContentDigest, FileContentProposal, FileContentRevision,
-    FileOperationId, FileReadingCoordinate,
+    FileOperationId, FileReadingCoordinate, FileSiteId,
 };
 use warp_core::Hash;
 
@@ -41,6 +41,13 @@ pub(crate) fn of_genesis(domain: &str, genesis: FileGenesisId) -> Hash {
 pub(crate) fn node_label(causal_site: CausalSiteId) -> String {
     let hex = blake3::Hash::from_bytes(*causal_site.as_bytes()).to_hex();
     format!("echo.file-aperture-runtime.causal-site:{hex}")
+}
+
+/// The label of the node that stands for a host file site with no binding.
+/// No such node is ever written.
+pub(crate) fn unbound_label(site: FileSiteId) -> String {
+    let hex = blake3::Hash::from_bytes(*site.as_bytes()).to_hex();
+    format!("echo.file-aperture-runtime.unbound-site:{hex}")
 }
 
 /// What the runtime is given for `capability`. The runtime writes it to its

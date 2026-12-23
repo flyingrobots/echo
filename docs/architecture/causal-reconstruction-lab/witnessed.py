@@ -108,7 +108,7 @@ def classify(store, statement, omit=()):
     position, count = claim["position"], len(store.log) // N
     if left_at is not None and position > left_at and "forks" not in omit:
         if position > last_known and "last known" not in omit:
-            return "UnrecordedLoss"  # whoever recorded the fork did not know of it
+            return "UnknownToFork"  # lost before the fork, or the old lineage went on elsewhere
         return "Superseded"
     if position <= count:
         same = sha256(store.log[: position * N]).hexdigest() == claim["commit"]
@@ -235,7 +235,7 @@ def plan():
     yield twice("left behind by a fork, further on", lambda: Store(A, "store-2", forks=left), signed(saved),
                 "Superseded")
     yield twice("beyond what the fork record knew", lambda: Store(A, "store-2", forks=[["store-1", 1, 1]]),
-                main, "UnrecordedLoss")
+                main, "UnknownToFork")
     yield twice("two forks, the later one at an earlier place", lambda: Store(
         later[: 2 * N] + record(3, h(b"other"), 50) + record(4, h(b"other"), 51), "store-3",
         forks=[["store-1", 5, 6], ["store-2", 2, 6]]), signed(later, 4), "Superseded")
@@ -261,7 +261,7 @@ def plan():
         ("present", ask, missing, True), ("fork", ("store-2", 1, False), None, True),
         ("fork", ("store-2", 1, True), None, False), ("present", ask, "Superseded", False)]
     yield "a loss nobody knew of when the store was forked", lambda: Store(A), [
-        ("fork", ("store-2", 1, True), None, False), ("present", ask, "UnrecordedLoss", False)]
+        ("fork", ("store-2", 1, True), None, False), ("present", ask, "UnknownToFork", False)]
     yield "its key revoked, first without authority", lambda: Store(A), [
         ("present", (signed(A + B), True), missing, True),
         ("revoke", (public("issuer"), False), None, True),

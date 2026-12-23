@@ -6,8 +6,8 @@ use echo_file_aperture::{
     CausalSiteId, FileApertureIncarnation, FileBasisToken, FileBindingScope, FileCapabilityRef,
     FileContentDigest, FileContentIntentReceipt, FileContentProjection, FileContentProposal,
     FileEvidence, FileEvidenceGap, FileObstructionReason, FileOperationId, FileRuntimeEvidence,
-    FileSessionId, FileSiteBinding, FileSiteId, FileSubmissionId, HostFileIdentity,
-    HostFileSnapshot, InMemoryFileAperture,
+    FileSessionAuthority, FileSessionId, FileSiteBinding, FileSiteId, FileSubmissionId,
+    HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
 };
 use std::num::NonZeroU64;
 
@@ -17,7 +17,8 @@ const SCOPE: FileBindingScope = FileBindingScope::from_bytes([0x5C; 32]);
 const CAPABILITY: FileCapabilityRef = FileCapabilityRef::from_bytes([0xC4; 32]);
 const INCARNATION: FileApertureIncarnation = FileApertureIncarnation::from_bytes([0x1A; 16]);
 /// The session every operation here is numbered in.
-const SESSION: FileSessionId = FileSessionId::from_parts(INCARNATION, 0);
+const SESSION: FileSessionId =
+    FileSessionId::from_parts(FileSessionAuthority::UNBOUND, INCARNATION, 0);
 
 /// Operation `number`. Zero is not a number, and stands for one here.
 fn operation(number: u8) -> FileOperationId {

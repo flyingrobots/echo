@@ -18,7 +18,7 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use echo_file_aperture::{
-    FileApertureIncarnation, FileBindingScope, FileOperationId, FileSessionId,
+    FileApertureIncarnation, FileBindingScope, FileOperationId, FileSessionAuthority, FileSessionId,
 };
 
 use super::*;
@@ -69,7 +69,11 @@ fn proposal(
     site: FileSiteId,
     bytes: &[u8],
 ) -> FileContentProposal {
-    let session = FileSessionId::from_parts(FileApertureIncarnation::from_bytes([0x1A; 16]), 0);
+    let session = FileSessionId::from_parts(
+        FileSessionAuthority::UNBOUND,
+        FileApertureIncarnation::from_bytes([0x1A; 16]),
+        0,
+    );
     let operation = FileOperationId::new(session, NonZeroU64::new(number).unwrap());
     let basis = aperture.projection(site).unwrap().basis;
     FileContentProposal::new(operation, GRANTED, site, basis, bytes).unwrap()

@@ -20,7 +20,7 @@ use echo_file_aperture::{
     CausalSiteId, FileApertureError, FileApertureIncarnation, FileBasisToken, FileBindingScope,
     FileCapabilityRef, FileContentDecision, FileContentIntentReceipt, FileContentProjection,
     FileContentProposal, FileContractVersion, FileEvidence, FileObstructionReason, FileOperationId,
-    FileProposalError, FileSessionId, FileSiteId, FileSiteIdentityPosture,
+    FileProposalError, FileSessionAuthority, FileSessionId, FileSiteId, FileSiteIdentityPosture,
 };
 use echo_file_aperture_runtime::{
     FileGenesis, FileGenesisError, GenesisFile, OpenError, RuntimeFileAperture, GENESIS_FILE,
@@ -73,7 +73,11 @@ fn empty_directory(label: &str) -> PathBuf {
 }
 
 fn operation(number: u64) -> FileOperationId {
-    let session = FileSessionId::from_parts(FileApertureIncarnation::from_bytes([0x1A; 16]), 0);
+    let session = FileSessionId::from_parts(
+        FileSessionAuthority::UNBOUND,
+        FileApertureIncarnation::from_bytes([0x1A; 16]),
+        0,
+    );
     FileOperationId::new(session, NonZeroU64::new(number).unwrap())
 }
 
@@ -606,6 +610,7 @@ fn each_part_of_the_input_counts_and_the_acknowledgement_does_not() {
     // The same number in another session is another operation.
     for (incarnation, ordinal, content) in [(0x1A, 1, &b"three"[..]), (0x1B, 0, b"four")] {
         let session = FileSessionId::from_parts(
+            FileSessionAuthority::UNBOUND,
             FileApertureIncarnation::from_bytes([incarnation; 16]),
             ordinal,
         );

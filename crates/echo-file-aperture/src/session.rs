@@ -14,6 +14,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::num::{NonZeroU64, NonZeroUsize};
 
+use crate::FileCapabilityRef;
+
+/// Number of bytes in the digest of an authority.
+const AUTHORITY_LEN: usize = 32;
 /// Number of bytes in an aperture incarnation.
 const INCARNATION_LEN: usize = 16;
 
@@ -56,14 +60,67 @@ impl fmt::Debug for FileApertureIncarnation {
     }
 }
 
+/// The authority a session was opened under, as its identity names it.
+///
+/// It is a digest and never the capability, because an identity is printed
+/// and written down where a capability must not be. It proves nothing: an
+/// aperture compares it with the authority its caller has.
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FileSessionAuthority([u8; AUTHORITY_LEN]);
+
+impl FileSessionAuthority {
+    /// What an aperture that is bound to no authority writes here.
+    pub const UNBOUND: Self = Self([0; AUTHORITY_LEN]);
+
+    /// The name of the authority `capability` gives.
+    #[must_use]
+    pub fn for_capability(capability: FileCapabilityRef) -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"echo.file-aperture.session-authority.v1\0");
+        hasher.update(capability.as_bytes());
+        Self(*hasher.finalize().as_bytes())
+    }
+
+    /// Rebuilds a name that was written down.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; AUTHORITY_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// Returns the bytes of the name.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; AUTHORITY_LEN] {
+        &self.0
+    }
+}
+
+impl fmt::Display for FileSessionAuthority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        crate::write_hex(f, &self.0)
+    }
+}
+
+impl fmt::Debug for FileSessionAuthority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FileSessionAuthority({self})")
+    }
+}
+
 /// A session: the sequence one issuer numbers its operations in.
 ///
 /// An aperture issues it and never issues it again. It is a mechanism of
-/// this protocol and nothing else. It confers no authority, which a request
-/// names in its [`FileCapabilityRef`](crate::FileCapabilityRef), and it is
-/// not a worldline, a writer or a basis.
+/// this protocol and nothing else. It belongs to the authority it was opened
+/// under and names it, and it confers none: a request names its authority in
+/// its [`FileCapabilityRef`]. It is not a worldline, a writer or a basis.
+///
+/// The two parts that say where it is from are apart because a caller acts
+/// on the difference. A session of another authority is denied, and nothing
+/// else is said. One of the caller's own from another life of the aperture
+/// is one whose operations have an unknown outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileSessionId {
+    authority: FileSessionAuthority,
     incarnation: FileApertureIncarnation,
     ordinal: u64,
 }
@@ -72,11 +129,22 @@ impl FileSessionId {
     /// Rebuilds a session identity that an aperture issued, such as one its
     /// issuer wrote down. Building one opens nothing.
     #[must_use]
-    pub const fn from_parts(incarnation: FileApertureIncarnation, ordinal: u64) -> Self {
+    pub const fn from_parts(
+        authority: FileSessionAuthority,
+        incarnation: FileApertureIncarnation,
+        ordinal: u64,
+    ) -> Self {
         Self {
+            authority,
             incarnation,
             ordinal,
         }
+    }
+
+    /// The authority it was opened under.
+    #[must_use]
+    pub const fn authority(&self) -> FileSessionAuthority {
+        self.authority
     }
 
     /// The life of the aperture that issued it.
@@ -85,7 +153,8 @@ impl FileSessionId {
         self.incarnation
     }
 
-    /// Which of that life's sessions it is, counted from zero.
+    /// Which session it is, counted from zero. One aperture counts the
+    /// sessions of all authorities together and another those of each.
     #[must_use]
     pub const fn ordinal(&self) -> u64 {
         self.ordinal
@@ -94,7 +163,11 @@ impl FileSessionId {
 
 impl fmt::Display for FileSessionId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.incarnation, self.ordinal)
+        write!(
+            f,
+            "{}/{}/{}",
+            self.authority, self.incarnation, self.ordinal
+        )
     }
 }
 
@@ -166,6 +239,13 @@ impl Default for FileSessionLimits {
 /// Why a session was not opened, confirmed or closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FileSessionError {
+    /// The session was opened under another authority than the caller has.
+    /// Nothing was changed.
+    ///
+    /// It is one value with nothing in it. It says nothing of whether the
+    /// session is live or was ever issued.
+    #[error("the request was denied")]
+    Denied,
     /// Every session is held by an issuer that confirmed it. None is taken
     /// away to make room. One has to be closed first.
     #[error("all {limit} file-aperture sessions are in use")]
@@ -217,6 +297,7 @@ pub(crate) struct UndecidedAcknowledged {
 
 #[derive(Debug)]
 struct Session<R> {
+    authority: FileSessionAuthority,
     confirmed: bool,
     /// The issuer is finished with every number up to this one. It never
     /// moves back.
@@ -248,7 +329,10 @@ impl<R> Sessions<R> {
         }
     }
 
-    pub(crate) fn open(&mut self) -> Result<FileSessionId, FileSessionError> {
+    pub(crate) fn open(
+        &mut self,
+        authority: FileSessionAuthority,
+    ) -> Result<FileSessionId, FileSessionError> {
         let ordinal = self.next;
         let next = ordinal.checked_add(1).ok_or(FileSessionError::Exhausted)?;
         if self.live.len() >= self.limits.sessions.get() {
@@ -263,12 +347,17 @@ impl<R> Sessions<R> {
         self.live.insert(
             ordinal,
             Session {
+                authority,
                 confirmed: false,
                 acknowledged: 0,
                 records: BTreeMap::new(),
             },
         );
-        Ok(FileSessionId::from_parts(self.incarnation, ordinal))
+        Ok(FileSessionId::from_parts(
+            authority,
+            self.incarnation,
+            ordinal,
+        ))
     }
 
     pub(crate) fn confirm(&mut self, id: FileSessionId) -> Result<(), FileSessionError> {
@@ -280,21 +369,21 @@ impl<R> Sessions<R> {
     }
 
     pub(crate) fn close(&mut self, id: FileSessionId) {
-        if id.incarnation == self.incarnation {
+        if self.live(id).is_some() {
             self.live.remove(&id.ordinal);
         }
     }
 
     fn live(&self, id: FileSessionId) -> Option<&Session<R>> {
-        self.live
-            .get(&id.ordinal)
-            .filter(|_| id.incarnation == self.incarnation)
+        self.live.get(&id.ordinal).filter(|session| {
+            id.incarnation == self.incarnation && id.authority == session.authority
+        })
     }
 
     fn live_mut(&mut self, id: FileSessionId) -> Option<&mut Session<R>> {
-        self.live
-            .get_mut(&id.ordinal)
-            .filter(|_| id.incarnation == self.incarnation)
+        self.live.get_mut(&id.ordinal).filter(|session| {
+            id.incarnation == self.incarnation && id.authority == session.authority
+        })
     }
 
     /// What is known of `id` once its issuer is finished with every number

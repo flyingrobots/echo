@@ -7,9 +7,9 @@ use echo_file_aperture::{
     FileBindingScope, FileCapabilityRef, FileContentDecision, FileContentDigest,
     FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileContractVersion,
     FileObstructionReason, FileOperationId, FileOpticAperture, FileOpticLaw, FileProposalError,
-    FileReadingCache, FileReadingKey, FileSessionId, FileSiteBinding, FileSiteId,
-    FileSiteIdentityPosture, HostFileFingerprint, HostFileIdentity, HostFileObservationReceipt,
-    HostFileSnapshot, HostObservationPosture, InMemoryFileAperture,
+    FileReadingCache, FileReadingKey, FileSessionAuthority, FileSessionId, FileSiteBinding,
+    FileSiteId, FileSiteIdentityPosture, HostFileFingerprint, HostFileIdentity,
+    HostFileObservationReceipt, HostFileSnapshot, HostObservationPosture, InMemoryFileAperture,
     MaterializationVerificationPosture,
 };
 use std::num::NonZeroU64;
@@ -79,7 +79,8 @@ const INCARNATION: FileApertureIncarnation = FileApertureIncarnation::from_bytes
 
 /// The session every operation here is numbered in: the first one an
 /// aperture opens.
-const SESSION: FileSessionId = FileSessionId::from_parts(INCARNATION, 0);
+const SESSION: FileSessionId =
+    FileSessionId::from_parts(FileSessionAuthority::UNBOUND, INCARNATION, 0);
 
 /// An aperture in `scope` with [`SESSION`] open and confirmed.
 fn aperture_in(scope: FileBindingScope) -> InMemoryFileAperture {

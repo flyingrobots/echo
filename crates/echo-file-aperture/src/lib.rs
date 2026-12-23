@@ -1176,6 +1176,15 @@ pub enum FileApertureError {
         /// The first operation that is not settled.
         number: NonZeroU64,
     },
+    /// A proposal carried more content than the aperture can hold in one
+    /// site.
+    #[error("the content has {len} bytes, and a file site holds at most {limit}")]
+    ContentTooLarge {
+        /// The length of the proposed content.
+        len: u64,
+        /// The most a site can hold.
+        limit: u64,
+    },
 }
 
 /// In-memory implementation of the Echo file aperture contract.

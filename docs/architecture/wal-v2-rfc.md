@@ -337,7 +337,7 @@ The mark shows this only if a record survives that was written after a later pub
 
 The operator never sees that a report is about acknowledged work, and never how many saves are missing. This breaks both rules of section 1. A second copy of the frontier would narrow it and cost further syncs for every save. This RFC does not propose one. A witness outside the store can show it.
 
-**What receipts as witnesses need from this format.** Witnessed commitments and reconstruction from several witnesses are independent follow-up work, and v2 waits for neither. From this format it needs four things: a commit digest that names its store and pins all earlier history, that digest and its LSN handed to the caller, a statement made only after the frontier is durable, and records that can be checked against the digest whoever supplies them.
+**What receipts as witnesses need from this format.** [Witnessed commitments](witnessed-commitments-rfc.md) and [reconstruction from several witnesses](causal-reconstruction-rfc.md) are independent follow-up work, and v2 waits for neither. From this format it needs four things: a commit digest that names its store and pins all earlier history, that digest and its LSN handed to the caller, a statement made only after the frontier is durable, and records that can be checked against the digest whoever supplies them.
 
 ## 10. The failure model
 

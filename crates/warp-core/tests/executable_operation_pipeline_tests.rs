@@ -9408,3 +9408,21 @@ mod bounded_read_old_parent;
 
 #[path = "executable_operation_pipeline/committed_decision_coordinate.rs"]
 mod committed_decision_coordinate;
+
+/// An occurrence does not exempt an Action from being one canonical
+/// invocation. Both ways to wrap one refuse the same bytes the same way.
+#[test]
+fn an_occurrence_envelope_refuses_bytes_that_are_no_invocation() {
+    let target = || IngressTarget::DefaultWriter {
+        worldline_id: WorldlineId::from_bytes([1; 32]),
+    };
+    let plain = warp_core::echo_operation_action_envelope_v1(target(), vec![0xff])
+        .expect_err("not an invocation");
+    let occurred = warp_core::echo_operation_action_occurrence_envelope_v1(
+        target(),
+        vec![0xff],
+        warp_core::IngressOccurrence::new([1; 32], [2; 32]),
+    )
+    .expect_err("not an invocation");
+    assert_eq!(occurred.kind(), plain.kind());
+}

@@ -209,7 +209,7 @@ Such a binding builds the envelope of an executable-operation Action with `echo_
 
 Everything under Decision 6 then holds without change: the identity recipe, the retention format, the binding law, recovery and what a strand inherits. No encoded form differs by issuer. Echo cannot tell one issuer's keys from another's and does not try, which is why each derives its keys with a collision-resistant hash. An occurrence grants no authority and names no worldline, writer or basis.
 
-`WorldlineRuntime::occurrence_submission` returns the submission that admitted an occurrence on a worldline. The runtime drops no witnessed submission, so when its coverage is complete, an occurrence with no submission was never admitted there. When coverage is not complete the lookup fails with the errors admission gives, and does not report the occurrence as unused.
+`WorldlineRuntime::occurrence_submission` returns the submission that admitted an occurrence on a worldline. The runtime drops no submission it accepted, so when its coverage is complete, an occurrence with no submission was never admitted there. That holds for a host that has recovered its log and has had no storage failure since. When the sync of a submission's record fails, the host takes the submission back, although the record can still be in the log and a later recovery then admits it. Between the two, the lookup finds nothing and the outcome is not known. When coverage is not complete the lookup fails with the errors admission gives, and does not report the occurrence as unused.
 
 An Action without an occurrence keeps Decision 1: its content is its identity.
 

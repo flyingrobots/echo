@@ -2691,6 +2691,71 @@ fn batched_submission_sync_failure_rolls_back_intake_and_fails_closed() {
     fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
 }
 
+/// A host takes a submission back when its record cannot be synced, but the
+/// record is in the log. Until a host recovers that log, a lookup that finds
+/// nothing does not show that the occurrence was never admitted.
+#[test]
+fn a_failed_sync_hides_an_occurrence_that_the_next_host_recovers() {
+    let wal_root = temp_runtime_wal_dir("occurrence-sync-failure");
+    let (runtime, worldline_id) = runtime();
+    let mut host =
+        TrustedRuntimeHost::new(runtime, empty_engine()).expect("trusted host should initialize");
+    host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(&wal_root))
+        .expect("host should configure filesystem runtime WAL adapter");
+    host.inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
+        FilesystemWalFaultTarget::DeferredCommitSync,
+    ))
+    .expect("host should inject a sync failure");
+    let occurred = || {
+        IngressEnvelope::occurred_intent(
+            IngressTarget::DefaultWriter { worldline_id },
+            make_intent_kind("echo.intent/eint-v1"),
+            b"save".to_vec(),
+            Vec::new(),
+            IngressOccurrence::new([7; 32], [0xa7; 32]),
+        )
+    };
+    let expected = occurred().ingress_id();
+
+    host.app()
+        .submit_intents_with_runtime_wal_ack(vec![occurred()])
+        .expect_err("a submission whose sync fails is not acknowledged");
+    let hidden = host
+        .runtime()
+        .occurrence_submission(worldline_id, [7; 32])
+        .expect("coverage is complete");
+    assert_eq!(hidden, None);
+    assert!(
+        matches!(
+            host.app().submit_intent_with_runtime_wal_ack(occurred()),
+            Err(TrustedRuntimeHostError::Wal(
+                TrustedRuntimeWalError::StorageFailed
+            ))
+        ),
+        "the host does not take it for a new one either"
+    );
+    drop(host);
+
+    let (runtime, _) = crate::runtime();
+    let mut reopened =
+        TrustedRuntimeHost::new(runtime, empty_engine()).expect("trusted host should initialize");
+    reopened
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(&wal_root))
+        .expect("a fresh host should recover what storage holds");
+    let submission = reopened
+        .runtime()
+        .occurrence_submission(worldline_id, [7; 32])
+        .expect("coverage is complete")
+        .expect("the record was written");
+    let recovered = reopened
+        .runtime()
+        .witnessed_submission(&submission)
+        .expect("a witnessed submission");
+    assert_eq!(recovered.ingress_id, expected);
+    drop(reopened);
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
 #[test]
 fn batched_submission_handles_duplicates_and_an_empty_batch() {
     let wal_root = temp_runtime_wal_dir("batched-submission-duplicates");

@@ -816,7 +816,8 @@ impl RuntimeFileAperture {
     /// retained beside it.
     ///
     /// An operation the log holds is answered with what Echo retained for
-    /// it, whatever this host knows of its site and token.
+    /// it, whatever this host knows of its token. Its site must still be one
+    /// the mount holds.
     ///
     /// For any other, the binding decides two things without the runtime,
     /// and submits nothing for either: a site the mount does not hold is
@@ -929,11 +930,13 @@ impl RuntimeFileAperture {
                 panic!("a refusal at admission this witness maps no contract reason to: {kind:?}")
             }
             Retained::Committed(evidence) => {
-                // A read made now retains the origin of the token below when
-                // the site is still where the decision left it. The decision
-                // does not use that read: on a retry the site may hold what
-                // another writer saved since. A token this host retained no
-                // read under is unknown to it, and a save on it is refused.
+                // A read made now retains the origin of the token of a
+                // commit when the site is still where the commit left it.
+                // The decision does not use that read: on a retry the site
+                // may hold what another writer saved since. An unchanged
+                // save has the token of its writer's own read. A token this
+                // host retained no read under is unknown to it, and a save
+                // on it is refused.
                 //
                 // The operation has one input, so the commit wrote the bytes
                 // proposed here, or found them there.

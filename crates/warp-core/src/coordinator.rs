@@ -1945,10 +1945,17 @@ impl WorldlineRuntime {
     /// Returns the submission that admitted an occurrence on `worldline_id`,
     /// or `None` when no submission on that worldline admitted it.
     ///
-    /// The runtime drops no witnessed submission, and recovery rebuilds this
-    /// mapping from the log. `None` therefore shows that the occurrence was
-    /// never admitted there. It says nothing about a worldline this one was
-    /// forked from; admission itself looks that up.
+    /// The runtime drops no submission it accepted, and recovery rebuilds
+    /// this mapping from the log. `None` therefore shows that the occurrence
+    /// was never admitted there, for a runtime whose host has recovered its
+    /// log and has had no storage failure since. A host takes a submission
+    /// back when the sync of its record fails, although the record can still
+    /// be in the log, and a later recovery then admits it. This lookup does
+    /// not know the state of the log. The host does, and refuses the next
+    /// submission after such a failure.
+    ///
+    /// `None` says nothing about a worldline this one was forked from;
+    /// admission itself looks that up.
     ///
     /// # Errors
     ///

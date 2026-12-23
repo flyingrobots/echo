@@ -8,11 +8,14 @@
 //! keeps it. Where the in-memory reference can be asked the same question,
 //! the test asks both.
 
+use std::num::NonZeroU64;
+
 use echo_file_aperture::{
-    FileApertureError, FileBasisToken, FileBindingFailure, FileCommitId, FileContentDecision,
-    FileContentDigest, FileContentProposal, FileContractVersion, FileEvidence, FileEvidenceGap,
-    FileObstructionReason, FileOpticAperture, FileOpticLaw, FileProposalError, FileReadingCache,
-    FileRuntimeEvidence, FileSettlementTick, FileStateRoot, FileSubmissionId,
+    FileApertureError, FileApertureIncarnation, FileBasisToken, FileBindingFailure, FileCommitId,
+    FileContentDecision, FileContentDigest, FileContentProposal, FileContractVersion, FileEvidence,
+    FileEvidenceGap, FileObstructionReason, FileOperationId, FileOpticAperture, FileOpticLaw,
+    FileProposalError, FileReadingCache, FileRuntimeEvidence, FileSessionId, FileSettlementTick,
+    FileStateRoot, FileSubmissionId,
 };
 use warp_core::{
     EchoOperationInvocation, EchoOperationInvocationAdmissionErrorKind,
@@ -226,6 +229,28 @@ fn two_operations_with_one_request_in_one_tick_get_two_decisions() {
     };
     assert_eq!(one.commit_id, two.commit_id);
     assert_ne!(one.submission, two.submission);
+}
+
+/// The session is part of what names an operation. The same number and the
+/// same request in two sessions of one aperture, and in the first session
+/// of two apertures, are three operations with three submissions.
+#[test]
+fn one_number_in_three_sessions_is_three_operations() {
+    let mut runtime = mount();
+    let readme = site(README);
+    let held = runtime.projection(readme).expect("projection").basis;
+    let submissions: std::collections::BTreeSet<_> = [([1; 16], 0), ([1; 16], 1), ([2; 16], 0)]
+        .map(|(incarnation, ordinal)| {
+            let incarnation = FileApertureIncarnation::from_bytes(incarnation);
+            let mut request = proposal(readme, held, b"changed\n");
+            request.operation_id = FileOperationId::new(
+                FileSessionId::from_parts(incarnation, ordinal),
+                NonZeroU64::MIN,
+            );
+            runtime.submit(&request).expect("a submission")
+        })
+        .into();
+    assert_eq!(submissions.len(), 3);
 }
 
 /// One operation submitted twice before its Tick, and proposed again after

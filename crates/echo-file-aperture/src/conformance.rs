@@ -17,9 +17,12 @@
 //! - a receipt may leave a revision unavailable. A case compares two
 //!   revisions only when both are there.
 //!
-//! What needs a restart, a policy, a second host change or two proposals
-//! settled in one step is not here. An implementation that has those tests
-//! them itself.
+//! What a policy decides about a read is here, and an implementation that
+//! enforces none has no aperture to run those cases on:
+//! [`Subject::open_granted`]. What a policy decides about a proposal is not
+//! here, and neither is what needs a restart, a storage failure, a second
+//! host change or two proposals settled in one step. An implementation that
+//! has those tests them itself.
 
 use std::error::Error;
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -28,9 +31,9 @@ use crate::{
     CausalSiteId, FileAperture, FileApertureError, FileBasisToken, FileBindingFailure,
     FileCapabilityRef, FileContentDecision, FileContentDigest, FileContentIntentReceipt,
     FileContentProjection, FileContentProposal, FileContentRevision, FileContractVersion,
-    FileEvidence, FileObstructionReason, FileOperationId, FileOpticAperture, FileOpticLaw,
-    FileProposalError, FileSessionError, FileSessionId, FileSessionLimits, FileSiteId,
-    HostFileIdentity,
+    FileDiscoveryError, FileEvidence, FileObstructionReason, FileOperationId, FileOpticAperture,
+    FileOpticLaw, FileProposalError, FileReadError, FileSessionError, FileSessionId,
+    FileSessionLimits, FileSiteId, HostFileIdentity,
 };
 
 /// What a case ends with. The error says what the implementation did wrong.
@@ -45,6 +48,17 @@ pub struct CaseFile {
     pub bytes: Vec<u8>,
 }
 
+/// The authority to read that a caller is given in a case.
+#[derive(Clone, Debug)]
+pub struct CaseGrant {
+    /// Whether the caller may discover what the grant covers.
+    pub discover: bool,
+    /// Whether the caller may read the content of what the grant covers.
+    pub read_content: bool,
+    /// What the grant covers. The aperture need not hold a file for each.
+    pub covers: Vec<HostFileIdentity>,
+}
+
 /// An implementation under test.
 pub trait Subject {
     /// The implementation.
@@ -52,6 +66,8 @@ pub trait Subject {
 
     /// Opens a fresh aperture that holds exactly `files`, each bound to a
     /// causal site of its own, with no session open and room for `limits`.
+    /// Its caller may discover and read every site, also one it does not
+    /// hold.
     ///
     /// # Errors
     ///
@@ -61,6 +77,23 @@ pub trait Subject {
         files: &[CaseFile],
         limits: FileSessionLimits,
     ) -> Result<Self::Aperture, Box<dyn Error>>;
+
+    /// Opens an aperture as [`Subject::open`] does, for a caller that has
+    /// the authority of `grant` to read and no other.
+    ///
+    /// `None` says that the implementation enforces no policy on a read. It
+    /// is then held to the answers of one that does not: a site it does not
+    /// hold is unresolved, and never absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it could not be opened. The case then fails.
+    fn open_granted(
+        &self,
+        files: &[CaseFile],
+        limits: FileSessionLimits,
+        grant: &CaseGrant,
+    ) -> Result<Option<Self::Aperture>, Box<dyn Error>>;
 
     /// A capability under which the aperture lets a caller read and save
     /// every file it holds, and learn that it does not hold another.
@@ -129,6 +162,11 @@ cases![
     // Readings.
     a_reading_names_its_causal_site_coordinate_law_and_aperture,
     two_causal_sites_holding_identical_bytes_yield_different_readings_and_tokens,
+    // Authority to read.
+    a_read_without_authority_gets_one_denial_whether_or_not_the_site_is_there,
+    a_caller_that_may_only_discover_is_told_what_is_there_and_no_content,
+    a_caller_that_may_only_read_content_is_told_of_no_absence,
+    a_caller_that_may_discover_and_read_is_told_both,
     // Typed outcomes.
     a_proposal_on_the_current_basis_that_changes_content_is_committed,
     a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved,
@@ -281,6 +319,37 @@ fn one_revision(
     Some(one.available()? == other.available()?)
 }
 
+/// [`FILE`] and [`OTHER`], as an aperture holds them when a case begins.
+fn held_files() -> Result<Vec<CaseFile>, FileApertureError> {
+    let file = |name| {
+        Ok(CaseFile {
+            identity: identity(name)?,
+            bytes: HELD.to_vec(),
+        })
+    };
+    [FILE, OTHER].into_iter().map(file).collect()
+}
+
+/// An aperture that holds [`FILE`] and [`OTHER`], for a caller with the
+/// authority to read that is given here. There is none when the subject
+/// enforces no policy.
+fn granted<S: Subject>(
+    subject: &S,
+    discover: bool,
+    read_content: bool,
+    covers: &[&[u8]],
+) -> Result<Option<S::Aperture>, Box<dyn Error>> {
+    let grant = CaseGrant {
+        discover,
+        read_content,
+        covers: covers
+            .iter()
+            .map(|name| identity(name))
+            .collect::<Result<_, _>>()?,
+    };
+    subject.open_granted(&held_files()?, FileSessionLimits::DEFAULT, &grant)
+}
+
 /// An aperture that holds [`FILE`] and [`OTHER`], and a caller of it.
 struct Run<A> {
     aperture: A,
@@ -292,17 +361,8 @@ impl<A: FileAperture> Run<A> {
         subject: &S,
         limits: FileSessionLimits,
     ) -> Result<Self, Box<dyn Error>> {
-        let files = [FILE, OTHER]
-            .into_iter()
-            .map(|name| {
-                Ok(CaseFile {
-                    identity: identity(name)?,
-                    bytes: HELD.to_vec(),
-                })
-            })
-            .collect::<Result<Vec<_>, FileApertureError>>()?;
         Ok(Self {
-            aperture: subject.open(&files, limits)?,
+            aperture: subject.open(&held_files()?, limits)?,
             capability: subject.capability(),
         })
     }
@@ -314,8 +374,8 @@ impl<A: FileAperture> Run<A> {
         Ok(session)
     }
 
-    fn read(&mut self, name: &[u8]) -> Result<FileContentProjection, FileApertureError> {
-        self.aperture.projection(site(name)?)
+    fn read(&mut self, name: &[u8]) -> Result<FileContentProjection, Box<dyn Error>> {
+        Ok(self.aperture.projection(site(name)?)?)
     }
 
     fn save(
@@ -347,7 +407,7 @@ impl<A: FileAperture> Writer<A> {
         Ok(Self { run, session })
     }
 
-    fn read(&mut self, name: &[u8]) -> Result<FileContentProjection, FileApertureError> {
+    fn read(&mut self, name: &[u8]) -> Result<FileContentProjection, Box<dyn Error>> {
         self.run.read(name)
     }
 
@@ -680,6 +740,89 @@ fn a_proposal_on_the_current_basis_that_changes_content_is_committed<S: Subject>
     Ok(())
 }
 
+/// A grant that gives nothing and one that does not cover the site are one
+/// denial each, for a site that is there and for one that is not. Neither
+/// the value nor what it prints tells the two apart.
+fn a_read_without_authority_gets_one_denial_whether_or_not_the_site_is_there<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let both: &[&[u8]] = &[FILE, ABSENT];
+    let neither: &[&[u8]] = &[OTHER];
+    for (discover, read_content, covers) in [
+        (false, false, both),
+        (false, false, neither),
+        (true, false, neither),
+        (false, true, neither),
+        (true, true, neither),
+    ] {
+        let Some(mut aperture) = granted(subject, discover, read_content, covers)? else {
+            return Ok(());
+        };
+        for name in [FILE, ABSENT] {
+            let resolved = aperture.resolve(site(name)?);
+            ensure_eq!(resolved, Err(FileDiscoveryError::Denied), "resolving it");
+            let read = aperture.projection(site(name)?);
+            ensure_eq!(read, Err(FileReadError::Denied), "reading it");
+        }
+    }
+    Ok(())
+}
+
+/// It learns that a file is there and that none is, and it is not given the
+/// content of the one that is.
+fn a_caller_that_may_only_discover_is_told_what_is_there_and_no_content<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let Some(mut aperture) = granted(subject, true, false, &[FILE, ABSENT])? else {
+        return Ok(());
+    };
+    let there = aperture.resolve(site(FILE)?);
+    ensure!(there.is_ok(), "the file is there, got {there:?}");
+    let read = aperture.projection(site(FILE)?);
+    ensure_eq!(read, Err(FileReadError::ContentDenied), "reading it");
+
+    let absent = aperture.resolve(site(ABSENT)?);
+    ensure_eq!(absent, Err(FileDiscoveryError::Absent), "the absent one");
+    let read = aperture.projection(site(ABSENT)?);
+    ensure_eq!(read, Err(FileReadError::Absent), "reading the absent one");
+    Ok(())
+}
+
+/// It gets the content of a file that is there. Of one that is not it gets
+/// the denial, and it may not ask which files are there.
+fn a_caller_that_may_only_read_content_is_told_of_no_absence<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let Some(mut aperture) = granted(subject, false, true, &[FILE, ABSENT])? else {
+        return Ok(());
+    };
+    let read = aperture.projection(site(FILE)?)?;
+    ensure_eq!(read.bytes, HELD, "the content");
+    let read = aperture.projection(site(ABSENT)?);
+    ensure_eq!(read, Err(FileReadError::Denied), "reading the absent one");
+    for name in [FILE, ABSENT] {
+        let resolved = aperture.resolve(site(name)?);
+        ensure_eq!(resolved, Err(FileDiscoveryError::Denied), "resolving it");
+    }
+    Ok(())
+}
+
+fn a_caller_that_may_discover_and_read_is_told_both<S: Subject>(subject: &S) -> CaseResult {
+    let Some(mut aperture) = granted(subject, true, true, &[FILE, ABSENT])? else {
+        return Ok(());
+    };
+    let read = aperture.projection(site(FILE)?)?;
+    ensure_eq!(read.bytes, HELD, "the content");
+    let there = aperture.resolve(site(FILE)?);
+    ensure_eq!(there, Ok(read.reading.causal_site), "the causal site");
+
+    let absent = aperture.resolve(site(ABSENT)?);
+    ensure_eq!(absent, Err(FileDiscoveryError::Absent), "the absent one");
+    let read = aperture.projection(site(ABSENT)?);
+    ensure_eq!(read, Err(FileReadError::Absent), "reading the absent one");
+    Ok(())
+}
+
 fn a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved<S: Subject>(
     subject: &S,
 ) -> CaseResult {
@@ -692,14 +835,20 @@ fn a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved<S: S
     ensure_eq!(receipt.site_id, absent, "the site of the receipt");
     let want = obstructed(FileObstructionReason::UnresolvedSite);
     ensure_eq!(receipt.decision, want, "a save to a site not held");
-    let failure = FileBindingFailure::Missing;
+    // With a policy, this caller is one that may discover it.
+    let missing = FileBindingFailure::Missing;
+    let (unresolved, unread) = if granted(subject, true, true, &[])?.is_some() {
+        (FileDiscoveryError::Absent, FileReadError::Absent)
+    } else {
+        (
+            FileDiscoveryError::Unresolved(missing),
+            FileReadError::Unresolved(missing),
+        )
+    };
     let resolved = writer.run.aperture.resolve(absent);
-    ensure_eq!(resolved, Err(failure), "resolving it");
-    let want = Err(FileApertureError::UnresolvedFileSite {
-        site_id: absent,
-        failure,
-    });
-    ensure_eq!(writer.read(ABSENT), want, "reading it");
+    ensure_eq!(resolved, Err(unresolved), "resolving it");
+    let read = writer.run.aperture.projection(absent);
+    ensure_eq!(read, Err(unread), "reading it");
     ensure_eq!(seen(&writer.read(FILE)?), seen(&known), "the site held");
     Ok(())
 }

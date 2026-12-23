@@ -3,8 +3,8 @@
 //! The operations every implementation of the contract answers.
 
 use crate::{
-    CausalSiteId, FileApertureError, FileBindingFailure, FileContentIntentReceipt,
-    FileContentProjection, FileContentProposal, FileProposalError, FileSessionError, FileSessionId,
+    CausalSiteId, FileContentIntentReceipt, FileContentProjection, FileContentProposal,
+    FileDiscoveryError, FileProposalError, FileReadError, FileSessionError, FileSessionId,
     FileSiteId, InMemoryFileAperture,
 };
 
@@ -47,22 +47,32 @@ pub trait FileAperture {
 
     /// Resolves a host file site to the causal site its binding names.
     ///
+    /// A caller learns from the answer whether a file is there, so an
+    /// aperture that enforces a policy asks for the authority to discover the
+    /// site. The authority to read its content is not enough. A caller
+    /// supplies its authority with the aperture it holds, and an aperture
+    /// decides it before it looks at whether the site is there.
+    ///
     /// # Errors
     ///
-    /// Returns a [`FileBindingFailure`] when it resolves to none.
-    fn resolve(&self, site_id: FileSiteId) -> Result<CausalSiteId, FileBindingFailure>;
+    /// Returns a [`FileDiscoveryError`] when it names no causal site.
+    /// [`FileDiscoveryError::Denied`] is the same for a site that is there
+    /// and for one that is not.
+    fn resolve(&self, site_id: FileSiteId) -> Result<CausalSiteId, FileDiscoveryError>;
 
     /// Reads the causal site `site_id` resolves to, and issues the basis
     /// token of that reading.
     ///
+    /// An aperture that enforces a policy asks for the authority to read the
+    /// site's content. A caller that has it and may not discover the site is
+    /// told of no absence.
+    ///
     /// # Errors
     ///
-    /// Returns [`FileApertureError::UnresolvedFileSite`] when `site_id`
-    /// resolves to no causal site.
-    fn projection(
-        &mut self,
-        site_id: FileSiteId,
-    ) -> Result<FileContentProjection, FileApertureError>;
+    /// Returns a [`FileReadError`] when there is no reading for the caller.
+    /// [`FileReadError::Denied`] is the same for a site that is there and for
+    /// one that is not. No basis token is issued with any error.
+    fn projection(&mut self, site_id: FileSiteId) -> Result<FileContentProjection, FileReadError>;
 
     /// Decides desired content against the basis its writer read. A refusal
     /// is a decision and arrives in the receipt.
@@ -90,15 +100,13 @@ impl FileAperture for InMemoryFileAperture {
         Ok(())
     }
 
-    fn resolve(&self, site_id: FileSiteId) -> Result<CausalSiteId, FileBindingFailure> {
-        Self::resolve(self, site_id)
+    fn resolve(&self, site_id: FileSiteId) -> Result<CausalSiteId, FileDiscoveryError> {
+        Self::resolve(self, site_id).map_err(FileDiscoveryError::Unresolved)
     }
 
-    fn projection(
-        &mut self,
-        site_id: FileSiteId,
-    ) -> Result<FileContentProjection, FileApertureError> {
-        Self::projection(self, site_id)
+    fn projection(&mut self, site_id: FileSiteId) -> Result<FileContentProjection, FileReadError> {
+        self.issue_reading(site_id)
+            .map_err(FileReadError::Unresolved)
     }
 
     fn propose_content(

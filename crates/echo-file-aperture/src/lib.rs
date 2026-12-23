@@ -47,6 +47,11 @@
 //! the binding. A binding moves to another host file site only through a
 //! [`FileBindingTransition`] that a host asks for.
 //!
+//! A caller of [`FileAperture`] that gets no reading is told why in a
+//! [`FileReadError`], and one that gets no causal site in a
+//! [`FileDiscoveryError`]. A denial in either says nothing of the site it
+//! was asked about.
+//!
 //! [`FileAperture`] is the part of the contract a reader and a writer use,
 //! and [`conformance`] holds its behavioral cases, to run against any
 //! implementation. [`InMemoryFileAperture`] is the reference one.
@@ -59,6 +64,7 @@ pub mod conformance;
 mod evidence;
 #[cfg(test)]
 mod history_tests;
+mod read;
 mod session;
 mod transition;
 
@@ -73,6 +79,7 @@ pub use evidence::{
     FileCommitId, FileContentRevision, FileEvidence, FileEvidenceGap, FileEvidenceRef,
     FileRuntimeEvidence, FileSettlementTick, FileStateRoot, FileSubmissionId,
 };
+pub use read::{FileDiscoveryError, FileReadError};
 
 pub use session::{
     FileApertureIncarnation, FileOperationId, FileSessionError, FileSessionId, FileSessionLimits,
@@ -1650,9 +1657,17 @@ impl InMemoryFileAperture {
         &mut self,
         site_id: FileSiteId,
     ) -> Result<FileContentProjection, FileApertureError> {
-        let (bound, state) = self
-            .held(site_id)
-            .map_err(|failure| FileApertureError::UnresolvedFileSite { site_id, failure })?;
+        self.issue_reading(site_id)
+            .map_err(|failure| FileApertureError::UnresolvedFileSite { site_id, failure })
+    }
+
+    /// The reading [`InMemoryFileAperture::projection`] answers with. The one
+    /// thing that can keep it from being taken is that the site is unresolved.
+    fn issue_reading(
+        &mut self,
+        site_id: FileSiteId,
+    ) -> Result<FileContentProjection, FileBindingFailure> {
+        let (bound, state) = self.held(site_id)?;
         let projection = state.projection(bound.binding, self.coordinate_now());
         let validity = state.validity(bound);
         self.issued.record(&projection, validity);

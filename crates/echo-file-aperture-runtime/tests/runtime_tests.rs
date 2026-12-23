@@ -676,6 +676,49 @@ fn an_operation_id_with_other_input_is_malformed_also_after_a_restart() {
     assert_eq!(bytes(&mut aperture, FILE), b"two");
 }
 
+/// The log's one segment.
+fn segment_of(directory: &Path) -> PathBuf {
+    let segments = directory.join(LOG_DIRECTORY).join("segments");
+    let names = names(&segments);
+    assert_eq!(names.len(), 1, "{names:?}");
+    segments.join(&names[0])
+}
+
+/// flyingrobots/echo#1788. One flipped bit in the length of any record opened
+/// the aperture without the saves behind it, and cut them from the log.
+#[test]
+fn a_damaged_length_in_the_log_is_refused_and_nothing_is_lost() {
+    let directory = empty_directory("damaged-length");
+    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    for (number, content) in [(1, &b"s1"[..]), (2, b"s2"), (3, b"s3")] {
+        save(&mut aperture, number, FILE, content);
+    }
+    drop(aperture);
+    let segment = segment_of(&directory);
+    let whole = fs::read(&segment).unwrap();
+    let mut start = 0;
+    while start < whole.len() {
+        let mut damaged = whole.clone();
+        damaged[start + 11] ^= 1;
+        fs::write(&segment, damaged).unwrap();
+        let before = contents(&directory);
+        for _ in 0..2 {
+            let refused = RuntimeFileAperture::open(&directory, GRANTED).unwrap_err();
+            let text = refused.to_string();
+            assert!(
+                text.contains(&format!("WAL segment 1 is damaged at byte {start}:")),
+                "{text}"
+            );
+            assert_eq!(contents(&directory), before);
+        }
+        let length = whole[start + 9..].first_chunk().unwrap();
+        start += 17 + usize::try_from(u64::from_le_bytes(*length)).unwrap() + 32;
+    }
+    fs::write(&segment, whole).unwrap();
+    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    assert_eq!(bytes(&mut aperture, FILE), b"s3");
+}
+
 /// `proposal`, claiming the authority of `capability`.
 fn claiming(capability: FileCapabilityRef, proposal: &FileContentProposal) -> FileContentProposal {
     FileContentProposal {

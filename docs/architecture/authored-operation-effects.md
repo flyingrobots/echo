@@ -193,8 +193,10 @@ Echo learns no application vocabulary. A proposal is nodes, edges, and atoms.
 - Echo main admits two fixed programs that write: anchored single-node
   alpha-atom compare-and-set and create-if-absent. Both write bytes supplied by
   the invocation (`crates/warp-core/src/echo_operation.rs`).
-- It also admits an authored effect program under an effect host policy. The
-  patch derived from its proposal commits in a scheduler Tick, as
+- It also admits an authored effect program whose package carries an
+  `effect_profile`, on a host whose policy is an effect host policy. Without
+  either one it refuses the invocation as `ExecutionUnavailable`. The patch
+  derived from the program's proposal commits in a scheduler Tick, as
   [Effects in the Tick, second step](one-admission-path.md#effects-in-the-tick-second-step-flyingrobotsecho1258)
   specifies. The tests are `an_admitted_effect_commits_in_one_tick`
   (`crates/warp-core/src/trusted_runtime_host/effect_tick_tests.rs`) and, for
@@ -229,13 +231,13 @@ Echo learns no application vocabulary. A proposal is nodes, edges, and atoms.
   and survive scheduling, retained patches, provenance, and admission. Range
   conflicts participate in blocker computation: a rejected Action records the
   indices of the earlier Actions that blocked it, not the exact conflicting
-  range. The limits: range claims
+  range. The limits: for fixed programs and native rules, range claims
   are declared, not witnessed. No graph accessor or edge writer records them
   automatically. A range claim does not cover the source node's presence,
   which needs its own node dependency. No Ambyte program gains graph mutation
-  authority from it. The automatic witnessed reads, complete effect write
-  claims, exact-parent effect validation, and fresh-engine recovery that this
-  design requires remain to be built.
+  authority from it. For an admitted authored effect the runtime records the
+  reads, derives the writes, checks both against the keys the effect declared,
+  refuses a stale basis, and recovers the outcome in a fresh host.
 - `WarpTickPatchV1::new` keeps one operation per canonical sort key, the last
   one supplied, and silently drops earlier operations with the same key
   (`crates/warp-core/src/tick_patch.rs`).
@@ -2882,8 +2884,8 @@ test or from a second implementation that shares its assumptions. Each
 behavioural test includes its own diagnostic case: a controlled bad input or
 a named deliberate mutation of the implementation (for example, removing the
 undo journal or the range blocker) that must turn the test red. Since #1030
-the consumer compiles on `main`; its red evidence is the admission refusal
-described under Downstream consumer below.
+the consumer compiles on `main`; its planned red evidence was the admission
+refusal described under Downstream consumer below.
 
 **Byte vectors.** The independent vectors in
 [`authored-operation-effects-vectors/`](authored-operation-effects-vectors/README.md)
@@ -2950,8 +2952,8 @@ The export boundary is no longer a gap: since #1030 (`90a55286`),
 `TrustedRuntimeHost`, `TrustedRuntimeWalConfig` and
 `TrustedRuntimeWalRecovery` are exported under `trusted_runtime` alone, and
 `scripts/check-trusted-runtime-gate.sh` probes them. The consumer's RED
-evidence was therefore behavioural: each test below failed on `main` because
-admission refused the authored-effect invocation as `ExecutionUnavailable`
+evidence was therefore to be behavioural: each test below would have failed
+because admission refused the authored-effect invocation as `ExecutionUnavailable`
 (`admit_action_invocation_v1`, `echo_operation.rs:4012-4016` at `25769c02`), not
 because a type is missing.
 

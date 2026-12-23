@@ -89,21 +89,41 @@ fn transactions(host: &TrustedRuntimeHost) -> usize {
 
 /// Appends a context entry past the check a live host makes of its own.
 fn forge(log: &LogDir, fields: Vec<V>) {
+    forge_all(log, vec![fields]);
+}
+
+/// As [`forge`], with several entries in one transaction.
+fn forge_all(log: &LogDir, entries: Vec<Vec<V>>) {
     let mut host = open(log);
     let wal = host.runtime_wal.as_mut().unwrap();
-    let bytes = encode_canonical_cbor_v1(&V::Array(fields)).unwrap();
-    let id = WalTransactionId::from_hash(*blake3::hash(b"forged").as_bytes());
+    let records = entries
+        .into_iter()
+        .map(|fields| encode_canonical_cbor_v1(&V::Array(fields)).unwrap())
+        .collect();
+    let forged = context_transaction(wal, records);
+    wal.store.append_transaction(forged).unwrap();
+}
+
+fn context_transaction(wal: &TrustedRuntimeWal, records: Vec<Vec<u8>>) -> WalCommittedTransaction {
+    let kind = WalRecordKind::ExecutableOperationContextRetained;
+    transaction_of(wal, kind, records)
+}
+
+fn transaction_of(
+    wal: &TrustedRuntimeWal,
+    kind: WalRecordKind,
+    records: Vec<Vec<u8>>,
+) -> WalCommittedTransaction {
+    let id = WalTransactionId::from_hash(*blake3::hash(&records.concat()).as_bytes());
     let mut builder = wal.builder(
         WalTransactionKind::RuntimePosture,
         WalAppendAuthority::RuntimeControl,
         id,
     );
-    builder
-        .push_record(WalRecordKind::ExecutableOperationContextRetained, bytes)
-        .unwrap();
-    wal.store
-        .append_transaction(builder.commit(Vec::new()).unwrap())
-        .unwrap();
+    for record in records {
+        builder.push_record(kind, record).unwrap();
+    }
+    builder.commit(Vec::new()).unwrap()
 }
 
 fn session_entry(session: &str, state: &str) -> Vec<V> {
@@ -527,4 +547,187 @@ fn the_last_number_is_never_issued() {
         sessions.apply(last, Issued),
         Err(Contradiction::Exhausted(last))
     );
+}
+
+/// Another writer's append fails and leaves the host unsure where its log
+/// ends. The next change settles that first.
+#[test]
+fn a_change_goes_through_after_the_failed_write_of_another_writer() {
+    for fault in [
+        Fault::AppendFrame,
+        Fault::FlushCommit,
+        Fault::CommitMarkerSynced,
+    ] {
+        for to in CHANGES {
+            let log = LogDir::new("other-writer");
+            let mut host = open(&log);
+            let session = ready_for(&mut host, to);
+            fail_next(&mut host, fault);
+            let wal = host.runtime_wal.as_mut().unwrap();
+            let other = transaction_of(
+                wal,
+                WalRecordKind::TrustedRuntimeControlRecorded,
+                vec![b"another writer".to_vec()],
+            );
+            wal.append_transaction(other).unwrap_err();
+            assert!(wal.operation_context_index.is_none());
+
+            assert_eq!(host.host_session_state(session), Ok(before(to)));
+            change(&mut host, session, to)
+                .unwrap_or_else(|error| panic!("{to:?} after {fault:?}: {error}"));
+            assert_eq!(host.host_session_state(session), Ok(Some(to)));
+            drop(host);
+            assert_eq!(open(&log).host_session_state(session), Ok(Some(to)));
+        }
+    }
+}
+
+#[test]
+fn a_full_log_opens_again_and_one_with_a_session_too_many_is_refused() {
+    let log = LogDir::new("full");
+    let issued = |ordinal: usize| session_entry(&ordinal.to_string(), "issued");
+    forge_all(&log, (0..MAX_LIVE_HOST_SESSIONS).map(issued).collect());
+    let live = open(&log).live_host_sessions().unwrap();
+    assert_eq!(live.len(), MAX_LIVE_HOST_SESSIONS);
+
+    forge(&log, issued(MAX_LIVE_HOST_SESSIONS));
+    let error = try_open(&log.0).err().expect("the log is refused");
+    assert!(error.to_string().contains("no room"), "{error}");
+}
+
+fn every_call_is_unavailable(host: &mut TrustedRuntimeHost, session: HostSessionId) {
+    let failed = || HostSessionError::Unavailable {
+        reason: Box::new(TrustedRuntimeWalError::StorageFailed),
+    };
+    assert_eq!(host.host_session_state(session), Err(failed()));
+    assert_eq!(host.live_host_sessions(), Err(failed()));
+    assert_eq!(host.issue_host_session(), Err(failed()));
+    assert_eq!(host.confirm_host_session(session), Err(failed()));
+    assert_eq!(host.close_host_session(session), Err(failed()));
+}
+
+/// A batch of submissions whose shared sync fails marks the storage failed.
+/// The sessions the host holds in memory are not answered from either.
+#[test]
+fn a_storage_failure_of_another_writer_makes_sessions_unavailable() {
+    let log = LogDir::new("other-storage-failure");
+    let mut host = open(&log);
+    let session = host.issue_host_session().unwrap();
+    let wal = host.runtime_wal.as_mut().unwrap();
+    wal.fail_storage();
+    assert!(wal.operation_context_index.is_some());
+    every_call_is_unavailable(&mut host, session);
+}
+
+/// The store alone knows of this failure until something settles the log. The
+/// entry whose sync failed is readable, and is not answered from.
+#[test]
+fn a_failed_sync_of_another_entry_makes_sessions_unavailable() {
+    let log = LogDir::new("other-failed-sync");
+    let mut host = open(&log);
+    let session = host.issue_host_session().unwrap();
+    fail_next(&mut host, Fault::CommitMarkerSync);
+    let wal = host.runtime_wal.as_mut().unwrap();
+    wal.append_operation_context(session_entry("0", "confirmed"))
+        .unwrap_err();
+    assert!(!wal.storage_failed);
+    every_call_is_unavailable(&mut host, session);
+}
+
+fn activate(host: &mut TrustedRuntimeHost, log: &LogDir) -> Result<(), TrustedRuntimeHostError> {
+    host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(&log.0))
+}
+
+fn assert_sessions_refused(activated: Result<(), TrustedRuntimeHostError>) {
+    let refused = TrustedRuntimeWalError::RuntimeAuthorityNotDurable {
+        gap: RuntimeWalActivationGap::HostSessions,
+    };
+    assert!(
+        matches!(&activated, Err(TrustedRuntimeHostError::Wal(error)) if *error == refused),
+        "{activated:?}"
+    );
+}
+
+/// A host that went on with a log that lacks its sessions would issue their
+/// identities again.
+#[test]
+fn a_log_without_the_sessions_of_the_one_in_use_is_refused() {
+    let durable = LogDir::new("in-use");
+    let mut in_memory = bare_host();
+    in_memory.enable_in_memory_runtime_wal().unwrap();
+    for mut host in [in_memory, open(&durable)] {
+        let session = host.issue_host_session().unwrap();
+        host.confirm_host_session(session).unwrap();
+        let empty = LogDir::new("empty");
+        assert_sessions_refused(activate(&mut host, &empty));
+
+        // The log in use stays in use.
+        assert_eq!(host.host_session_state(session), Ok(Some(Confirmed)));
+        assert_ne!(host.issue_host_session().unwrap(), session);
+
+        // A session that is closed was issued all the same.
+        for (session, _) in host.live_host_sessions().unwrap() {
+            host.close_host_session(session).unwrap();
+        }
+        assert_sessions_refused(activate(&mut host, &empty));
+    }
+    let next = open(&durable).issue_host_session().unwrap();
+    assert_eq!(next.ordinal(), 2, "and no refusal changed it");
+}
+
+#[test]
+fn a_log_replaces_the_one_in_use_only_with_exactly_its_sessions() {
+    // The log in use holds session 0 confirmed and 1 issued.
+    let entries = |entries: &[(&str, &str)]| {
+        let log = LogDir::new("replacement");
+        let entries = entries
+            .iter()
+            .map(|(session, state)| session_entry(session, state))
+            .collect();
+        forge_all(&log, entries);
+        log
+    };
+    let same = [("0", "issued"), ("1", "issued"), ("0", "confirmed")];
+    let in_use = entries(&same);
+    let mut host = open(&in_use);
+    let held = host.live_host_sessions().unwrap();
+    for differs in [
+        &same[..1],
+        &same[..2],
+        &[same[0], same[1], same[2], ("1", "closed")],
+        &[same[0], same[1], same[2], ("2", "issued")],
+        &[same[0], same[1], same[2], ("2", "issued"), ("2", "closed")],
+    ] {
+        assert_sessions_refused(activate(&mut host, &entries(differs)));
+        assert_eq!(host.live_host_sessions().unwrap(), held);
+    }
+
+    let replacement = entries(&same);
+    activate(&mut host, &replacement).unwrap();
+    assert_eq!(host.live_host_sessions().unwrap(), held);
+    assert_eq!(host.issue_host_session().unwrap().ordinal(), 2);
+}
+
+/// What a log in use cannot say, its replacement cannot be compared with. The
+/// other log is not opened, so nothing is written to it.
+#[test]
+fn no_log_replaces_one_that_cannot_say_how_its_sessions_stand() {
+    let (in_use, other) = (LogDir::new("failed"), LogDir::new("other"));
+    let mut host = open(&in_use);
+    fail_next(&mut host, Fault::CommitMarkerSync);
+    host.issue_host_session().unwrap_err();
+    assert_sessions_refused(activate(&mut host, &other));
+    assert_eq!(fs::read_dir(&other.0).unwrap().count(), 0);
+    every_call_is_unavailable(&mut host, HostSessionId::from_ordinal(0));
+}
+
+#[test]
+fn a_log_that_issued_no_session_can_be_replaced() {
+    let (in_use, other) = (LogDir::new("unused"), LogDir::new("with-sessions"));
+    let session = open(&other).issue_host_session().unwrap();
+    let mut host = bare_host();
+    host.enable_in_memory_runtime_wal().unwrap();
+    activate(&mut host, &in_use).unwrap();
+    activate(&mut host, &other).unwrap();
+    assert_eq!(host.host_session_state(session), Ok(Some(Issued)));
 }

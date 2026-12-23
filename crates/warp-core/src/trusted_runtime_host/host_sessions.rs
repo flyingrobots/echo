@@ -21,12 +21,15 @@ use echo_edict_canonical::CanonicalValueV1 as V;
 use thiserror::Error;
 
 use super::observed_context::SCHEMA;
-use super::{TrustedRuntimeHost, TrustedRuntimeWal, TrustedRuntimeWalError};
+use super::{
+    RuntimeWalActivationGap, TrustedRuntimeHost, TrustedRuntimeWal, TrustedRuntimeWalError,
+};
 
 /// How many sessions of one log can be live at once.
 ///
-/// A session is live from its issue until it is closed. The bound keeps what
-/// a host holds in memory small. A host that wants fewer closes them itself.
+/// A session is live from its issue until it is closed. A closed one takes no
+/// place among them. A host that wants fewer closes them itself. The bound is
+/// not one on the log: each change adds to the log and its indexes for good.
 pub const MAX_LIVE_HOST_SESSIONS: usize = 1024;
 
 /// The kind of the log entry that holds one change to one session.
@@ -167,8 +170,8 @@ pub(super) enum Contradiction {
     Exhausted(HostSessionId),
 }
 
-/// Every session of one log. A closed one takes no room: it is an identity
-/// below `next` that is not live.
+/// Every session of one log. A closed one takes no place in `live`: it is an
+/// identity below `next` that is not there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct HostSessions {
     /// Every lower number was issued.
@@ -256,6 +259,13 @@ fn entry(session: HostSessionId, state: HostSessionState) -> Vec<V> {
     ]
 }
 
+/// Why a log cannot replace the one in use: it would let the host issue an
+/// identity again, or forget how a session stands.
+const SESSIONS_NOT_HELD: TrustedRuntimeWalError =
+    TrustedRuntimeWalError::RuntimeAuthorityNotDurable {
+        gap: RuntimeWalActivationGap::HostSessions,
+    };
+
 fn unavailable(reason: TrustedRuntimeWalError) -> HostSessionError {
     HostSessionError::Unavailable {
         reason: Box::new(reason),
@@ -274,6 +284,17 @@ impl TrustedRuntimeWal {
             Ok(Cow::Borrowed(contexts)) => Ok(Cow::Borrowed(&contexts.sessions)),
             Ok(Cow::Owned(contexts)) => Ok(Cow::Owned(contexts.sessions)),
             Err(error) => Err(unavailable(error.into())),
+        }
+    }
+
+    /// Refuses a log that does not hold exactly the sessions in `issued`.
+    pub(super) fn ensure_holds_host_sessions(
+        &self,
+        issued: &HostSessions,
+    ) -> Result<(), TrustedRuntimeWalError> {
+        match self.host_sessions() {
+            Ok(held) if *held == *issued => Ok(()),
+            _ => Err(SESSIONS_NOT_HELD),
         }
     }
 
@@ -305,6 +326,19 @@ impl TrustedRuntimeWal {
 }
 
 impl TrustedRuntimeHost {
+    /// The sessions another log has to hold before it can replace the one in
+    /// use, or `None` when none was issued. Refused when the log in use cannot
+    /// say.
+    pub(super) fn issued_host_sessions(
+        &self,
+    ) -> Result<Option<HostSessions>, TrustedRuntimeWalError> {
+        let Some(log) = &self.runtime_wal else {
+            return Ok(None);
+        };
+        let sessions = log.host_sessions().map_err(|_| SESSIONS_NOT_HELD)?;
+        Ok((sessions.next > 0).then(|| sessions.into_owned()))
+    }
+
     fn host_session_log(&self) -> Result<&TrustedRuntimeWal, HostSessionError> {
         self.runtime_wal.as_ref().ok_or(HostSessionError::NoLog)
     }
@@ -372,6 +406,10 @@ impl TrustedRuntimeHost {
 
     /// How a session stands, or `None` when this log never issued it.
     ///
+    /// The answer comes from memory, except after a failed append of any
+    /// writer of the log. Then every call reads the whole log, until the next
+    /// write settles where it ends.
+    ///
     /// # Errors
     ///
     /// [`HostSessionError::NoLog`] and [`HostSessionError::Unavailable`].
@@ -383,7 +421,8 @@ impl TrustedRuntimeHost {
     }
 
     /// The sessions that are not closed, in the order they were issued, with
-    /// how each stands. There are at most [`MAX_LIVE_HOST_SESSIONS`].
+    /// how each stands. There are at most [`MAX_LIVE_HOST_SESSIONS`]. It reads
+    /// the whole log when [`Self::host_session_state`] does.
     ///
     /// # Errors
     ///

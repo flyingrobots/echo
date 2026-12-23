@@ -459,6 +459,9 @@ pub enum RuntimeWalActivationGap {
     WorldlineState,
     /// Installed executable meaning has no exact durable installation record.
     ExecutableOperationInstallation,
+    /// The log in use issued sessions that the new log does not hold exactly,
+    /// or it cannot say how its sessions stand.
+    HostSessions,
 }
 
 /// Summary returned after a trusted host runs the scheduler until idle.
@@ -1899,13 +1902,21 @@ impl TrustedRuntimeHost {
     /// # Errors
     ///
     /// Returns a WAL error when the configured store cannot acquire the runtime
-    /// writer epoch.
+    /// writer epoch, and [`TrustedRuntimeWalError::RuntimeAuthorityNotDurable`]
+    /// when the host holds something the new log does not. For host sessions
+    /// that is when the log in use issued any, unless the new log holds exactly
+    /// the same ones, and whenever the log in use cannot say how they stand. A
+    /// host that is refused keeps the log it has.
     pub fn enable_runtime_wal(
         &mut self,
         config: TrustedRuntimeWalConfig,
     ) -> Result<(), TrustedRuntimeHostError> {
+        let issued_sessions = self.issued_host_sessions()?;
         let runtime_wal = TrustedRuntimeWal::from_config(config)?;
         let mut recovery = runtime_wal.recover_read_only()?;
+        if let Some(issued) = issued_sessions {
+            runtime_wal.ensure_holds_host_sessions(&issued)?;
+        }
         if let Some(submission_id) = recovery.missing_submission_envelopes.first().copied() {
             return Err(TrustedRuntimeWalError::SubmissionEnvelopeMissing { submission_id }.into());
         }

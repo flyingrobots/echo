@@ -349,8 +349,9 @@ fn an_operation_accepted_before_a_restart_is_decided_once_after_it() {
 
 /// An operation ID that comes back with other input is a malformed request,
 /// for the reference and for the binding alike: other bytes, another basis,
-/// another site or another capability. It is not answered with the first
-/// decision and nothing is submitted for it. The binding refuses it after a
+/// or another site. Another capability counts too, and only the reference is
+/// asked about it here, one that enforces none. The request is not answered
+/// with the first decision and nothing is submitted for it. The binding refuses it after a
 /// restart too, because the log holds a digest of the whole first request.
 #[test]
 fn an_operation_id_reused_with_other_input_is_malformed_for_both() {
@@ -390,7 +391,12 @@ fn an_operation_id_reused_with_other_input_is_malformed_for_both() {
     let request = proposal(readme, held, b"changed\n");
     let first = runtime.propose_content(&request);
     let after = runtime.projection(readme).expect("projection").basis;
-    for other in with_other_input(&request, after) {
+    // The capability the host did not grant is left out for the runtime. The
+    // contract denies it before the ID is looked up, and `characterization.rs`
+    // pins that this binding does not.
+    let [content, on_a_basis, for_a_site, _] = with_other_input(&request, after);
+    let others = [content, on_a_basis, for_a_site];
+    for other in others.clone() {
         assert_eq!(
             runtime.try_propose_content(&other),
             reused(&request).map(|()| first.clone())
@@ -399,7 +405,7 @@ fn an_operation_id_reused_with_other_input_is_malformed_for_both() {
     drop(runtime);
 
     let mut fresh = RuntimeFileAperture::open(&files, Some(&dir));
-    for other in with_other_input(&request, after) {
+    for other in others {
         assert_eq!(
             fresh.try_propose_content(&other),
             reused(&request).map(|()| first.clone())

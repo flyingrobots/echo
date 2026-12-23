@@ -56,6 +56,8 @@ mod aperture;
 mod binding;
 pub mod conformance;
 mod evidence;
+#[cfg(test)]
+mod history_tests;
 mod session;
 
 use std::collections::BTreeMap;
@@ -1317,9 +1319,11 @@ impl InMemoryFileAperture {
         self.scope
     }
 
-    /// Declares a binding from a host file site to a causal site.
+    /// Declares a binding from a host file site to a causal site, and returns
+    /// its version. A host names that version to end the binding.
     ///
-    /// Declaring a binding the aperture already holds changes nothing. Any
+    /// Declaring a binding the aperture already holds changes nothing, and
+    /// returns the version that is held. Any
     /// other declaration moves the aperture's coordinate. A binding that
     /// ended can be declared again: the causal site still holds what it
     /// held, and the binding has its next [`FileBindingVersion`].
@@ -1355,23 +1359,32 @@ impl InMemoryFileAperture {
     /// [`FileApertureError::CausalSiteAlreadyBound`] when a binding of
     /// another host file site names the causal site, or named it before it
     /// ended. Nothing changes for either.
-    pub fn declare_binding(&mut self, binding: FileSiteBinding) -> Result<(), FileApertureError> {
+    pub fn declare_binding(
+        &mut self,
+        binding: FileSiteBinding,
+    ) -> Result<FileBindingVersion, FileApertureError> {
         if binding.scope != self.scope {
             return Err(FileApertureError::BindingOutOfScope {
                 binding_scope: binding.scope,
                 aperture_scope: self.scope,
             });
         }
+        if let Some(held) = self.bindings.held_version(binding) {
+            return Ok(held);
+        }
         let history = binding::declared_in(self.history, binding);
         let at = coordinate_of(self.scope, history);
-        if self.bindings.declare(binding, at)? {
-            self.history = history;
-        }
-        Ok(())
+        let version = self.bindings.declare(binding, at)?;
+        self.history = history;
+        Ok(version)
     }
 
-    /// Ends a binding the aperture holds, and returns the record it keeps of
-    /// it.
+    /// Ends one version of a binding the aperture holds, and returns the
+    /// record it keeps of it.
+    ///
+    /// [`InMemoryFileAperture::declare_binding`] answered with the version.
+    /// Naming it is what keeps a request that arrives twice from ending the
+    /// binding a second time, after it was declared again.
     ///
     /// The host file site no longer resolves through the binding. The causal
     /// site keeps its content, and it stays refused to every other host file
@@ -1385,15 +1398,16 @@ impl InMemoryFileAperture {
     /// # Errors
     ///
     /// Returns [`FileBindingNotHeld`] when the aperture does not hold
-    /// `binding`: it was never declared here, or it already ended. Nothing
-    /// changes then.
+    /// `version` of `binding`: it was never declared here, or it already
+    /// ended. Nothing changes then, also when a later version is held.
     pub fn end_binding(
         &mut self,
         binding: FileSiteBinding,
+        version: FileBindingVersion,
     ) -> Result<FileBindingRecord, FileBindingNotHeld> {
         let history = binding::ended_in(self.history, binding);
         let at = coordinate_of(self.scope, history);
-        let record = self.bindings.end(binding, at)?;
+        let record = self.bindings.end(binding, version, at)?;
         self.history = history;
         Ok(record)
     }

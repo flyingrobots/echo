@@ -86,6 +86,20 @@ fn records(aperture: &InMemoryFileAperture, causal_site: CausalSiteId) -> Vec<Fi
         .collect()
 }
 
+/// Ends the version of `bound` that the aperture holds, and returns its
+/// record.
+fn end(
+    aperture: &mut InMemoryFileAperture,
+    bound: FileSiteBinding,
+) -> Result<FileBindingRecord, TestError> {
+    let version = aperture
+        .binding_records()
+        .find(|record| record.binding == bound && record.ended_at.is_none())
+        .ok_or("the binding is held")?
+        .version;
+    Ok(aperture.end_binding(bound, version)?)
+}
+
 /// Proposes `bytes` for the file at `path` on `basis` under operation
 /// `number`. Zero is not a number, and stands for one here.
 fn propose(
@@ -126,7 +140,7 @@ fn a_host_file_site_whose_binding_ended_is_unresolved() -> TestResult {
     let (mut aperture, read) = aperture_with_file()?;
     let site_id = site(FILE)?;
 
-    aperture.end_binding(binding(FILE, CAUSAL)?)?;
+    end(&mut aperture, binding(FILE, CAUSAL)?)?;
 
     let missing = FileApertureError::UnresolvedFileSite {
         site_id,
@@ -158,7 +172,7 @@ fn a_binding_declared_again_reads_the_kept_content_at_a_later_version() -> TestR
     let first = propose(&mut aperture, 1, FILE, read.basis, b"two")?;
     let saved = committed(&first)?;
 
-    aperture.end_binding(binding(FILE, CAUSAL)?)?;
+    end(&mut aperture, binding(FILE, CAUSAL)?)?;
     aperture.declare_binding(binding(FILE, CAUSAL)?)?;
 
     assert_eq!(aperture.resolve(site(FILE)?), Ok(CAUSAL));
@@ -187,16 +201,17 @@ fn a_binding_declared_again_reads_the_kept_content_at_a_later_version() -> TestR
 fn the_record_of_an_ended_binding_is_kept_after_it_is_declared_again() -> TestResult {
     let mut aperture = aperture()?;
     let bound = binding(FILE, CAUSAL)?;
-    aperture.declare_binding(bound)?;
+    let version = aperture.declare_binding(bound)?;
     let declared_at = coordinate(&mut aperture)?;
     let held = records(&aperture, CAUSAL);
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].binding, bound);
+    assert_eq!(held[0].version, version);
     assert_eq!(held[0].declared_at, declared_at);
     assert_eq!(held[0].ended_at, None);
     aperture.observe(host_file(FILE, b"one")?)?;
 
-    let ended = aperture.end_binding(bound)?;
+    let ended = aperture.end_binding(bound, version)?;
 
     let ended_at = coordinate(&mut aperture)?;
     assert_eq!(ended.binding.scope, SCOPE);
@@ -235,7 +250,7 @@ fn a_basis_read_before_a_binding_ended_is_stale_once_it_is_declared_again() -> T
     let from_read = aperture.projection(site(FILE)?)?.basis;
     assert_ne!(from_commit, from_read);
 
-    aperture.end_binding(binding(FILE, CAUSAL)?)?;
+    end(&mut aperture, binding(FILE, CAUSAL)?)?;
     aperture.declare_binding(binding(FILE, CAUSAL)?)?;
 
     let mut number = 2;
@@ -281,7 +296,7 @@ fn declaring_a_binding_and_ending_one_each_move_the_coordinate() -> TestResult {
     assert_eq!(cache.get(&declared.reading), None);
     cache.insert(declared);
 
-    aperture.end_binding(bound)?;
+    end(&mut aperture, bound)?;
     let ended = aperture.projection(site(WITNESS)?)?;
     assert_eq!(cache.get(&ended.reading), None);
     cache.insert(ended);
@@ -304,7 +319,7 @@ fn a_reading_cached_before_a_binding_ended_is_not_served_after_it_is_declared_ag
     let mut cache = FileReadingCache::default();
     cache.insert(read.clone());
 
-    aperture.end_binding(binding(FILE, CAUSAL)?)?;
+    end(&mut aperture, binding(FILE, CAUSAL)?)?;
     aperture.declare_binding(binding(FILE, CAUSAL)?)?;
 
     let again = aperture.projection(site(FILE)?)?;
@@ -322,10 +337,11 @@ fn a_declaration_that_changes_nothing_moves_no_coordinate_and_no_version() -> Te
     let (mut aperture, read) = aperture_with_file()?;
     let held = aperture.binding_records().copied().collect::<Vec<_>>();
 
-    aperture.declare_binding(binding(FILE, CAUSAL)?)?;
+    let version = aperture.declare_binding(binding(FILE, CAUSAL)?)?;
     let refused = aperture.declare_binding(binding("/tmp/elsewhere.txt", CAUSAL)?);
 
     assert!(refused.is_err());
+    assert_eq!(records(&aperture, CAUSAL)[0].version, version);
     assert_eq!(aperture.projection(site(FILE)?)?, read);
     assert_eq!(
         aperture.binding_records().copied().collect::<Vec<_>>(),
@@ -358,7 +374,7 @@ fn a_coordinate_names_the_binding_that_was_declared_or_ended() -> TestResult {
         let mut aperture = aperture()?;
         aperture.declare_binding(bindings[0])?;
         aperture.declare_binding(bindings[1])?;
-        aperture.end_binding(bound)?;
+        end(&mut aperture, bound)?;
         ended.push(coordinate(&mut aperture)?);
     }
     assert_ne!(ended[0], ended[1]);
@@ -372,7 +388,7 @@ fn a_coordinate_names_the_binding_that_was_declared_or_ended() -> TestResult {
 fn a_causal_site_whose_binding_ended_is_refused_to_another_host_file_site() -> TestResult {
     let (mut aperture, read) = aperture_with_file()?;
     committed(&propose(&mut aperture, 1, FILE, read.basis, b"two")?)?;
-    aperture.end_binding(binding(FILE, CAUSAL)?)?;
+    end(&mut aperture, binding(FILE, CAUSAL)?)?;
     let elsewhere = "/tmp/elsewhere.txt";
 
     assert_eq!(
@@ -401,6 +417,8 @@ fn ending_a_binding_that_is_not_held_is_an_error_and_changes_nothing() -> TestRe
     let (mut aperture, read) = aperture_with_file()?;
     let held = aperture.binding_records().copied().collect::<Vec<_>>();
     let bound = binding(FILE, CAUSAL)?;
+    let version = held[0].version;
+    assert_eq!(held[0].binding, bound);
     for not_held in [
         binding(FILE, SPARE_CAUSAL)?,
         binding("/tmp/elsewhere.txt", CAUSAL)?,
@@ -410,8 +428,11 @@ fn ending_a_binding_that_is_not_held_is_an_error_and_changes_nothing() -> TestRe
         },
     ] {
         assert_eq!(
-            aperture.end_binding(not_held),
-            Err(FileBindingNotHeld { binding: not_held })
+            aperture.end_binding(not_held, version),
+            Err(FileBindingNotHeld {
+                binding: not_held,
+                version
+            })
         );
         assert_eq!(aperture.projection(site(FILE)?)?, read);
         assert_eq!(
@@ -420,14 +441,52 @@ fn ending_a_binding_that_is_not_held_is_an_error_and_changes_nothing() -> TestRe
         );
     }
 
-    let ended = aperture.end_binding(bound)?;
+    let ended = aperture.end_binding(bound, version)?;
     let at = coordinate(&mut aperture)?;
     assert_eq!(
-        aperture.end_binding(bound),
-        Err(FileBindingNotHeld { binding: bound })
+        aperture.end_binding(bound, version),
+        Err(FileBindingNotHeld {
+            binding: bound,
+            version
+        })
     );
     assert_eq!(coordinate(&mut aperture)?, at);
     assert_eq!(records(&aperture, CAUSAL), [ended]);
+    Ok(())
+}
+
+/// The caller names the version it ends. A request to end the first version
+/// that arrives again after the binding was declared again ends nothing: the
+/// second version is held, and a basis read through it stays valid. Its own
+/// version, which its declaration answered with, ends it.
+#[test]
+fn a_late_repeat_of_an_end_does_not_end_the_binding_declared_again() -> TestResult {
+    let mut aperture = aperture()?;
+    let bound = binding(FILE, CAUSAL)?;
+    let first = aperture.declare_binding(bound)?;
+    aperture.observe(host_file(FILE, b"one")?)?;
+    aperture.end_binding(bound, first)?;
+    let second = aperture.declare_binding(bound)?;
+    assert!(second > first);
+    let read = aperture.projection(bound.host_site)?;
+    let before = records(&aperture, CAUSAL);
+
+    assert_eq!(
+        aperture.end_binding(bound, first),
+        Err(FileBindingNotHeld {
+            binding: bound,
+            version: first
+        })
+    );
+
+    assert_eq!(records(&aperture, CAUSAL), before);
+    assert_eq!(aperture.projection(bound.host_site)?, read);
+    committed(&propose(&mut aperture, 1, FILE, read.basis, b"two")?)?;
+    assert_eq!(aperture.end_binding(bound, second)?.version, second);
+    assert_eq!(
+        aperture.resolve(bound.host_site),
+        Err(FileBindingFailure::Missing)
+    );
     Ok(())
 }
 
@@ -439,7 +498,7 @@ fn a_binding_that_ends_before_an_observation_leaves_its_causal_site_empty() -> T
     let mut aperture = aperture()?;
     let bound = binding(FILE, CAUSAL)?;
     aperture.declare_binding(bound)?;
-    let ended = aperture.end_binding(bound)?;
+    let ended = end(&mut aperture, bound)?;
 
     aperture.declare_binding(bound)?;
 
@@ -468,14 +527,14 @@ fn ending_one_of_two_candidate_bindings_leaves_the_other() -> TestResult {
         Err(FileBindingFailure::Ambiguous)
     );
 
-    aperture.end_binding(spare)?;
+    end(&mut aperture, spare)?;
 
     assert_eq!(aperture.resolve(site(FILE)?), Ok(CAUSAL));
     committed(&propose(&mut aperture, 1, FILE, read.basis, b"two")?)?;
 
     // Ending the first candidate leaves the second, which holds nothing.
     aperture.declare_binding(spare)?;
-    aperture.end_binding(binding(FILE, CAUSAL)?)?;
+    end(&mut aperture, binding(FILE, CAUSAL)?)?;
     assert_eq!(
         aperture.resolve(site(FILE)?),
         Err(FileBindingFailure::Invalid)
@@ -489,7 +548,7 @@ fn ending_one_of_two_candidate_bindings_leaves_the_other() -> TestResult {
 #[test]
 fn a_host_file_site_can_be_bound_to_another_causal_site_after_the_end() -> TestResult {
     let (mut aperture, read) = aperture_with_file()?;
-    aperture.end_binding(binding(FILE, CAUSAL)?)?;
+    end(&mut aperture, binding(FILE, CAUSAL)?)?;
 
     aperture.declare_binding(binding(FILE, SPARE_CAUSAL)?)?;
 
@@ -508,7 +567,7 @@ fn a_host_file_site_can_be_bound_to_another_causal_site_after_the_end() -> TestR
         b"two",
     )?)?;
 
-    aperture.end_binding(binding(FILE, SPARE_CAUSAL)?)?;
+    end(&mut aperture, binding(FILE, SPARE_CAUSAL)?)?;
     aperture.declare_binding(binding(FILE, CAUSAL)?)?;
     assert_eq!(aperture.projection(site(FILE)?)?.bytes, b"one");
     Ok(())
@@ -533,7 +592,7 @@ fn a_retry_of_an_operation_decided_before_the_end_gets_its_first_receipt() -> Te
     assert_eq!(stale.decision, refused(FileObstructionReason::StaleBasis));
     assert!(matches!(stale.prior_revision, FileEvidence::Available(_)));
 
-    aperture.end_binding(binding(FILE, CAUSAL)?)?;
+    end(&mut aperture, binding(FILE, CAUSAL)?)?;
     let unresolved = propose(&mut aperture, 4, FILE, saved, b"three")?;
     assert_eq!(
         unresolved.decision,

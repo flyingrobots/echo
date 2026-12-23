@@ -53,16 +53,19 @@ pub struct FileBindingRecord {
     pub ended_at: Option<FileReadingCoordinate>,
 }
 
-/// An aperture was asked to end a binding it does not hold: one that was
-/// never declared to it, or one that already ended. Nothing changed.
+/// An aperture was asked to end a version of a binding that it does not
+/// hold: one that was never declared to it, or one that already ended. A
+/// later version may be held. Nothing changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "no binding of file site {} to causal site {} is held in scope {}",
+    "version {version} of a binding of file site {} to causal site {} is not held in scope {}",
     .binding.host_site, .binding.causal_site, .binding.scope
 )]
 pub struct FileBindingNotHeld {
     /// The binding that was to end.
     pub binding: FileSiteBinding,
+    /// The version of it that was to end.
+    pub version: FileBindingVersion,
 }
 
 /// Every binding declared to one aperture: those it holds, and the record of
@@ -88,13 +91,22 @@ impl Bindings {
         }
     }
 
-    /// Takes `binding`, declared at `at`. Returns whether that changed
-    /// anything: a binding that is held is not declared a second time.
+    /// The version of `binding` that is held, if one is.
+    pub(crate) fn held_version(&self, binding: FileSiteBinding) -> Option<FileBindingVersion> {
+        self.held
+            .get(&binding.host_site)?
+            .iter()
+            .find(|record| record.binding == binding)
+            .map(|record| record.version)
+    }
+
+    /// Takes `binding`, declared at `at`, and returns its version. The caller
+    /// has checked that none is held.
     pub(crate) fn declare(
         &mut self,
         binding: FileSiteBinding,
         at: FileReadingCoordinate,
-    ) -> Result<bool, FileApertureError> {
+    ) -> Result<FileBindingVersion, FileApertureError> {
         let FileSiteBinding {
             host_site,
             causal_site,
@@ -109,32 +121,33 @@ impl Bindings {
             }
         }
         let ended = ensure_len_fits(self.ended.get(&causal_site).map_or(0, Vec::len))?;
-        let candidates = self.held.entry(host_site).or_default();
-        if candidates.iter().any(|record| record.binding == binding) {
-            return Ok(false);
-        }
-        candidates.push(FileBindingRecord {
-            binding,
-            // The most records a `Vec` can hold is below the largest `u64`.
-            version: FileBindingVersion(ended.saturating_add(1)),
-            declared_at: at,
-            ended_at: None,
-        });
+        // The most records a `Vec` can hold is below the largest `u64`.
+        let version = FileBindingVersion(ended.saturating_add(1));
+        self.held
+            .entry(host_site)
+            .or_default()
+            .push(FileBindingRecord {
+                binding,
+                version,
+                declared_at: at,
+                ended_at: None,
+            });
         self.hosts.insert(causal_site, host_site);
-        Ok(true)
+        Ok(version)
     }
 
-    /// Ends `binding` at `at`, and returns the record that is kept of it.
+    /// Ends `version` of `binding` at `at`, and returns the record that is kept of it.
     pub(crate) fn end(
         &mut self,
         binding: FileSiteBinding,
+        version: FileBindingVersion,
         at: FileReadingCoordinate,
     ) -> Result<FileBindingRecord, FileBindingNotHeld> {
-        let not_held = FileBindingNotHeld { binding };
+        let not_held = FileBindingNotHeld { binding, version };
         let candidates = self.held.get_mut(&binding.host_site).ok_or(not_held)?;
         let index = candidates
             .iter()
-            .position(|record| record.binding == binding)
+            .position(|record| record.binding == binding && record.version == version)
             .ok_or(not_held)?;
         let record = FileBindingRecord {
             ended_at: Some(at),

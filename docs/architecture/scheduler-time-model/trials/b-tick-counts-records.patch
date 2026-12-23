@@ -1,0 +1,15 @@
+diff --git a/crates/warp-core/src/coordinator.rs b/crates/warp-core/src/coordinator.rs
+index f34a9da9a..c237b7286 100644
+--- a/crates/warp-core/src/coordinator.rs
++++ b/crates/warp-core/src/coordinator.rs
+@@ -6398,7 +6398,9 @@ impl SchedulerCoordinator {
+             records.push(record);
+         }
+ 
+-        runtime.global_tick = next_global_tick;
++        if !records.is_empty() || !action_attempts.is_empty() {
++            runtime.global_tick = next_global_tick;
++        }
+         Ok((
+             records,
+             operation_outcomes,

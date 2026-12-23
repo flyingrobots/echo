@@ -5,14 +5,14 @@
 
 - **Status:** Proposed, for the owner's review. Nothing here is implemented. Echo issues no signed statement today.
 - **Describes:** `flyingrobots/echo` at `b8468ab7b`, as audited in [RFC: Echo WAL v2](wal-v2-rfc.md)
-- **Depends on:** [RFC: Echo WAL v2](wal-v2-rfc.md), also proposed, for a commit that is durable before it is acknowledged
+- **Depends on:** [RFC: Echo WAL v2](wal-v2-rfc.md), whose design is accepted and whose format is not frozen, for a commit that is durable before it is acknowledged
 - **Related:** [RFC: Causal reconstruction](causal-reconstruction-rfc.md), [the lab](causal-reconstruction-lab/README.md), [File aperture](../topics/FileAperture.md), [flyingrobots/echo#1789](https://github.com/flyingrobots/echo/issues/1789)
 
 ## 1. What is asked
 
 > An acknowledged event may outlive the runtime that acknowledged it.
 
-Echo tells a caller that a save was committed. Then its whole store is rolled back, the log and its frontier together. Echo reopens and finds nothing wrong, because nothing inside the store can show the loss ([WAL v2, section 9](wal-v2-rfc.md#9-the-limits-of-detecting-a-rollback)). The caller still remembers.
+Echo tells a caller that a save was committed. Then its whole store is rolled back, the log and its frontier together. Echo reopens and finds nothing wrong, because nothing inside the store can show the loss ([WAL v2, section 9](wal-v2-rfc.md#9-storage-profiles-and-the-limits-of-detecting-a-rollback)). The caller still remembers.
 
 This RFC asks for approval of a read-only way to present such a memory to Echo, and of three rules for it:
 
@@ -40,7 +40,7 @@ It is not such a statement ([WAL v2, section 3.4](wal-v2-rfc.md#34-what-does-a-c
 
 - its commit is that of the worldline, not of the WAL, so it cannot be checked against the chain of commits;
 - it is not signed, so it shows only what its holder says Echo said;
-- it names no store, and no digest in the log does either. Two stores with the same inputs have equal digests;
+- it names no store, and no digest in the log does either. Two stores with the same inputs have equal digests. WAL v2 adds a storage lineage to its framing for this;
 - it does not say whether the commit was durable.
 
 A receipt can still be compared with a store through the worldline commit. If the store has that commit, the receipt is confirmed. If it does not, that is a reason to look and not a proof. **An existing receipt must never be treated as a statement of the kind proposed here.**
@@ -56,6 +56,8 @@ It is a portable, signed record with one canonical encoding, a domain tag and bo
 | Operation identity, digest of the request, decision, digest of the result            | To match the settlement without repeating its content        |
 | WAL commit digest, its LSN, the digest of the commit before it, the worldline commit | To place it in the chain, and to link it to today's receipts |
 | The rule for groups, and an optional inclusion proof                                 | To say what an acknowledgement of a group covers             |
+
+The WAL commit digest proves where bytes were stored. The worldline commit, the state root and the result digest say what they mean, and two stores that were created apart can agree on those. The statement names both kinds and never derives one from the other. WAL v2 may yet split its commit digest into semantic, execution and storage commitments ([decision 7](wal-v2-rfc.md#decision-7-amended-the-format-is-not-frozen-before-the-scheduler-is-understood)), so this field waits for that.
 
 It is issued only after the frontier that covers the commit is durable. A refusal, a speculative reading, or a receipt with unavailable evidence is no statement of a durable commit. A save that changed nothing qualifies only if its statement names a committed transaction. If the answer is lost on its way, there may be no witness at all.
 
@@ -112,7 +114,7 @@ The first milestone is to detect a loss and preserve the evidence. Repair comes 
 ## 9. Decisions for the owner
 
 1. **Signing.** May Echo hold a signing key? Who issues, rotates and revokes it, and is it the store's key or the host's?
-2. **Lineage.** How does a store get its identity, and who may record a fork, so that a rollback can be told apart from one?
+2. **Lineage.** WAL v2 gives a store its storage lineage. Who may record a fork, so that a rollback can be told apart from one? [WAL v2](wal-v2-rfc.md#still-open) leaves open which lineage a restored or copied store has, and the finding depends on the answer.
 3. **Holds.** Which writes depend on a missing commit: the file, the worldline or the store? The proposal is the worldline.
 4. **The journal of holds** can be lost in a second rollback. Is it enough that the witness can present again?
 5. **Coverage.** Does any product promise it, and so wait for a witness before it answers?

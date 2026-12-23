@@ -71,11 +71,36 @@ def group_of_eight(root):
     replace(root)
 
 
+def save_today(root):
+    commit(root)
+    commit(root)
+
+
+def save_published_twice(root):
+    replaced(root)
+    replaced(root)
+
+
+def save_grouped(root):
+    commit(root, durable=False)
+    commit(root)
+    replace(root)
+
+
+def save_grouped_in_order(root):
+    commit(root)
+    commit(root)
+    replace(root)
+
 WAYS = {
     "append and sync (1 sync)": today,
     "and append to a second file (2 syncs)": second_file,
     "and replace a named frontier (3 syncs)": replaced,
     "eight commits, one sync, one replacement (3 syncs)": group_of_eight,
+    "a save of two commits, as today (2 syncs)": save_today,
+    "a save, one replacement (3 syncs)": save_grouped,
+    "a save, a sync between, one replacement (4 syncs)": save_grouped_in_order,
+    "a save, two replacements (6 syncs)": save_published_twice,
 }
 
 

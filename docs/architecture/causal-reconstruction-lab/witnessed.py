@@ -2,18 +2,36 @@
 # © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 """One witness, one signed commitment, and a store that may have lost it.
 
-The store is that of the WAL model: records A and B, and a frontier. The
-two signed statements were made once with a key that was then thrown away.
+The two signed statements were made once, with a key that was then thrown
+away, over the records of the first version of the WAL model. So those records
+are built here. A store is a log and a frontier that names its length and its
+digest, and the local check is only that the two fit.
 """
 
 from copy import deepcopy
+from hashlib import sha256
+from struct import pack
 
 from lab import (FAILED, HERE, MISSING, bundle, canon, digest, fixture, judge, lab_signature,
                  public, signed_by, without)
-from model import A, B, N, ZERO, frontier, h, inspect, record, sha256, store
 
 DOMAIN = b"echo-witness-lab-v1\0"
 ISSUER = (HERE / "fixtures" / "issuer.pub.hex").read_text().strip()
+
+
+def h(data):
+    return sha256(data).digest()
+
+
+def record(sequence, previous, fill=None):
+    body = previous + bytes([sequence if fill is None else fill]) * 188
+    head = pack("<4sIQ", b"WAL2", sequence, len(body))
+    return head + h(head) + body + h(head + body)
+
+
+A = record(1, bytes(32))
+B = record(2, h(A))
+N = len(A)
 OTHER_B = record(2, h(A), 9)  # another valid successor of A
 SCOPE = {"lineage": "store-1", "world": "A"}
 
@@ -61,25 +79,23 @@ def plan():
     ]
 
 
-def consistent(data):
-    """A store whose frontier fits its log, as a whole rollback leaves it."""
-    count = len(data) // N
-    last = h(data[-N:]) if data else ZERO
-    return store([data], frontier(count, 0, len(data), last))
+def frontier(data):
+    """The frontier that fits `data`. A whole rollback leaves such a pair."""
+    return pack("<Q", len(data)) + h(data)
 
 
 def execute(name, data, statement, authorized, *_):
-    state = consistent(data)
+    log, floor = data, frontier(data)
     holds, presented = set(), []
     for _ in range(2):
-        finding = classify(state["segments"][0], statement, authorized)
+        finding = classify(log, statement, authorized)
         if finding in ("MissingHistory", "ConflictingHistory"):
             holds.add("store-1/A")
         presented.append({"finding": finding, "holds": sorted(holds)})
     return {
-        "case": name, "log": data.hex(), "local": inspect(state)[0], "statement": statement,
+        "case": name, "log": data.hex(), "local": "OPEN" if floor == frontier(log) else "REFUSE", "statement": statement,
         "authorized": authorized, "presented": presented, "submitted": [],
-        "log_after": state["segments"][0].hex(), "frontier_after": state["floor"].hex(),
+        "log_after": log.hex(), "frontier_after": floor.hex(),
     }
 
 
@@ -101,7 +117,7 @@ def adapt(rows):
         laws["finding"] &= [p["finding"] for p in row["presented"]] == [finding] * 2
         laws["hold"] &= [p["holds"] for p in row["presented"]] == [["store-1/A"] * held] * 2
         laws["preservation"] &= (row["log_after"], row["frontier_after"]) == (
-            data.hex(), consistent(data)["floor"].hex())
+            data.hex(), frontier(data).hex())
         laws["no-resubmission"] &= row["submitted"] == []
     return bundle("witness", digest(ISSUER), rows, laws)
 

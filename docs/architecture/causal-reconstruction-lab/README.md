@@ -37,6 +37,7 @@ Every expected result comes from how the case was built: the table of which witn
 
 The first version stopped at the first packet that was denied or invalid, and a separate script showed the corrected behavior. The corrected behavior is now the only one. In addition:
 
+- the local check of the first experiment is only that log and frontier fit, since its statements were signed over the records of the first WAL model;
 - a record that does not belong to the history is set aside by itself, not with its whole packet;
 - a statement that excludes the local basis is a dispute, not a foreign statement;
 - an incomplete answer names records that are held but wait for a parent;

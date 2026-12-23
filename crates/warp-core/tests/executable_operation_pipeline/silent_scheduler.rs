@@ -37,6 +37,7 @@ use warp_core::{
 };
 
 use super::bounded_read_abort::{expecting, grant_without_capability, install_grant};
+use super::bounded_read_reopen::install_package;
 use super::*;
 
 const SCHEMA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -398,7 +399,7 @@ impl Rig {
         )
         .expect("the log opens");
         let installed = if matches!(shape, Shape::Reads | Shape::BudgetedReads) {
-            bounded_read_reopen::install_package(&mut host);
+            install_package(&mut host);
             None
         } else {
             let installed = install_fixture_operation(&mut host);

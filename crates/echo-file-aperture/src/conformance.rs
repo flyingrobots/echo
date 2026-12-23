@@ -1,0 +1,1285 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+//! The contract's behavioral cases, to run against any [`FileAperture`].
+//!
+//! An implementation's tests supply a [`Subject`], which opens an aperture
+//! over given files, and expect [`failures`] to be empty. The README maps
+//! each rule of the contract to the case that asserts it.
+//!
+//! A case asserts what the contract asks and nothing only one implementation
+//! does. In particular:
+//!
+//! - a coordinate may move when a decision is recorded, so a case that wants
+//!   a site unchanged compares its content and not its whole reading;
+//! - an acknowledged operation may be answered with its first receipt or as
+//!   [`FileProposalError::OutcomeUnknown`], because an implementation that
+//!   still holds the decision recovers it;
+//! - a receipt may leave evidence unavailable where the contract lets it.
+//!
+//! What needs a restart, a policy, a second host change or two proposals
+//! settled in one step is not here. An implementation that has those tests
+//! them itself.
+
+use std::error::Error;
+use std::num::{NonZeroU64, NonZeroUsize};
+
+use crate::{
+    CausalSiteId, FileAperture, FileApertureError, FileBasisToken, FileBindingFailure,
+    FileCapabilityRef, FileContentDecision, FileContentDigest, FileContentIntentReceipt,
+    FileContentProjection, FileContentProposal, FileContractVersion, FileEvidence,
+    FileObstructionReason, FileOperationId, FileOpticAperture, FileOpticLaw, FileProposalError,
+    FileSessionError, FileSessionId, FileSessionLimits, FileSiteId, HostFileIdentity,
+};
+
+/// What a case ends with. The error says what the implementation did wrong.
+pub type CaseResult = Result<(), Box<dyn Error>>;
+
+/// A file an aperture holds when a case begins.
+#[derive(Clone, Debug)]
+pub struct CaseFile {
+    /// The evidence that names the file's host file site.
+    pub identity: HostFileIdentity,
+    /// What its causal site holds.
+    pub bytes: Vec<u8>,
+}
+
+/// An implementation under test.
+pub trait Subject {
+    /// The implementation.
+    type Aperture: FileAperture;
+
+    /// Opens a fresh aperture that holds exactly `files`, each bound to a
+    /// causal site of its own, with no session open and room for `limits`.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it could not be opened. The case then fails.
+    fn open(
+        &self,
+        files: &[CaseFile],
+        limits: FileSessionLimits,
+    ) -> Result<Self::Aperture, Box<dyn Error>>;
+
+    /// A capability under which the aperture lets a caller read and save
+    /// every file it holds.
+    fn capability(&self) -> FileCapabilityRef;
+}
+
+/// One behavioral case.
+pub struct Case<S> {
+    name: &'static str,
+    check: fn(&S) -> CaseResult,
+}
+
+impl<S: Subject> Case<S> {
+    /// The case's name, which is also the name of its function in this
+    /// module.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Runs the case on a fresh aperture of `subject`.
+    ///
+    /// # Errors
+    ///
+    /// Returns what the implementation did that the contract does not allow.
+    pub fn check(&self, subject: &S) -> CaseResult {
+        (self.check)(subject)
+    }
+}
+
+/// Runs every case and returns the name and the reason of each that failed.
+pub fn failures<S: Subject>(subject: &S) -> Vec<(&'static str, String)> {
+    cases::<S>()
+        .iter()
+        .filter_map(|case| {
+            let failure = case.check(subject).err()?;
+            Some((case.name(), failure.to_string()))
+        })
+        .collect()
+}
+
+macro_rules! cases {
+    ($($name:ident,)+) => {
+        /// Every case, in the order the contract states the rules.
+        #[must_use]
+        pub fn cases<S: Subject>() -> Vec<Case<S>> {
+            vec![$(Case { name: stringify!($name), check: $name::<S> },)+]
+        }
+    };
+}
+
+cases![
+    // Validate before comparing bytes.
+    a_proposal_on_a_basis_the_site_left_is_obstructed_and_nothing_changes,
+    a_site_that_returned_to_the_same_bytes_still_refuses_the_older_token,
+    a_proposal_of_the_current_bytes_is_unchanged_and_its_basis_stays_valid,
+    an_unchanged_proposal_leaves_a_competing_basis_valid,
+    // Opaque bases.
+    tokens_read_at_different_coordinates_are_both_valid_for_an_unwritten_site,
+    a_commit_to_one_site_leaves_a_token_for_another_valid,
+    a_token_never_issued_for_the_site_is_unknown_and_nothing_changes,
+    a_read_at_the_same_coordinate_reissues_the_same_token,
+    the_basis_a_commit_answers_with_needs_no_read_to_be_valid,
+    an_unchanged_proposal_keeps_the_basis_it_was_made_on,
+    // Readings.
+    a_reading_names_its_causal_site_coordinate_law_and_aperture,
+    two_causal_sites_holding_identical_bytes_yield_different_readings_and_tokens,
+    // Typed outcomes.
+    a_proposal_on_the_current_basis_that_changes_content_is_committed,
+    a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved,
+    an_obstruction_has_a_reason_and_no_projection,
+    // Identity and retries.
+    a_retry_with_the_same_operation_id_and_input_returns_the_first_decision,
+    a_retry_gets_the_first_receipt_field_for_field,
+    an_operation_id_reused_with_different_input_is_refused_and_nothing_changes,
+    the_same_operation_id_on_a_second_site_is_refused_as_reuse,
+    the_same_operation_id_under_another_capability_is_never_answered_as_a_retry,
+    two_writers_with_one_basis_and_the_same_bytes_get_two_decisions,
+    operations_of_one_session_are_decided_in_any_order,
+    one_number_in_two_sessions_is_two_operations,
+    a_forgotten_save_is_recovered_or_unknown_and_never_decided_again,
+    a_forgotten_identity_is_not_decided_with_other_input_either,
+    a_full_window_refuses_new_work_and_forgets_nothing,
+    an_acknowledgement_only_moves_forward,
+    an_unsettled_operation_cannot_be_acknowledged,
+    a_reused_identity_acknowledges_nothing,
+    a_full_aperture_refuses_a_session_and_keeps_every_answer,
+    a_session_nobody_confirmed_gives_way,
+    an_unconfirmed_session_can_be_closed,
+    a_closed_session_decides_nothing_more,
+    a_session_that_was_never_issued_is_malformed,
+    // Requests and receipts.
+    a_request_built_with_the_current_contract_version_is_accepted,
+    a_request_in_an_unsupported_contract_version_is_malformed_and_decides_nothing,
+    an_unsupported_contract_version_is_reported_before_anything_else_is_read,
+    a_committed_receipt_accounts_for_what_was_replaced_and_what_replaced_it,
+    an_unchanged_receipt_settles_the_revision_it_was_made_on,
+    an_obstructed_receipt_says_there_is_no_result,
+    a_site_that_returned_to_the_same_bytes_is_at_another_revision,
+    a_revision_names_its_causal_site_and_is_not_a_basis,
+];
+
+/// Ends the case with a failure when `$holds` is false.
+macro_rules! ensure {
+    ($holds:expr, $($why:tt)+) => {
+        let holds: bool = $holds;
+        if !holds {
+            return Err(format!($($why)+).into());
+        }
+    };
+}
+
+/// Ends the case with a failure when the two values differ.
+macro_rules! ensure_eq {
+    ($got:expr, $want:expr, $what:expr) => {
+        match (&$got, &$want) {
+            (got, want) => {
+                ensure!(got == want, "{}: got {got:?}, want {want:?}", $what);
+            }
+        }
+    };
+}
+
+/// Ends the case with a failure when the two values are equal.
+macro_rules! ensure_ne {
+    ($one:expr, $other:expr, $what:expr) => {
+        match (&$one, &$other) {
+            (one, other) => {
+                ensure!(one != other, "{}: both are {one:?}", $what);
+            }
+        }
+    };
+}
+
+/// What a proposal is answered with.
+type Settlement = Result<FileContentIntentReceipt, FileProposalError>;
+
+/// The file most cases are about.
+const FILE: &[u8] = b"/conformance/file";
+/// A second file, which a case writes to leave [`FILE`] alone.
+const OTHER: &[u8] = b"/conformance/other";
+/// A file no aperture here holds.
+const ABSENT: &[u8] = b"/conformance/absent";
+/// What each file holds when a case begins.
+const HELD: &[u8] = b"one";
+/// A token nobody issued.
+const MADE_UP: FileBasisToken = FileBasisToken::from_bytes([0xEE; 32]);
+
+fn identity(name: &[u8]) -> Result<HostFileIdentity, FileApertureError> {
+    HostFileIdentity::new(name, Some(name.to_vec()))
+}
+
+fn site(name: &[u8]) -> Result<FileSiteId, FileApertureError> {
+    identity(name)?.site_id()
+}
+
+const fn limits(sessions: usize, window: u64) -> FileSessionLimits {
+    FileSessionLimits {
+        sessions: NonZeroUsize::MIN.saturating_add(sessions - 1),
+        window: NonZeroU64::MIN.saturating_add(window - 1),
+    }
+}
+
+/// Operation `number` of `session`. Zero is not a number, and stands for
+/// one here.
+const fn operation(session: FileSessionId, number: u64) -> FileOperationId {
+    let number = NonZeroU64::MIN.saturating_add(number.saturating_sub(1));
+    FileOperationId::new(session, number)
+}
+
+const fn unknown(operation_id: FileOperationId) -> Settlement {
+    Err(FileProposalError::OutcomeUnknown { operation_id })
+}
+
+const fn malformed(error: FileApertureError) -> Settlement {
+    Err(FileProposalError::MalformedRequest(error))
+}
+
+const fn reused(operation_id: FileOperationId) -> Settlement {
+    malformed(FileApertureError::OperationIdReused { operation_id })
+}
+
+const fn unsupported(version: FileContractVersion) -> Settlement {
+    malformed(FileApertureError::UnsupportedContractVersion { version })
+}
+
+const fn committed(receipt: &FileContentIntentReceipt) -> bool {
+    matches!(receipt.decision, FileContentDecision::Committed { .. })
+}
+
+const fn unchanged(receipt: &FileContentIntentReceipt) -> bool {
+    matches!(receipt.decision, FileContentDecision::Unchanged { .. })
+}
+
+const fn obstructed(reason: FileObstructionReason) -> FileContentDecision {
+    FileContentDecision::Obstructed { reason }
+}
+
+const STALE: FileContentDecision = obstructed(FileObstructionReason::StaleBasis);
+const UNKNOWN_BASIS: FileContentDecision = obstructed(FileObstructionReason::UnknownBasis);
+
+/// What a reading saw, apart from the coordinate it was taken at.
+fn seen(reading: &FileContentProjection) -> (CausalSiteId, FileContentDigest, &[u8]) {
+    (
+        reading.reading.causal_site,
+        reading.content_digest,
+        &reading.bytes,
+    )
+}
+
+/// An aperture that holds [`FILE`] and [`OTHER`], and a caller of it.
+struct Run<A> {
+    aperture: A,
+    capability: FileCapabilityRef,
+}
+
+impl<A: FileAperture> Run<A> {
+    fn open<S: Subject<Aperture = A>>(
+        subject: &S,
+        limits: FileSessionLimits,
+    ) -> Result<Self, Box<dyn Error>> {
+        let files = [FILE, OTHER]
+            .into_iter()
+            .map(|name| {
+                Ok(CaseFile {
+                    identity: identity(name)?,
+                    bytes: HELD.to_vec(),
+                })
+            })
+            .collect::<Result<Vec<_>, FileApertureError>>()?;
+        Ok(Self {
+            aperture: subject.open(&files, limits)?,
+            capability: subject.capability(),
+        })
+    }
+
+    /// Opens a session and confirms it.
+    fn session(&mut self) -> Result<FileSessionId, FileSessionError> {
+        let session = self.aperture.open_session()?;
+        self.aperture.confirm_session(session)?;
+        Ok(session)
+    }
+
+    fn read(&mut self, name: &[u8]) -> Result<FileContentProjection, FileApertureError> {
+        self.aperture.projection(site(name)?)
+    }
+
+    fn save(
+        &self,
+        operation_id: FileOperationId,
+        name: &[u8],
+        basis: FileBasisToken,
+        bytes: &[u8],
+    ) -> Result<FileContentProposal, FileApertureError> {
+        FileContentProposal::new(operation_id, self.capability, site(name)?, basis, bytes)
+    }
+
+    fn send(&mut self, proposal: &FileContentProposal) -> Settlement {
+        self.aperture.propose_content(proposal.clone())
+    }
+}
+
+/// A [`Run`] whose caller numbers its operations in one session with the
+/// default limits.
+struct Writer<A> {
+    run: Run<A>,
+    session: FileSessionId,
+}
+
+impl<A: FileAperture> Writer<A> {
+    fn open<S: Subject<Aperture = A>>(subject: &S) -> Result<Self, Box<dyn Error>> {
+        let mut run = Run::open(subject, FileSessionLimits::DEFAULT)?;
+        let session = run.session()?;
+        Ok(Self { run, session })
+    }
+
+    fn read(&mut self, name: &[u8]) -> Result<FileContentProjection, FileApertureError> {
+        self.run.read(name)
+    }
+
+    fn save(
+        &self,
+        number: u64,
+        name: &[u8],
+        basis: FileBasisToken,
+        bytes: &[u8],
+    ) -> Result<FileContentProposal, FileApertureError> {
+        self.run
+            .save(operation(self.session, number), name, basis, bytes)
+    }
+
+    /// Proposes a save that has to get a decision.
+    fn propose(
+        &mut self,
+        number: u64,
+        name: &[u8],
+        basis: FileBasisToken,
+        bytes: &[u8],
+    ) -> Result<FileContentIntentReceipt, Box<dyn Error>> {
+        let proposal = self.save(number, name, basis, bytes)?;
+        Ok(self.run.send(&proposal)?)
+    }
+
+    /// Saves on a basis read now, and that has to commit.
+    fn commit(
+        &mut self,
+        number: u64,
+        name: &[u8],
+        bytes: &[u8],
+    ) -> Result<FileContentIntentReceipt, Box<dyn Error>> {
+        let basis = self.read(name)?.basis;
+        let receipt = self.propose(number, name, basis, bytes)?;
+        ensure!(
+            committed(&receipt),
+            "a save on the current basis commits, got {:?}",
+            receipt.decision
+        );
+        Ok(receipt)
+    }
+}
+
+/// The basis is validated before the bytes are compared, so a stale proposal
+/// is obstructed when its bytes equal what its writer read and when they
+/// equal what the site holds now.
+fn a_proposal_on_a_basis_the_site_left_is_obstructed_and_nothing_changes<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let first = writer.read(FILE)?;
+    writer.commit(1, FILE, b"two")?;
+    let held = writer.read(FILE)?;
+
+    for (number, bytes) in (2..).zip([b"three".as_slice(), HELD, b"two"]) {
+        let receipt = writer.propose(number, FILE, first.basis, bytes)?;
+        ensure_eq!(receipt.decision, STALE, "a save on a basis the site left");
+        ensure_eq!(receipt.previous_basis, first.basis, "the basis refused");
+        ensure_eq!(seen(&writer.read(FILE)?), seen(&held), "the site after it");
+    }
+    Ok(())
+}
+
+/// Validity is about writes and not about bytes.
+fn a_site_that_returned_to_the_same_bytes_still_refuses_the_older_token<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let first = writer.read(FILE)?;
+    writer.commit(1, FILE, b"two")?;
+    writer.commit(2, FILE, HELD)?;
+    let now = writer.read(FILE)?;
+    ensure_eq!(now.bytes, first.bytes, "the site returned to its bytes");
+
+    for (number, bytes) in (3..).zip([HELD, b"three"]) {
+        let receipt = writer.propose(number, FILE, first.basis, bytes)?;
+        ensure_eq!(receipt.decision, STALE, "a save on the older basis");
+    }
+    ensure_eq!(seen(&writer.read(FILE)?), seen(&now), "the site after them");
+    Ok(())
+}
+
+/// A valid proposal whose bytes equal the current content changes nothing,
+/// and the next proposal can be made on the same basis.
+fn a_proposal_of_the_current_bytes_is_unchanged_and_its_basis_stays_valid<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let read = writer.read(FILE)?;
+
+    let same = writer.propose(1, FILE, read.basis, HELD)?;
+    ensure!(unchanged(&same), "nothing changed, got {:?}", same.decision);
+    ensure_eq!(seen(&writer.read(FILE)?), seen(&read), "the site after it");
+
+    let next = writer.propose(2, FILE, read.basis, b"two")?;
+    ensure!(committed(&next), "the basis holds, got {:?}", next.decision);
+    Ok(())
+}
+
+/// Two writers read at two coordinates. One saves what is already there, and
+/// that takes nothing from the other.
+fn an_unchanged_proposal_leaves_a_competing_basis_valid<S: Subject>(subject: &S) -> CaseResult {
+    for first_is_unchanged in [true, false] {
+        let mut writer = Writer::open(subject)?;
+        let early = writer.read(FILE)?.basis;
+        writer.commit(1, OTHER, b"moved")?;
+        let late = writer.read(FILE)?.basis;
+        let (same, competing) = if first_is_unchanged {
+            (early, late)
+        } else {
+            (late, early)
+        };
+
+        let receipt = writer.propose(2, FILE, same, HELD)?;
+        ensure!(unchanged(&receipt), "got {:?}", receipt.decision);
+
+        let receipt = writer.propose(3, FILE, competing, b"two")?;
+        ensure!(
+            committed(&receipt),
+            "the other writer's basis holds, got {:?}",
+            receipt.decision
+        );
+    }
+    Ok(())
+}
+
+/// Nobody wrote the site between two reads, so either can be proposed on.
+/// Once it is written it has left them both.
+fn tokens_read_at_different_coordinates_are_both_valid_for_an_unwritten_site<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    for use_first in [true, false] {
+        let mut writer = Writer::open(subject)?;
+        let first = writer.read(FILE)?;
+        writer.commit(1, OTHER, b"moved")?;
+        let second = writer.read(FILE)?;
+        ensure_ne!(
+            first.reading.coordinate,
+            second.reading.coordinate,
+            "the coordinates before and after a commit"
+        );
+        ensure_ne!(first.basis, second.basis, "the tokens read there");
+
+        let basis = if use_first { first.basis } else { second.basis };
+        let receipt = writer.propose(2, FILE, basis, b"two")?;
+        ensure!(committed(&receipt), "got {:?}", receipt.decision);
+
+        for (number, left) in [(3, first.basis), (4, second.basis)] {
+            let receipt = writer.propose(number, FILE, left, b"three")?;
+            ensure_eq!(receipt.decision, STALE, "a basis the site left");
+        }
+    }
+    Ok(())
+}
+
+fn a_commit_to_one_site_leaves_a_token_for_another_valid<S: Subject>(subject: &S) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let before = writer.read(FILE)?.basis;
+    writer.commit(1, OTHER, b"moved")?;
+
+    let receipt = writer.propose(2, FILE, before, b"two")?;
+    ensure!(committed(&receipt), "got {:?}", receipt.decision);
+    Ok(())
+}
+
+/// A token is unknown whatever it is made of when it was not issued for the
+/// site: one nobody derived, one issued for another site, and the right one
+/// for a coordinate nobody read the site at.
+fn a_token_never_issued_for_the_site_is_unknown_and_nothing_changes<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let causal_site = writer
+        .run
+        .aperture
+        .resolve(site(FILE)?)
+        .map_err(|failure| format!("the file resolves, got {failure}"))?;
+    writer.commit(1, OTHER, b"moved")?;
+    let other = writer.read(OTHER)?;
+    let unread = FileBasisToken::derive(
+        causal_site,
+        other.reading.coordinate,
+        FileContentDigest::for_bytes(HELD),
+    );
+
+    for (number, basis) in (2..).zip([MADE_UP, other.basis, unread]) {
+        for (step, bytes) in [(0, HELD), (10, b"two")] {
+            let receipt = writer.propose(number + step, FILE, basis, bytes)?;
+            ensure_eq!(receipt.decision, UNKNOWN_BASIS, "a token never issued");
+        }
+    }
+    ensure_eq!(writer.read(FILE)?.bytes, HELD, "the site after them");
+    Ok(())
+}
+
+/// A token is not minted for each read.
+fn a_read_at_the_same_coordinate_reissues_the_same_token<S: Subject>(subject: &S) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let first = writer.read(FILE)?;
+    ensure_eq!(writer.read(FILE)?, first, "a second read at one coordinate");
+    Ok(())
+}
+
+/// The basis a commit answers with is issued by the commit.
+fn the_basis_a_commit_answers_with_needs_no_read_to_be_valid<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let mut basis = writer.read(FILE)?.basis;
+    for (number, bytes) in (1..).zip([b"two".as_slice(), b"three"]) {
+        let receipt = writer.propose(number, FILE, basis, bytes)?;
+        ensure!(committed(&receipt), "got {:?}", receipt.decision);
+        basis = *receipt
+            .updated_basis()
+            .available()
+            .ok_or("a commit answers with a basis")?;
+    }
+    ensure_eq!(writer.read(FILE)?.bytes, b"three", "the site after both");
+    Ok(())
+}
+
+/// The reading an unchanged proposal answers with is the one its basis was
+/// issued with, also when that was at an earlier coordinate. So a reading
+/// taken now is never another reading under the same key.
+fn an_unchanged_proposal_keeps_the_basis_it_was_made_on<S: Subject>(subject: &S) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let read_first = writer.read(FILE)?;
+    writer.commit(1, OTHER, b"moved")?;
+
+    let receipt = writer.propose(2, FILE, read_first.basis, HELD)?;
+    let want = FileContentDecision::Unchanged {
+        projection: read_first.clone(),
+    };
+    ensure_eq!(receipt.decision, want, "the reading it was made on");
+    let read_now = writer.read(FILE)?;
+    ensure_ne!(read_now.reading, read_first.reading, "a reading taken now");
+    Ok(())
+}
+
+/// Two readings of one site at two coordinates are different readings, also
+/// when they carry the same bytes.
+fn a_reading_names_its_causal_site_coordinate_law_and_aperture<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let resolved = writer.run.aperture.resolve(site(FILE)?);
+    let before = writer.read(FILE)?;
+    ensure_eq!(Ok(before.reading.causal_site), resolved, "the causal site");
+    ensure_eq!(before.reading.law, FileOpticLaw::CONTENT, "the optic law");
+    ensure_eq!(
+        before.reading.aperture,
+        FileOpticAperture::WHOLE_SITE,
+        "the optic aperture"
+    );
+    ensure_eq!(before.site_id, site(FILE)?, "the host file site");
+
+    writer.commit(1, OTHER, b"moved")?;
+    let after = writer.read(FILE)?;
+    ensure_eq!(seen(&after), seen(&before), "what was read");
+    ensure_ne!(after.reading, before.reading, "the readings");
+    ensure_ne!(after.basis, before.basis, "their tokens");
+    Ok(())
+}
+
+/// Equal bytes do not establish causal identity.
+fn two_causal_sites_holding_identical_bytes_yield_different_readings_and_tokens<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let first = writer.read(FILE)?;
+    let second = writer.read(OTHER)?;
+    ensure_eq!(first.content_digest, second.content_digest, "the content");
+    ensure_eq!(
+        first.reading.coordinate,
+        second.reading.coordinate,
+        "the coordinate"
+    );
+    ensure_ne!(
+        first.reading.causal_site,
+        second.reading.causal_site,
+        "the causal sites"
+    );
+    ensure_ne!(first.basis, second.basis, "the tokens");
+
+    let crossed = writer.propose(1, OTHER, first.basis, b"two")?;
+    ensure_eq!(crossed.decision, UNKNOWN_BASIS, "the other site's token");
+    ensure_eq!(writer.read(OTHER)?.bytes, HELD, "the site after it");
+    Ok(())
+}
+
+fn a_proposal_on_the_current_basis_that_changes_content_is_committed<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let read = writer.read(FILE)?;
+
+    let receipt = writer.propose(1, FILE, read.basis, b"two")?;
+
+    let current = writer.read(FILE)?;
+    ensure_eq!(current.bytes, b"two", "the site after it");
+    ensure_ne!(current.basis, read.basis, "the basis before and after");
+    ensure_eq!(receipt.site_id, site(FILE)?, "the site of the receipt");
+    ensure_eq!(receipt.previous_basis, read.basis, "the basis replaced");
+    let want = FileContentDecision::Committed {
+        projection: current,
+    };
+    ensure_eq!(receipt.decision, want, "the decision");
+    Ok(())
+}
+
+fn a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let known = writer.read(FILE)?;
+    let absent = site(ABSENT)?;
+
+    let receipt = writer.propose(1, ABSENT, known.basis, b"two")?;
+
+    ensure_eq!(receipt.site_id, absent, "the site of the receipt");
+    let want = obstructed(FileObstructionReason::UnresolvedSite);
+    ensure_eq!(receipt.decision, want, "a save to a site not held");
+    let failure = FileBindingFailure::Missing;
+    let resolved = writer.run.aperture.resolve(absent);
+    ensure_eq!(resolved, Err(failure), "resolving it");
+    let want = Err(FileApertureError::UnresolvedFileSite {
+        site_id: absent,
+        failure,
+    });
+    ensure_eq!(writer.read(ABSENT), want, "reading it");
+    ensure_eq!(seen(&writer.read(FILE)?), seen(&known), "the site held");
+    Ok(())
+}
+
+/// Only a decision that accepted the proposal has a projection, and only an
+/// obstruction has a reason.
+fn an_obstruction_has_a_reason_and_no_projection<S: Subject>(subject: &S) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let same = writer.propose(1, FILE, basis, HELD)?.decision;
+    let saved = writer.propose(2, FILE, basis, b"two")?.decision;
+    let stale = writer.propose(3, FILE, basis, b"three")?.decision;
+
+    for accepted in [&same, &saved] {
+        ensure_eq!(accepted.obstruction(), None, "an accepted proposal");
+        ensure!(accepted.projection().is_some(), "got {accepted:?}");
+    }
+    let reason = Some(FileObstructionReason::StaleBasis);
+    ensure_eq!(stale.obstruction(), reason, "a refused proposal");
+    ensure_eq!(stale.projection(), None, "a refused proposal");
+    Ok(())
+}
+
+/// The site is not written a second time, even after another operation has
+/// moved it on.
+fn a_retry_with_the_same_operation_id_and_input_returns_the_first_decision<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let save = writer.save(1, FILE, basis, b"two")?;
+    let first = writer.run.send(&save)?;
+    ensure!(committed(&first), "got {:?}", first.decision);
+    let after_first = writer.read(FILE)?;
+
+    ensure_eq!(writer.run.send(&save)?, first, "a retry at once");
+    ensure_eq!(writer.read(FILE)?, after_first, "the reading after it");
+
+    writer.commit(2, FILE, b"three")?;
+    let after_second = writer.read(FILE)?;
+    ensure_eq!(writer.run.send(&save)?, first, "a retry after another save");
+    ensure_eq!(writer.read(FILE)?, after_second, "the reading after it");
+    ensure_eq!(after_second.bytes, b"three", "the site");
+    Ok(())
+}
+
+/// Each decision is answered again as it was, its revisions included.
+fn a_retry_gets_the_first_receipt_field_for_field<S: Subject>(subject: &S) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let saves = [
+        writer.save(1, FILE, basis, HELD)?,
+        writer.save(2, FILE, basis, b"two")?,
+        writer.save(3, FILE, basis, b"three")?,
+    ];
+    let mut first = Vec::new();
+    for save in &saves {
+        first.push(writer.run.send(save)?);
+    }
+    writer.commit(4, FILE, b"four")?;
+
+    for (save, first) in saves.iter().zip(&first) {
+        ensure_eq!(&writer.run.send(save)?, first, "a retry");
+    }
+    Ok(())
+}
+
+/// Other bytes or another basis under a used ID is never answered with the
+/// earlier success, and does not replace the record of the first decision.
+fn an_operation_id_reused_with_different_input_is_refused_and_nothing_changes<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let save = writer.save(1, FILE, basis, b"two")?;
+    let first = writer.run.send(&save)?;
+    let held = writer.read(FILE)?;
+
+    let other_bytes = writer.save(1, FILE, basis, b"other")?;
+    let other_basis = writer.save(1, FILE, held.basis, b"two")?;
+    for other in [other_bytes, other_basis] {
+        let want = reused(other.operation_id);
+        ensure_eq!(writer.run.send(&other), want, "other input");
+    }
+    ensure_eq!(writer.read(FILE)?, held, "the reading after them");
+    ensure_eq!(writer.run.send(&save)?, first, "a retry of the first");
+    Ok(())
+}
+
+/// An operation ID is unique across the aperture and not for each site.
+fn the_same_operation_id_on_a_second_site_is_refused_as_reuse<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    writer.commit(1, FILE, b"two")?;
+    let other = writer.read(OTHER)?;
+
+    let save = writer.save(1, OTHER, other.basis, b"two")?;
+    let want = reused(save.operation_id);
+    ensure_eq!(writer.run.send(&save), want, "the ID on a second site");
+    ensure_eq!(writer.read(OTHER)?, other, "the second site after it");
+    Ok(())
+}
+
+/// The capability is part of what an operation ID names. An aperture without
+/// a policy refuses the ID as reused. One with a policy denies a capability
+/// it did not grant before it says anything of the ID. Neither gives the
+/// first decision away.
+fn the_same_operation_id_under_another_capability_is_never_answered_as_a_retry<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let save = writer.save(1, FILE, basis, b"two")?;
+    let first = writer.run.send(&save)?;
+    let held = writer.read(FILE)?;
+
+    let mut other = save.clone();
+    other.capability = FileCapabilityRef::from_bytes(save.capability.as_bytes().map(|byte| !byte));
+    let answer = writer.run.send(&other);
+    let denied = answer
+        .as_ref()
+        .is_ok_and(|receipt| receipt.decision == obstructed(FileObstructionReason::PolicyDenied));
+    ensure!(
+        denied || answer == reused(other.operation_id),
+        "a reuse or a policy denial, got {answer:?}"
+    );
+    ensure_eq!(seen(&writer.read(FILE)?), seen(&held), "the site after it");
+    ensure_eq!(writer.run.send(&save)?, first, "a retry of the first");
+    Ok(())
+}
+
+/// The second writer is told its basis is stale. It is not told the first
+/// writer's save was its own.
+fn two_writers_with_one_basis_and_the_same_bytes_get_two_decisions<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let first = writer.propose(1, FILE, basis, b"two")?;
+    let second = writer.propose(2, FILE, basis, b"two")?;
+    ensure!(committed(&first), "got {:?}", first.decision);
+    ensure_eq!(second.decision, STALE, "the second writer's save");
+    Ok(())
+}
+
+/// Several operations wait at once and are decided in the order they arrive.
+fn operations_of_one_session_are_decided_in_any_order<S: Subject>(subject: &S) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let mut answers = Vec::new();
+    for (number, bytes) in [(3, b"c"), (1, b"a"), (2, b"b")] {
+        let save = writer.save(number, FILE, basis, bytes)?;
+        let receipt = writer.run.send(&save)?;
+        answers.push((save, receipt));
+    }
+
+    let decisions = answers.iter().map(|(_, receipt)| &receipt.decision);
+    let stale = decisions.skip(1).all(|decision| *decision == STALE);
+    ensure!(committed(&answers[0].1) && stale, "got {answers:?}");
+    for (save, first) in &answers {
+        ensure_eq!(&writer.run.send(save)?, first, "a retry");
+    }
+    Ok(())
+}
+
+/// A number is unique in its session. Two issuers use the same ones.
+fn one_number_in_two_sessions_is_two_operations<S: Subject>(subject: &S) -> CaseResult {
+    let mut run = Run::open(subject, limits(2, 2))?;
+    let sessions = [run.session()?, run.session()?];
+    ensure_ne!(sessions[0], sessions[1], "the sessions of two issuers");
+    let basis = run.read(FILE)?.basis;
+    let first = run.save(operation(sessions[0], 1), FILE, basis, b"two")?;
+    let second = run.save(operation(sessions[1], 1), FILE, basis, b"two")?;
+
+    let committed_first = run.send(&first)?;
+    ensure!(committed(&committed_first), "got {committed_first:?}");
+    let refused = run.send(&second)?;
+    ensure_eq!(refused.decision, STALE, "the other session's save");
+    ensure_eq!(run.send(&first)?, committed_first, "a retry of the first");
+    Ok(())
+}
+
+/// A save that committed is not told later that it was refused, and it is not
+/// made twice.
+fn a_forgotten_save_is_recovered_or_unknown_and_never_decided_again<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut run = Run::open(subject, limits(1, 2))?;
+    let session = run.session()?;
+    let basis = run.read(FILE)?.basis;
+    let save = run.save(operation(session, 1), FILE, basis, b"two")?;
+    let first = run.send(&save);
+    let current = run.read(FILE)?.basis;
+    let next = run.save(operation(session, 2), FILE, current, b"three")?;
+    run.send(&next.acknowledging(1))?;
+    let held = run.read(FILE)?;
+
+    let retried = run.send(&save);
+    ensure!(
+        retried == first || retried == unknown(save.operation_id),
+        "the first receipt or an unknown outcome, got {retried:?}"
+    );
+    ensure_eq!(run.read(FILE)?, held, "the reading after it");
+    ensure_eq!(held.bytes, b"three", "the site");
+    Ok(())
+}
+
+/// With other input a forgotten operation is a reuse to an aperture that
+/// recovers it, and unknown to one that cannot.
+fn a_forgotten_identity_is_not_decided_with_other_input_either<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut run = Run::open(subject, limits(1, 2))?;
+    let session = run.session()?;
+    let basis = run.read(FILE)?.basis;
+    let first = operation(session, 1);
+    run.send(&run.save(first, FILE, basis, b"two")?)?;
+    let current = run.read(FILE)?.basis;
+    let next = run.save(operation(session, 2), FILE, current, b"two")?;
+    run.send(&next.acknowledging(1))?;
+
+    let answer = run.send(&run.save(first, FILE, current, b"other")?);
+    ensure!(
+        answer == unknown(first) || answer == reused(first),
+        "an unknown outcome or a reuse, got {answer:?}"
+    );
+    ensure_eq!(run.read(FILE)?.bytes, b"two", "the site after it");
+    Ok(())
+}
+
+/// An operation past the window gets no decision and can be proposed again.
+/// A slow operation is never pushed out by the ones after it.
+fn a_full_window_refuses_new_work_and_forgets_nothing<S: Subject>(subject: &S) -> CaseResult {
+    let mut run = Run::open(subject, limits(1, 2))?;
+    let session = run.session()?;
+    let basis = run.read(FILE)?.basis;
+    let first = run.save(operation(session, 1), FILE, basis, b"two")?;
+    let answer = run.send(&first);
+    run.send(&run.save(operation(session, 2), FILE, basis, b"two")?)?;
+    let third = run.save(operation(session, 3), FILE, basis, b"three")?;
+
+    let full = Err(FileProposalError::WindowFull {
+        operation_id: third.operation_id,
+        last: 2,
+    });
+    ensure_eq!(run.send(&third), full, "a third operation");
+    ensure_eq!(run.send(&first), answer, "a retry of the first");
+    ensure_eq!(run.read(FILE)?.bytes, b"two", "the site");
+
+    let decided = run.send(&third.acknowledging(1))?;
+    ensure_eq!(decided.decision, STALE, "the third once there is room");
+    Ok(())
+}
+
+/// An acknowledgement is taken from a proposal that gets no decision itself,
+/// and an older one that arrives late takes nothing back.
+fn an_acknowledgement_only_moves_forward<S: Subject>(subject: &S) -> CaseResult {
+    let mut run = Run::open(subject, limits(1, 2))?;
+    let session = run.session()?;
+    let basis = run.read(FILE)?.basis;
+    let full = |number| {
+        Err(FileProposalError::WindowFull {
+            operation_id: operation(session, number),
+            last: 3,
+        })
+    };
+    run.send(&run.save(operation(session, 1), FILE, basis, b"two")?)?;
+    let second = run.save(operation(session, 2), FILE, basis, b"two")?;
+    let answer = run.send(&second);
+
+    let far = run.save(operation(session, 9), FILE, basis, b"two")?;
+    ensure_eq!(
+        run.send(&far.acknowledging(1)),
+        full(9),
+        "one past the window"
+    );
+    // The retry was sent before the first operation was acknowledged.
+    ensure_eq!(run.send(&second), answer, "a late retry of the second");
+    let fourth = run.save(operation(session, 4), FILE, basis, b"two")?;
+    ensure_eq!(run.send(&fourth), full(4), "one past the moved window");
+    let third = run.save(operation(session, 3), FILE, basis, b"two")?;
+    ensure_eq!(run.send(&third)?.decision, STALE, "one inside it");
+    Ok(())
+}
+
+/// Nobody can be finished with an operation that was not decided, or with
+/// the one they propose.
+fn an_unsettled_operation_cannot_be_acknowledged<S: Subject>(subject: &S) -> CaseResult {
+    let mut run = Run::open(subject, limits(1, 4))?;
+    let session = run.session()?;
+    let basis = run.read(FILE)?.basis;
+    let first = run.save(operation(session, 1), FILE, basis, b"two")?;
+    let answer = run.send(&first);
+    let unsettled = |number| {
+        malformed(FileApertureError::UnsettledAcknowledged {
+            session,
+            number: operation(session, number).number(),
+        })
+    };
+
+    let third = run.save(operation(session, 3), FILE, basis, b"two")?;
+    // The second was never decided, and the third is what is proposed.
+    for (through, number) in [(2, 2), (3, 3), (4, 3), (u64::MAX, 3)] {
+        let proposal = third.clone().acknowledging(through);
+        ensure_eq!(run.send(&proposal), unsettled(number), "acknowledging it");
+    }
+    ensure_eq!(run.send(&first), answer, "a retry of the first");
+    Ok(())
+}
+
+/// A malformed request leaves its acknowledgement untaken.
+fn a_reused_identity_acknowledges_nothing<S: Subject>(subject: &S) -> CaseResult {
+    let mut run = Run::open(subject, limits(1, 2))?;
+    let session = run.session()?;
+    let basis = run.read(FILE)?.basis;
+    let first = run.save(operation(session, 1), FILE, basis, b"two")?;
+    let answer = run.send(&first);
+    let second = operation(session, 2);
+    run.send(&run.save(second, FILE, basis, b"two")?)?;
+
+    let other = run.save(second, FILE, basis, b"other")?.acknowledging(1);
+    ensure_eq!(
+        run.send(&other),
+        reused(second),
+        "the second with other bytes"
+    );
+    ensure_eq!(run.send(&first), answer, "a retry of the first");
+    let third = run.save(operation(session, 3), FILE, basis, b"two")?;
+    let full = Err(FileProposalError::WindowFull {
+        operation_id: third.operation_id,
+        last: 2,
+    });
+    ensure_eq!(run.send(&third), full, "the window did not move");
+    Ok(())
+}
+
+/// A session that is in use is never taken away to make room for another,
+/// and an identity is never issued twice.
+fn a_full_aperture_refuses_a_session_and_keeps_every_answer<S: Subject>(subject: &S) -> CaseResult {
+    let limits = limits(2, 2);
+    let mut run = Run::open(subject, limits)?;
+    let held = [run.session()?, run.session()?];
+    let basis = run.read(FILE)?.basis;
+    let first = run.save(operation(held[0], 1), FILE, basis, b"two")?;
+    let answer = run.send(&first);
+
+    let no_room = Err(FileSessionError::NoRoom {
+        limit: limits.sessions,
+    });
+    ensure_eq!(run.aperture.open_session(), no_room, "a third session");
+    ensure_eq!(run.send(&first), answer, "a retry in the first session");
+
+    run.aperture.close_session(held[1])?;
+    let next = run.session()?;
+    ensure!(!held.contains(&next), "session {next} was issued twice");
+    Ok(())
+}
+
+/// A session nobody confirmed gives way, oldest first, and its issuer learns
+/// it from the confirmation. Nothing was decided in it.
+fn a_session_nobody_confirmed_gives_way<S: Subject>(subject: &S) -> CaseResult {
+    let mut run = Run::open(subject, limits(2, 2))?;
+    let unheard = run.aperture.open_session()?;
+    let heard = run.aperture.open_session()?;
+    let basis = run.read(FILE)?.basis;
+    let early = run.save(operation(heard, 1), FILE, basis, b"two")?;
+    let unconfirmed = malformed(FileApertureError::UnconfirmedSession { session: heard });
+    ensure_eq!(run.send(&early), unconfirmed, "a save before confirming");
+
+    let third = run.aperture.open_session()?;
+    let gone = Err(FileSessionError::NotLive { session: unheard });
+    let confirmed = run.aperture.confirm_session(unheard);
+    ensure_eq!(confirmed, gone, "confirming the one that gave way");
+    for session in [heard, heard, third] {
+        run.aperture.confirm_session(session)?;
+    }
+    let receipt = run.send(&early)?;
+    ensure!(committed(&receipt), "got {:?}", receipt.decision);
+    Ok(())
+}
+
+/// An issuer can close a session it never confirmed, and that makes room.
+fn an_unconfirmed_session_can_be_closed<S: Subject>(subject: &S) -> CaseResult {
+    let mut run = Run::open(subject, limits(1, 1))?;
+    let abandoned = run.aperture.open_session()?;
+    run.aperture.close_session(abandoned)?;
+    let gone = Err(FileSessionError::NotLive { session: abandoned });
+    let confirmed = run.aperture.confirm_session(abandoned);
+    ensure_eq!(confirmed, gone, "confirming a closed session");
+    run.session()?;
+    Ok(())
+}
+
+/// A request that still arrives for a closed session is not decided, also
+/// when it never was.
+fn a_closed_session_decides_nothing_more<S: Subject>(subject: &S) -> CaseResult {
+    let mut run = Run::open(subject, limits(1, 2))?;
+    let closed = run.session()?;
+    let basis = run.read(FILE)?.basis;
+    let decided = run.save(operation(closed, 1), FILE, basis, b"two")?;
+    let answer = run.send(&decided);
+    let current = run.read(FILE)?.basis;
+    let never = run.save(operation(closed, 2), FILE, current, b"three")?;
+
+    run.aperture.close_session(closed)?;
+    run.aperture.close_session(closed)?;
+
+    let late = run.send(&decided);
+    ensure!(
+        late == answer || late == unknown(decided.operation_id),
+        "the first receipt or an unknown outcome, got {late:?}"
+    );
+    let want = unknown(never.operation_id);
+    ensure_eq!(run.send(&never), want, "one that was never decided");
+    ensure_eq!(run.read(FILE)?.bytes, b"two", "the site after them");
+    Ok(())
+}
+
+/// A session the aperture has not issued yet cannot hold a decision.
+fn a_session_that_was_never_issued_is_malformed<S: Subject>(subject: &S) -> CaseResult {
+    let mut run = Run::open(subject, limits(2, 2))?;
+    let issued = run.session()?;
+    let ordinal = issued.ordinal().checked_add(1).ok_or("a next ordinal")?;
+    let never = FileSessionId::from_parts(issued.incarnation(), ordinal);
+    let basis = run.read(FILE)?.basis;
+    let save = run.save(operation(never, 1), FILE, basis, b"two")?;
+    let want = malformed(FileApertureError::UnknownSession { session: never });
+    ensure_eq!(run.send(&save), want, "a session never issued");
+    ensure_eq!(run.read(FILE)?.bytes, HELD, "the site after it");
+    Ok(())
+}
+
+/// The constructor stamps the version this crate states, and a request in
+/// that version is decided.
+fn a_request_built_with_the_current_contract_version_is_accepted<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let save = writer.save(1, FILE, basis, b"two")?;
+    ensure_eq!(
+        save.contract_version,
+        FileContractVersion::CURRENT,
+        "the version stamped"
+    );
+    let receipt = writer.run.send(&save)?;
+    ensure!(committed(&receipt), "got {:?}", receipt.decision);
+    Ok(())
+}
+
+/// Nothing is remembered of a request in another version: the same operation
+/// ID in the supported version is then decided as a new operation.
+fn a_request_in_an_unsupported_contract_version_is_malformed_and_decides_nothing<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    for number in [0, 1, u32::MAX] {
+        let version = FileContractVersion::from_u32(number);
+        let mut writer = Writer::open(subject)?;
+        let read = writer.read(FILE)?;
+        let save = writer.save(1, FILE, read.basis, b"two")?;
+        let mut other = save.clone();
+        other.contract_version = version;
+
+        ensure_eq!(writer.run.send(&other), unsupported(version), "it");
+        ensure_eq!(writer.read(FILE)?, read, "the reading after it");
+        let receipt = writer.run.send(&save)?;
+        ensure!(
+            committed(&receipt),
+            "the operation is still new, got {:?}",
+            receipt.decision
+        );
+    }
+    Ok(())
+}
+
+/// Nothing else in a request of another version has to mean what the aperture
+/// takes it to mean. One that would otherwise be obstructed, or refused as a
+/// reused operation ID, is refused for its version.
+fn an_unsupported_contract_version_is_reported_before_anything_else_is_read<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let version = FileContractVersion::from_u32(1);
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    writer.commit(1, FILE, b"two")?;
+
+    let unresolved = writer.save(2, ABSENT, basis, b"two")?;
+    let reused = writer.save(1, FILE, basis, b"three")?;
+    let itself = writer.save(3, FILE, basis, b"three")?.acknowledging(3);
+    for mut proposal in [unresolved, reused, itself] {
+        proposal.contract_version = version;
+        ensure_eq!(writer.run.send(&proposal), unsupported(version), "it");
+    }
+    Ok(())
+}
+
+/// The receipt names the operation, the bytes proposed and held, the revision
+/// replaced and the one that replaced it, and the basis the next save is
+/// made on.
+fn a_committed_receipt_accounts_for_what_was_replaced_and_what_replaced_it<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let first = writer.commit(1, FILE, b"two")?;
+    let after = writer.read(FILE)?;
+    let second = writer.propose(2, FILE, after.basis, b"three")?;
+
+    let digest = FileContentDigest::for_bytes(b"two");
+    let id = operation(writer.session, 1);
+    ensure_eq!(first.operation_id, id, "the operation");
+    ensure_eq!(first.input_digest, digest, "the input digest");
+    let result = first.result_digest();
+    ensure_eq!(result, FileEvidence::Available(digest), "the result digest");
+    let basis = first.updated_basis();
+    ensure_eq!(
+        basis,
+        FileEvidence::Available(after.basis),
+        "the next basis"
+    );
+    for revision in [&first.prior_revision, &first.settled_revision] {
+        ensure!(revision.available().is_some(), "got {revision:?}");
+    }
+    ensure_ne!(
+        first.prior_revision,
+        first.settled_revision,
+        "the revisions before and after"
+    );
+    ensure_eq!(
+        second.prior_revision,
+        first.settled_revision,
+        "the revision the second save replaced"
+    );
+    Ok(())
+}
+
+fn an_unchanged_receipt_settles_the_revision_it_was_made_on<S: Subject>(subject: &S) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let receipt = writer.propose(1, FILE, basis, HELD)?;
+
+    ensure!(unchanged(&receipt), "got {:?}", receipt.decision);
+    let prior = &receipt.prior_revision;
+    ensure!(prior.available().is_some(), "got {prior:?}");
+    ensure_eq!(receipt.settled_revision, *prior, "the settled revision");
+    let digest = FileEvidence::Available(FileContentDigest::for_bytes(HELD));
+    ensure_eq!(receipt.result_digest(), digest, "the result digest");
+    let next = receipt.updated_basis();
+    ensure_eq!(next, FileEvidence::Available(basis), "the next basis");
+    Ok(())
+}
+
+/// A refusal settles nothing, and the receipt says that where a result would
+/// be. The digest of the refused bytes is known. There is no revision to name
+/// for a basis that was never issued or a site that resolves to nothing. For
+/// a stale basis one is named or left unavailable, and never a wrong one.
+fn an_obstructed_receipt_says_there_is_no_result<S: Subject>(subject: &S) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let basis = writer.read(FILE)?.basis;
+    let saved = writer.propose(1, FILE, basis, b"two")?;
+
+    let stale = writer.propose(2, FILE, basis, b"three")?;
+    let unresolved = writer.propose(3, ABSENT, basis, b"three")?;
+    let unknown = writer.propose(4, FILE, MADE_UP, b"three")?;
+
+    let named = stale.prior_revision.available();
+    ensure!(
+        named.is_none() || named == saved.prior_revision.available(),
+        "the revision a stale basis was read at, got {named:?}"
+    );
+    for receipt in [&unresolved, &unknown] {
+        let prior = &receipt.prior_revision;
+        ensure!(prior.available().is_none(), "got {prior:?}");
+    }
+    for receipt in [stale, unresolved, unknown] {
+        let digest = FileContentDigest::for_bytes(b"three");
+        ensure_eq!(receipt.input_digest, digest, "the refused bytes");
+        ensure_eq!(receipt.result_digest().available(), None, "a result");
+        ensure_eq!(receipt.updated_basis().available(), None, "a next basis");
+        let settled = &receipt.settled_revision;
+        ensure_eq!(settled.available(), None, "a settled revision");
+    }
+    Ok(())
+}
+
+/// A revision is not its content.
+fn a_site_that_returned_to_the_same_bytes_is_at_another_revision<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let away = writer.commit(1, FILE, b"two")?;
+    let back = writer.commit(2, FILE, HELD)?;
+    let settled = &back.settled_revision;
+    ensure!(settled.available().is_some(), "got {settled:?}");
+    ensure_ne!(*settled, away.prior_revision, "two revisions of the bytes");
+    Ok(())
+}
+
+/// Two sites that hold the same bytes are at two revisions, and a revision's
+/// bytes are not those of the basis for the same content.
+fn a_revision_names_its_causal_site_and_is_not_a_basis<S: Subject>(subject: &S) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let here = writer.read(FILE)?.basis;
+    let there = writer.read(OTHER)?.basis;
+    let here = writer.propose(1, FILE, here, HELD)?;
+    let there = writer.propose(2, OTHER, there, HELD)?;
+
+    let settled = here.settled_revision.available();
+    ensure!(settled.is_some(), "got {:?}", here.settled_revision);
+    ensure_ne!(settled, there.settled_revision.available(), "two sites");
+    let revision = settled.map(|revision| *revision.as_bytes());
+    let basis = here.updated_basis();
+    let basis = basis.available().map(|basis| *basis.as_bytes());
+    ensure_ne!(revision, basis, "a revision and a basis");
+    Ok(())
+}

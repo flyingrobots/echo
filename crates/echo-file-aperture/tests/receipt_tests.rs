@@ -4,10 +4,10 @@
 
 use echo_file_aperture::{
     CausalSiteId, FileApertureIncarnation, FileBasisToken, FileBindingScope, FileCapabilityRef,
-    FileContentDecision, FileContentDigest, FileContentIntentReceipt, FileContentProjection,
-    FileContentProposal, FileEvidence, FileEvidenceGap, FileObstructionReason, FileOperationId,
-    FileRuntimeEvidence, FileSessionId, FileSiteBinding, FileSiteId, FileSubmissionId,
-    HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
+    FileContentDigest, FileContentIntentReceipt, FileContentProjection, FileContentProposal,
+    FileEvidence, FileEvidenceGap, FileObstructionReason, FileOperationId, FileRuntimeEvidence,
+    FileSessionId, FileSiteBinding, FileSiteId, FileSubmissionId, HostFileIdentity,
+    HostFileSnapshot, InMemoryFileAperture,
 };
 use std::num::NonZeroU64;
 
@@ -88,55 +88,6 @@ fn a_reference_receipt_marks_every_runtime_identifier_unavailable_with_a_reason(
     Ok(())
 }
 
-/// A committed save's receipt names the operation, the bytes proposed and
-/// held, the revision replaced and the one that replaced it, and the basis
-/// the next save is made on.
-#[test]
-fn a_committed_receipt_accounts_for_what_was_replaced_and_what_replaced_it() -> TestResult {
-    let (mut aperture, read) = aperture()?;
-
-    let first = propose(&mut aperture, 1, read.site_id, read.basis, b"two")?;
-    let after = aperture.projection(read.site_id)?;
-    let second = propose(&mut aperture, 2, read.site_id, after.basis, b"three")?;
-
-    assert_eq!(first.operation_id, operation(1));
-    assert_eq!(first.input_digest, FileContentDigest::for_bytes(b"two"));
-    assert_eq!(
-        first.result_digest(),
-        FileEvidence::Available(FileContentDigest::for_bytes(b"two"))
-    );
-    assert_eq!(first.updated_basis(), FileEvidence::Available(after.basis));
-    assert!(first.prior_revision.available().is_some());
-    assert!(first.settled_revision.available().is_some());
-    assert_ne!(first.prior_revision, first.settled_revision);
-    assert_eq!(
-        second.prior_revision, first.settled_revision,
-        "the second save replaced the revision the first one settled"
-    );
-    Ok(())
-}
-
-/// A save that changed nothing settles the revision it was made on.
-#[test]
-fn an_unchanged_receipt_settles_the_revision_it_was_made_on() -> TestResult {
-    let (mut aperture, read) = aperture()?;
-
-    let receipt = propose(&mut aperture, 1, read.site_id, read.basis, b"one")?;
-
-    assert!(matches!(
-        receipt.decision,
-        FileContentDecision::Unchanged { .. }
-    ));
-    assert!(receipt.prior_revision.available().is_some());
-    assert_eq!(receipt.settled_revision, receipt.prior_revision);
-    assert_eq!(
-        receipt.result_digest(),
-        FileEvidence::Available(receipt.input_digest)
-    );
-    assert_eq!(receipt.updated_basis(), FileEvidence::Available(read.basis));
-    Ok(())
-}
-
 /// A refusal settles nothing, and the receipt says that where a result would
 /// be. The revision a stale proposal was made on is known, because the
 /// aperture issued its basis. For a basis it never issued, and for a site
@@ -183,47 +134,6 @@ fn an_obstructed_receipt_says_there_is_no_result() -> TestResult {
     Ok(())
 }
 
-/// A revision is not its content. A site that changed and came back to the
-/// same bytes is at another revision of them.
-#[test]
-fn a_site_that_returned_to_the_same_bytes_is_at_another_revision() -> TestResult {
-    let (mut aperture, read) = aperture()?;
-    let away = propose(&mut aperture, 1, read.site_id, read.basis, b"two")?;
-    let changed = aperture.projection(read.site_id)?;
-
-    let back = propose(&mut aperture, 2, read.site_id, changed.basis, b"one")?;
-
-    assert_eq!(
-        back.result_digest(),
-        FileEvidence::Available(read.content_digest)
-    );
-    assert!(back.settled_revision.available().is_some());
-    assert_ne!(back.settled_revision, away.prior_revision);
-    Ok(())
-}
-
-/// A retry is answered with the first receipt, its revisions included, after
-/// another save has moved the site on. A retry of an obstruction is too.
-#[test]
-fn a_retry_gets_the_first_receipt_field_for_field() -> TestResult {
-    let (mut aperture, read) = aperture()?;
-    let unchanged = propose(&mut aperture, 1, read.site_id, read.basis, b"one")?;
-    let committed = propose(&mut aperture, 2, read.site_id, read.basis, b"two")?;
-    let obstructed = propose(&mut aperture, 3, read.site_id, read.basis, b"three")?;
-    let current = aperture.projection(read.site_id)?.basis;
-    propose(&mut aperture, 4, read.site_id, current, b"four")?;
-
-    for (number, bytes, first) in [
-        (1, b"one".as_slice(), unchanged),
-        (2, b"two", committed),
-        (3, b"three", obstructed),
-    ] {
-        let retried = propose(&mut aperture, number, read.site_id, read.basis, bytes)?;
-        assert_eq!(retried, first);
-    }
-    Ok(())
-}
-
 /// Evidence is a value or a reason there is none, and each reason reads
 /// differently.
 #[test]
@@ -252,31 +162,4 @@ fn evidence_is_a_value_or_a_stated_reason() {
         })
         .collect();
     assert_eq!(texts.len(), gaps.len());
-}
-
-/// A revision names its causal site: two sites that hold the same bytes and
-/// were each written once are at two revisions. And it is not a basis under
-/// another type, so its bytes are not those of the basis for the same content.
-#[test]
-fn a_revision_names_its_causal_site_and_is_not_a_basis() -> TestResult {
-    let (mut aperture, read) = aperture()?;
-    let identity = HostFileIdentity::new(b"/tmp/other.txt", None)?;
-    aperture.declare_binding(FileSiteBinding {
-        scope: SCOPE,
-        host_site: identity.site_id()?,
-        causal_site: CausalSiteId::from_bytes([0xCB; 32]),
-    })?;
-    let other = aperture
-        .observe(HostFileSnapshot::new(identity, b"one".to_vec())?)?
-        .projection;
-
-    let here = propose(&mut aperture, 1, read.site_id, read.basis, b"one")?;
-    let there = propose(&mut aperture, 2, other.site_id, other.basis, b"one")?;
-
-    assert!(there.settled_revision.available().is_some());
-    assert_ne!(here.settled_revision, there.settled_revision);
-    let revision = here.settled_revision.available().map(|it| *it.as_bytes());
-    let basis = here.updated_basis().available().map(|it| *it.as_bytes());
-    assert_ne!(revision, basis);
-    Ok(())
 }

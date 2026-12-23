@@ -43,9 +43,15 @@
 //! reaches a causal site only through a declared [`FileSiteBinding`]. One
 //! that has no binding, or more than one, or one that names a causal site
 //! holding nothing, resolves to nothing.
+//!
+//! [`FileAperture`] is the part of the contract a reader and a writer use,
+//! and [`conformance`] holds its behavioral cases, to run against any
+//! implementation. [`InMemoryFileAperture`] is the reference one.
 
 #![forbid(unsafe_code)]
 
+mod aperture;
+pub mod conformance;
 mod evidence;
 mod session;
 
@@ -53,6 +59,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU64;
 
+pub use aperture::FileAperture;
 pub use evidence::{
     FileCommitId, FileContentRevision, FileEvidence, FileEvidenceGap, FileEvidenceRef,
     FileRuntimeEvidence, FileSettlementTick, FileStateRoot, FileSubmissionId,

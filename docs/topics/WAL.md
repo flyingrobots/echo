@@ -160,8 +160,9 @@ mixed, or cross-Tick claims rather than selecting whichever frame appears
 first.
 WAL activation is non-lossy: if the live host contains submissions, staged
 ingress, receipt correlations, provenance, pending inbox work, cycle progress,
-or worldline state that recovered WAL evidence cannot reproduce, activation
-fails instead of treating process memory as durable authority.
+worldline state, or issued [host sessions](#host-sessions) that recovered WAL
+evidence cannot reproduce, activation fails instead of treating process memory
+as durable authority.
 
 Eighth, causal-anchor admission has its own admission-kernel authority,
 transaction kind, fact record, receipt record, and affected frontier. The
@@ -316,6 +317,20 @@ State roots cover reachable WARP state. A detached create-if-absent cell can lea
 Action parent-state validation indexes verification obligations by exact worldline and tick. A first sweep checks receipt and Action basis obligations, including delayed and cross-worldline bases. A second sweep reconstructs composite Tick decisions from their scheduler Tick parents. Ordered cursors reuse verified prefixes within each sweep. Raw retained decision order remains authoritative. Initial-boundary, checkpoint, patch, commit, result, obstruction, and conflict checks remain required.
 
 Each validation call retains one replay cursor per needed worldline and one transient Tick simulation. Replay-patch applications stay within two history sweeps. This bounds repeated prefix work and private snapshot retention; it does not claim linear elapsed time. State hashing and Tick simulation still depend on graph size. Test-only counters measure applied patches and logical retained data without becoming causal authority.
+
+## Host sessions
+
+A trusted host can issue sessions: identities it hands to its callers, for each of them to number its requests in. The log records that a session was issued, confirmed and closed, and nothing else about it. What a session is for is the host's concern. [File aperture](FileAperture.md#identity-and-retries) is the contract that asks for them. No crate in Echo issues one yet.
+
+Each change is one `session` entry in an `ExecutableOperationContextRetained` record, in a transaction of its own. The entry holds the identity and the state the session is now in: `issued`, `confirmed` or `closed`. The calls are `issue_host_session`, `confirm_host_session`, `close_host_session`, `host_session_state` and `live_host_sessions` on `TrustedRuntimeHost`.
+
+- **Identity.** It is the number of sessions the log had issued before. A host answers with it only once the entry is synced, so a host that stops before it answers leaves an identity the next host finds issued and does not issue again. An issue that ends in an error names no identity. One log never issues an identity twice. Two logs do, and so does a log restored from an older copy, so a host that can meet either adds a name of its own.
+- **No worldline semantics.** A change is not graph state. It moves no worldline's coordinate, writes no provenance and schedules nothing. Like every transaction in the log, it does advance the log's causal-history frontier. That is the basis a causal-anchor request names, so a request made on the basis from before the change is refused as stale.
+- **No authority.** Naming a session proves nothing about the caller. The host decides who may use, confirm or close one.
+- **Bounds.** At most `MAX_LIVE_HOST_SESSIONS`, 1024, are live at once. A closed session takes no place among them. The bound is not one on the log: each change adds a transaction to it, and an entry to the indexes a host keeps of it, for good. When 1024 are live, the host refuses to issue another. It never closes one to make room: the caller of these methods decides whether one that was never confirmed gives way, and closes it.
+- **Failures.** `NotRecorded` means that the host read its log again and the change is not in it. `MayBeRecorded` means that it cannot tell, as after a failed sync. The next host to open the log finds the session changed or as it was. After a failed sync every further call, a read too, is answered `Unavailable` until the log is opened again. That answer says nothing of the call that failed.
+- **Replacing the log of a live host.** If the log in use issued any session, `enable_runtime_wal` accepts only a log that holds exactly the same ones: the same next identity, and the same live sessions in the same states. Otherwise the host could issue an identity again, and the call is refused with `RuntimeWalActivationGap::HostSessions`. It is refused too when the log in use cannot say how its sessions stand, as after a failed sync. A new host has to open that log. A host that is refused keeps the log it has.
+- **Recovery.** It applies the rules a live host applies. A log is refused, and not repaired, when an entry issues an identity out of order, confirms a session that does not wait for it, closes one that is not live, exceeds the bound, or is of a kind or a state this version does not know. An Echo from before this entry refuses a log that holds one.
 
 ## Inspecting a receipt coordinate
 
@@ -480,6 +495,8 @@ The core test names to read first are:
 - `submission_acceptance_rejects_mismatched_retained_material`
 - `tick_transaction_rejects_mismatched_receipt_correlation`
 - `replayable_tick_transaction_rejects_unrelated_state_delta_receipt`
+
+The host-session witnesses live in `crates/warp-core/src/trusted_runtime_host/host_session_tests.rs`, and `host_sessions_leave_every_worldline_where_it_was` is with the runtime witnesses above. Run the first with `cargo test -p warp-core --features trusted_runtime --lib host_session`.
 
 The canonical retained transition codec witnesses live in
 `crates/warp-core/tests/provenance_retention_codec_tests.rs`. They cover every

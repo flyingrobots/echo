@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! Runtime-owned immutable observation and logical-request bindings.
+use super::host_sessions::{self, HostSessionId, HostSessionState, HostSessions};
 use super::{
-    BTreeMap, Error, Hash, TrustedRuntimeHost, TrustedRuntimeWal, WalAppendAuthority,
-    WalTransactionId, WalTransactionKind,
+    BTreeMap, Error, Hash, TrustedRuntimeHost, TrustedRuntimeWal, TrustedRuntimeWalError,
+    WalAppendAuthority, WalTransactionId, WalTransactionKind,
 };
 use crate::EchoOperationAnchoredNodeOccupancyV1 as Occupancy;
 use crate::{
@@ -23,7 +24,7 @@ fn error(value: impl std::fmt::Display) -> EchoOperationContextErrorV1 {
 }
 
 type Result<T> = std::result::Result<T, EchoOperationContextErrorV1>;
-const SCHEMA: &str = "echo.operation-context/v1";
+pub(super) const SCHEMA: &str = "echo.operation-context/v1";
 
 /// Observations one WAL root retains over its whole lifetime.
 ///
@@ -69,6 +70,8 @@ pub(super) struct Contexts {
     /// ordinal of the transaction that holds each (C009 "Recovery"; C016
     /// V8).
     grants: BTreeMap<Hash, (usize, crate::EchoBoundedReadGrantV1)>,
+    /// The sessions the host issued, confirmed and closed.
+    pub(super) sessions: HostSessions,
     /// Committed transactions applied so far: the next one's ordinal.
     applied: usize,
 }
@@ -161,6 +164,13 @@ impl Contexts {
                         return Err(error("duplicate submission link"));
                     }
                 }
+                host_sessions::ENTRY_KIND if fields.len() == 4 => {
+                    let session = HostSessionId::from_entry(&id)
+                        .ok_or_else(|| error("invalid session identity"))?;
+                    let state = HostSessionState::from_name(field_text(&fields[3])?)
+                        .ok_or_else(|| error("unknown session state"))?;
+                    self.sessions.apply(session, state).map_err(error)?;
+                }
                 _ => return Err(error("invalid context record kind")),
             }
         }
@@ -204,7 +214,7 @@ impl TrustedRuntimeWal {
         Ok(())
     }
 
-    fn operation_contexts(&self) -> Result<std::borrow::Cow<'_, Contexts>> {
+    pub(super) fn operation_contexts(&self) -> Result<std::borrow::Cow<'_, Contexts>> {
         if let Some((prefix, contexts)) = &self.operation_context_index {
             if *prefix == self.previous_committed_transaction_digest {
                 return Ok(std::borrow::Cow::Borrowed(contexts));
@@ -217,18 +227,33 @@ impl TrustedRuntimeWal {
     }
 
     fn reconcile_operation_context_prefix(&mut self) -> Result<()> {
+        self.reconcile_operation_contexts().map_err(error)
+    }
+
+    /// Reads the log again if an earlier append left it uncertain.
+    pub(super) fn reconcile_operation_contexts(
+        &mut self,
+    ) -> std::result::Result<(), TrustedRuntimeWalError> {
         if self
             .operation_context_index
             .as_ref()
             .is_none_or(|(prefix, _)| *prefix != self.previous_committed_transaction_digest)
         {
-            self.refresh_cursor_from_store_for_writer().map_err(error)?;
+            self.refresh_cursor_from_store_for_writer()?;
         }
         Ok(())
     }
 
     fn retain_operation_context(&mut self, fields: Vec<V>) -> Result<()> {
         self.reconcile_operation_context_prefix()?;
+        self.append_operation_context(fields).map_err(error)
+    }
+
+    /// Appends one entry in a transaction of its own and syncs it.
+    pub(super) fn append_operation_context(
+        &mut self,
+        fields: Vec<V>,
+    ) -> std::result::Result<(), TrustedRuntimeWalError> {
         let bytes = encode_canonical_cbor_v1(&V::Array(fields)).map_err(error)?;
         let transaction_id = WalTransactionId::from_hash(*blake3::hash(&bytes).as_bytes());
         let mut builder = self.builder(
@@ -236,14 +261,11 @@ impl TrustedRuntimeWal {
             WalAppendAuthority::RuntimeControl,
             transaction_id,
         );
-        builder
-            .push_record(
-                crate::causal_wal::WalRecordKind::ExecutableOperationContextRetained,
-                bytes,
-            )
-            .map_err(error)?;
-        self.append_transaction(builder.commit(Vec::new()).map_err(error)?)
-            .map_err(error)?;
+        builder.push_record(
+            crate::causal_wal::WalRecordKind::ExecutableOperationContextRetained,
+            bytes,
+        )?;
+        self.append_transaction(builder.commit(Vec::new())?)?;
         Ok(())
     }
 }

@@ -12,7 +12,7 @@ python3 -B docs/architecture/wal-v2-model/model.py verify
 python3 -B docs/architecture/wal-v2-model/compare.py
 ```
 
-`verify` runs every case, has Axio's evaluator judge the result and fifteen controls, tries eight orders of the same storage steps, and compares all it built with `evidence/`. After a deliberate change, `model.py write` replaces `evidence/`. `model.py observations` prints the raw observations, about 8.6 MB, which are not kept here: `evidence/observations.json` holds their SHA-256, the number of cases and the decisions.
+`verify` runs every case, has Axio's evaluator judge the result and eighteen controls, tries eight orders of the same storage steps, and compares all it built with `evidence/`. After a deliberate change, `model.py write` replaces `evidence/`. `model.py observations` prints the raw observations, about 60 MB, which are not kept here: `evidence/observations.json` holds their SHA-256, the number of cases, of distinct stores and of interruptions, and the decisions. It takes about 15 seconds of processor time.
 
 ## Files
 
@@ -24,40 +24,54 @@ python3 -B docs/architecture/wal-v2-model/compare.py
 
 ## The cases
 
-A store is a list of segments, one named frontier, and the tails a repair has set aside. Records A, B and C have 316 bytes each, name their store, and are chained by digest. SHA-256 stands in for every check.
+A transaction is two frames and a commit, each a record of 128 bytes, chained by digest. A store is a list of segments, one named frontier, and what a repair has set aside. SHA-256 stands in for every check.
 
-| Group                        | What it covers                                                                                                                                                                                                                                                                                                                                        |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| One commit                   | B is written and published after A: every cut of B, every phase up to the acknowledgement, every later loss of its bytes, each of the 64 bits of its length, a damaged or missing frontier, a different history, a record or a frontier of another store, and tails that only look incomplete: noise, zeros, a damaged start, another store or parent |
-| A group of two commits       | B and C are written behind one publication, in one segment and across a rotation. After each step a crash keeps or loses each unsynced effect on its own                                                                                                                                                                                              |
-| Loss after acknowledgement   | A and B in a first segment and C in a second: every cut of either segment, each bit of B's length, a damaged body or digest, and a missing segment                                                                                                                                                                                                    |
-| An interrupted repair        | A crash after each step of setting an incomplete tail aside, and a second tail after the first                                                                                                                                                                                                                                                        |
-| Repeated recovery (all rows) | Recovery runs again on what the first run left. It must decide the same, and a refusal must have left every byte                                                                                                                                                                                                                                      |
+Each file has two images: what a process reads and what is on the disk. Three events are told apart:
 
-The expected decision is written down where a case is built, from which steps were done and which bytes survived. It never comes from the recovery under test. The number of acknowledged commits is known to the test and never to the recovery.
+- **A process dies.** Everything it wrote can still be read, and only what was synced is on the disk.
+- **A sync fails.** Its bytes can still be read, are not on the disk, and no later sync writes them unless they are written again.
+- **The power is lost.** Of what was not synced, any part may be there.
+
+| Group                                  | What it covers                                                                                                                                                                                                     |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| One transaction, 1169 cases            | B is cut at every byte, by a power loss and by a process that dies. Tails and successors that only look unfinished or valid: noise, zeros, another store, parent or transaction, a missing or damaged frame, a gap |
+| Loss after acknowledgement, 2130 cases | Every cut of either segment, each bit of the length of each kind of record, damage, a missing segment, another history, a frontier of another store, and a frontier that alone went back                           |
+| Stops while writing, 107 cases         | One transaction, a group of two in one segment, and a group across a rotation, stopped after every step by each of the three events                                                                                |
+
+After each recovery the model runs it again, removes the power, and also interrupts the recovery after each of its own steps by a death and by a power loss, 14535 times in all. The 3406 cases are 3372 distinct stores: some steps leave the same store as the one before, and some differ only in what was acknowledged.
+
+The expected decision is written down where a case is built, from which steps were done and which bytes survived. It never comes from the recovery under test. The acknowledged history is known to the test and never to the recovery.
 
 ## The controls
 
-Each control changes one thing in the correct run and names in advance which obligations Axio must report as not met, and with which reason.
+Each control names in advance which obligations Axio must report as not met, and with which reason. The first six run a recovery that lacks a rule, on every case. They show that the cases can find that mistake.
 
-| Control                                                       | Obligations not met                             | Reason  |
-| ------------------------------------------------------------- | ----------------------------------------------- | ------- |
-| A case removed, or one repeated                               | inventory                                       | failed  |
-| A healthy log refused, or an incomplete tail opened           | classification                                  | failed  |
-| A log opened without an acknowledged commit                   | classification, ack-floor                       | failed  |
-| The log cut, or the frontier lowered, during a refusal        | preservation                                    | failed  |
-| An incomplete tail removed without a copy                     | preservation                                    | failed  |
-| An acknowledged record that is damaged, treated as a tail     | classification, preservation, ack-floor, repeat | failed  |
-| A second attempt that opens what the first one refused        | repeat                                          | failed  |
-| The bytes of another case, or another number of acknowledged  | placement                                       | failed  |
-| One observation missing                                       | ack-floor                                       | missing |
-| Observations of another run                                   | all six                                         | missing |
-| A recovery that trusts the stored length and cuts, as v1 does | classification, preservation, ack-floor, repeat | failed  |
+| Wrong recovery                                          | Obligations not met                                         |
+| ------------------------------------------------------- | ----------------------------------------------------------- |
+| Refuses a transaction that stopped between two records  | classification, preservation, repeat, interruption          |
+| Publishes a frontier over bytes it did not sync         | durability                                                  |
+| Syncs what it reads and does not write it again         | durability                                                  |
+| Cuts a tail without a copy                              | preservation, durability, interruption                      |
+| Ignores a record that says the frontier reached further | classification, preservation, repeat, durability            |
+| Trusts the stored length and cuts, as v1 does           | classification, preservation, ack-floor, repeat, durability |
+
+The other twelve change the evidence of a correct run in one place. They test the adapter and Axio, not the recovery.
+
+| Changed evidence                                           | Obligations not met       | Reason  |
+| ---------------------------------------------------------- | ------------------------- | ------- |
+| A case removed, or one repeated                            | inventory                 | failed  |
+| A healthy log refused, or an unfinished tail opened        | classification            | failed  |
+| A log opened without an acknowledged commit                | classification, ack-floor | failed  |
+| The log cut, or the frontier lowered, during a refusal     | preservation              | failed  |
+| A second attempt that opens what the first one refused     | repeat                    | failed  |
+| The bytes of another case, or another acknowledged history | placement                 | failed  |
+| One observation missing                                    | ack-floor                 | missing |
+| Observations of another run                                | all eight                 | missing |
 
 ## What it does not show
 
 - It encodes no byte of Echo's format and runs no Echo code. "As v1 does" means the same rule, not the same program.
-- No file is written and nothing is synced. A crash is a choice of which unsynced effects survived, and bytes that did not survive in front of surviving ones read as zeros. A real filesystem can do more than that.
-- The adapter is trusted. Axio judges the adapter's six claims and never sees a log, so an error in the adapter or in an expected decision would pass.
-- Checkpoints, reclaimed segments, writer epochs, repairs that need authority, a failed sync during a repair and more than two commits in a group are not modelled.
-- Two checks of the recovery can each be removed without failing a case, since the chain, the record digest and the fixed record size catch the same damage here: the header's own digest and the rule for a missing segment. Removing any other one fails the run: the lower bound, the comparison at the bound, the chain, the record digest, the header's fields, the lineage of the frontier, the start of an incomplete tail, the rule for bytes behind one, and the copy before the cut.
+- No file is written and nothing is synced. A power loss is a choice of which unsynced effects survived, and bytes that did not survive in front of surviving ones read as zeros. A real filesystem can do more than that. What a failed sync does is taken from published measurements of Linux filesystems, which [the RFC](../wal-v2-rfc.md#6-the-order-of-an-acknowledgement) cites.
+- The adapter is trusted. Axio judges the adapter's eight claims and never sees a log, so an error in the adapter or in an expected decision would pass.
+- Checkpoints, reclaimed segments, writer epochs, repairs that need authority, a sync that fails during a repair, the steps of creating a store and more than two transactions in a group are not modelled.
+- Besides the rules in the controls, fourteen checks and steps of the recovery were removed by hand, one at a time, and the run failed each time. That is not repeated by `verify`.

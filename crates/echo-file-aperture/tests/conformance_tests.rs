@@ -399,6 +399,10 @@ fn the_rules_table_names_every_case_and_nothing_that_does_not_exist() {
             "tests/file-aperture-host-consumer/characterization.rs",
             include_str!("../../../tests/file-aperture-host-consumer/characterization.rs"),
         ),
+        (
+            "tests/file-aperture-host-consumer/granted_read.rs",
+            include_str!("../../../tests/file-aperture-host-consumer/granted_read.rs"),
+        ),
     ];
     let mut unnamed = cases::<Reference>()
         .iter()

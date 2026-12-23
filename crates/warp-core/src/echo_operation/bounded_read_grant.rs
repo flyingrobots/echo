@@ -12,9 +12,10 @@
 //! grant's canonical encoding, which refuses non-minimal heads, other key
 //! orders and trailing bytes.
 //!
-//! Nothing here authorizes an aperture or checks a capability: the aperture
-//! check is admission's (echo#1078) and the capability check is evaluation's
-//! (echo#1082).
+//! Nothing here authorizes an aperture or checks a capability: for a bounded
+//! read the aperture check is admission's (echo#1078) and the capability
+//! check is evaluation's (echo#1082). `TrustedRuntimeHost::read_atom_under_grant`
+//! makes both itself, before it looks at any state (echo#1752).
 #![deny(clippy::arithmetic_side_effects)]
 
 use echo_runtime_schema::WorldlineId;

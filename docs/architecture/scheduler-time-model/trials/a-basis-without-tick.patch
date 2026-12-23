@@ -1,0 +1,35 @@
+diff --git a/crates/warp-core/src/echo_operation.rs b/crates/warp-core/src/echo_operation.rs
+index 8cfebc3b0..ae29851dc 100644
+--- a/crates/warp-core/src/echo_operation.rs
++++ b/crates/warp-core/src/echo_operation.rs
+@@ -3674,6 +3674,8 @@ impl EchoOperationEvaluationBasisV1 {
+         commit_id: Hash,
+         application_basis: EchoOperationApplicationBasisV1,
+     ) -> Self {
++        let _ = commit_global_tick;
++        let commit_global_tick = None;
+         Self {
+             writer_head,
+             worldline_tick,
+@@ -6270,7 +6272,7 @@ pub(crate) fn echo_operation_origin_corroborated_v1(
+         Some(tip) => provenance
+             .entry(worldline_id, WorldlineTick::from_raw(tip))
+             .is_ok_and(|entry| {
+-                Some(entry.commit_global_tick) == origin.commit_global_tick
++                origin.commit_global_tick.is_none()
+                     && entry.expected.commit_hash == origin.commit_id
+                     && entry.expected.state_root == origin.state_root
+             }),
+diff --git a/crates/warp-core/src/trusted_runtime_host.rs b/crates/warp-core/src/trusted_runtime_host.rs
+index 4e2e5c464..f407f8554 100644
+--- a/crates/warp-core/src/trusted_runtime_host.rs
++++ b/crates/warp-core/src/trusted_runtime_host.rs
+@@ -7066,7 +7066,7 @@ fn evaluation_basis_matches_recovered_coordinate(
+             parent.worldline_id == basis.writer_head().worldline_id
+                 && parent.expected.state_root == basis.state_root()
+                 && parent.expected.commit_hash == basis.commit_id()
+-                && basis.commit_global_tick() == Some(parent.commit_global_tick)
++                && basis.commit_global_tick().is_none()
+         })
+ }
+ 

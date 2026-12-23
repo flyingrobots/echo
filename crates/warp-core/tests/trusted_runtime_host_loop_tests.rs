@@ -712,7 +712,8 @@ fn a_second_host_cannot_touch_the_log_of_a_live_writer() {
     }
 
     // The live writer is in the middle of a record: the segment ends in bytes
-    // that are not yet a whole record. A reader sees an uncommitted tail.
+    // that are not yet a whole record. They start as every record
+    // does: a reader takes other bytes for damage, and not for a tail.
     let segment = canonical_segment_path(&wal_root, WalSegmentId::from_raw(1));
     {
         use std::io::Write as _;
@@ -720,7 +721,7 @@ fn a_second_host_cannot_touch_the_log_of_a_live_writer() {
             .append(true)
             .open(&segment)
             .expect("segment opens for append");
-        file.write_all(b"partial")
+        file.write_all(b"ECWALR1!\x01")
             .expect("partial record bytes are written");
     }
     let before = fs::read(&segment).expect("segment is readable");

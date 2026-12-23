@@ -7,11 +7,14 @@
     python3 -B model.py observations  print the raw observations as JSON
 
 A transaction is two frames and a commit, each a record of 128 bytes. A store
-is a list of segments, one named frontier, and what a repair has set aside.
-Each file has two images: what a process reads, from the cache, and what is
-on the disk. A process that dies leaves both. A power loss leaves the disk,
-with any part of what was not synced. A sync writes the bytes that are marked
-dirty. A sync that fails clears the mark and writes nothing, as Linux does.
+is a list of segments, one named frontier, what a repair has set aside, and
+its own place in a parent directory.
+
+What a process reads and what is on the disk are kept apart, for the bytes of
+a file and for its name in a directory. A process that dies leaves both. A
+power loss leaves the disk, with any part of what was not synced. A sync
+writes what is marked as unsynced. A sync that fails clears the mark and
+writes nothing, so that repeating it succeeds and proves nothing.
 
 SHA-256 stands in for the checks. No byte of Echo's format is encoded here,
 and no file is written or synced to storage.
@@ -34,9 +37,10 @@ sys.path.insert(0, str(VENDOR))
 import evaluator  # noqa: E402
 from jcs import canonicalize_bytes  # noqa: E402
 
-HEAD = 40  # bytes in a record's header, its own check included
+HEAD = 48  # bytes in a record's header, its own check included
 R = 128  # bytes in a record
 T = 3 * R  # bytes in a transaction
+FLOOR = 104  # bytes in a frontier
 ZERO = bytes(32)
 STORE, OTHER_STORE = b"store--1", b"store--2"
 FRAME, COMMIT = 1, 2
@@ -51,64 +55,89 @@ def h(data):
 # The format of the model.
 
 
-def header(kind, position, lineage=STORE):
-    head = pack("<4sIQQ8s", b"WAL2", kind, position, 88, lineage)
+def start(kind, position, lineage=STORE):
+    return pack("<4sIQQ8s", b"WAL2", kind, position, R - HEAD, lineage)
+
+
+def header(kind, position, mark, lineage=STORE):
+    """`mark` is how many commits the last published frontier covered when the
+    record was written."""
+    head = start(kind, position, lineage) + pack("<Q", mark)
     return head + h(head)[:8]
 
 
-def record(kind, position, previous, transaction, place, mark, lineage=STORE):
+def record(kind, position, previous, transaction, place, mark, lineage=STORE, content=0):
     """`place` is a frame's number in its transaction, or a commit's count of
-    frames. `mark` is how many commits the last published frontier covered
-    when the record was written."""
-    data = header(kind, position, lineage) + previous + pack("<QQQ", transaction, place, mark)
+    frames."""
+    data = header(kind, position, mark, lineage) + previous + pack("<QII", transaction, place, content)
     return data + h(data)
 
 
-def transaction(number, previous, mark, lineage=STORE):
+def link(data):
+    """What the next record names: the last record without its mark, which
+    pins all before it."""
+    return h(data[-R:][:32] + data[-R:][HEAD:-32])
+
+
+def transaction(number, previous, mark, lineage=STORE, content=0):
     """Two frames and a commit, all chained by digest."""
     data = b""
     for place, kind in enumerate((FRAME, FRAME, COMMIT)):
         position = 3 * (number - 1) + place
-        data += record(kind, position, previous, number, place, mark, lineage)
-        previous = h(data[-R:])
+        data += record(kind, position, previous, number, place, mark, lineage, content)
+        previous = link(data)
     return data
 
 
-def last(data):
-    """The digest of the last record, which pins all before it."""
-    return h(data[-R:])
-
-
 A = transaction(1, ZERO, 0)
-B = transaction(2, last(A), 1)
-C = transaction(3, last(B), 2)  # written after B was published
-C_GROUPED = transaction(3, last(B), 1)  # written in one group with B
+B = transaction(2, link(A), 1)
+C = transaction(3, link(B), 2)  # written after B was published
+C_GROUPED = transaction(3, link(B), 1)  # written in one group with B
 
 
-def frontier(number, segment, end, digest, lineage=STORE):
-    """The store, and its last durable commit: number, place and digest."""
-    body = pack("<QQQ8s", number, segment, end, lineage) + digest
+CREATING, OPENED, REWRITING = 0, 1, 2
+
+
+def frontier(number, segment, end, digest, lineage=STORE, phase=OPENED):
+    """The store, its phase, and its last durable commit: number, place and
+    digest."""
+    body = pack("<QQQQ8s", phase, number, segment, end, lineage) + digest
     return body + h(body)
 
 
+def in_phase(floor, phase):
+    body = pack("<Q", phase) + floor[8:-32]
+    return body + h(body)
+
+
+UNFINISHED = frontier(0, 0, 0, ZERO, phase=CREATING)
 EMPTY = frontier(0, 0, 0, ZERO)
-AT_A = frontier(1, 0, T, last(A))
-AT_B = frontier(2, 0, 2 * T, last(B))
+AT_A = frontier(1, 0, T, link(A))
+AT_B = frontier(2, 0, 2 * T, link(B))
 
 
-def segment(cache, disk=None, dirty=None, entry=True):
-    """`dirty` is the offset from which a sync writes the cache to the disk.
-    `entry` says whether the file's name in its directory is durable."""
-    return {"cache": cache, "disk": cache if disk is None else disk, "dirty": dirty, "entry": entry}
+def file(cache, disk=None, dirty=None, name="kept", old=None):
+    """`disk` are the bytes that are durable, `dirty` the offset from which a
+    sync writes. `name` says whether the entry in the directory is durable:
+    kept, pending, or failed. Until it is, a power loss can bring back `old`,
+    which is None if there was no such file."""
+    return {"cache": cache, "disk": cache if disk is None else disk, "dirty": dirty,
+            "name": name, "old": old}
 
 
-def store(segments, floor, aside=(), floor_disk=None):
+def store(segments, floor, aside=(), floor_disk=None, floor_name=None, place="kept"):
     """A store. A segment given as bytes is the same in cache and on disk."""
+    changed = floor_disk is not None and floor_disk != floor
     return {
-        "segments": [segment(s) if isinstance(s, bytes) else s for s in segments],
-        "floor": floor, "floor_disk": floor if floor_disk is None else floor_disk,
-        "aside": list(aside),
+        "segments": [file(s) if isinstance(s, bytes) else s for s in segments],
+        "floor": {"cache": floor, "disk": floor_disk if changed else floor,
+                  "name": floor_name or ("pending" if changed else "kept")},
+        "aside": [[a, "kept"] if isinstance(a, bytes) else a for a in aside],
+        "place": place,
     }
+
+
+NOTHING = store([], b"", place="absent")
 
 
 def flip(data, bit):
@@ -117,13 +146,64 @@ def flip(data, bit):
     return bytes(changed)
 
 
-def power_loss(state, survived=False):
-    """The store after a power loss: nothing of what was unsynced is there,
-    or, with `survived`, all of it is."""
-    if survived:
-        return store([s and s["cache"] for s in state["segments"]], state["floor"], state["aside"])
-    kept = [s and s["disk"] for s in state["segments"] if s is None or s["entry"]]
-    return store(kept, state["floor_disk"], state["aside"])
+def power_losses(state):
+    """Every store that a power loss can leave."""
+    if state["place"] == "failed":
+        return [NOTHING]
+    found = [NOTHING] if state["place"] == "pending" else []
+    choices = []
+    for f in state["segments"]:
+        images = [f["disk"]] if f else [None]
+        if f and f["dirty"] is not None:
+            at = f["dirty"]
+            images += [f["cache"], f["cache"][: at + R]]
+            if len(f["cache"]) > at + R:
+                if f.get("over"):  # bytes written over others, in any order
+                    images.append(f["disk"][:at].ljust(at + R, b"\0")[: at + R] + f["cache"][at + R :])
+        if f and f["name"] != "kept":
+            images = [f["old"]] + (images if f["name"] == "pending" else [])
+        choices.append(images)
+    floor = state["floor"]
+    floors = {"kept": [floor["cache"]], "failed": [floor["disk"]],
+              "pending": [floor["disk"], floor["cache"]]}[floor["name"]]
+    asides = [[a] if a[1] == "kept" else [None] if a[1] == "failed" else [None, a[0]]
+              for a in state["aside"]]
+    seen = set()
+    for image in product(floors, product(*choices), product(*asides)):
+        if repr(image) in seen:
+            continue
+        seen.add(repr(image))
+        segments = list(image[1])
+        while segments and segments[-1] is None:
+            segments.pop()
+        found.append(store(segments, image[0], [a if isinstance(a, bytes) else a[0]
+                                                for a in image[2] if a is not None]))
+    return found
+
+
+def directory_synced(state):
+    """Makes every pending name durable, and does nothing for a failed one."""
+    floor = state["floor"]
+    if floor["name"] == "pending":
+        floor = {"cache": floor["cache"], "disk": floor["cache"], "name": "kept"}
+    return dict(
+        state, floor=floor,
+        segments=[dict(f, name="kept", old=None) if f and f["name"] == "pending" else f
+                  for f in state["segments"]],
+        aside=[[a, "kept" if name == "pending" else name] for a, name in state["aside"]])
+
+
+def sync_failed(state):
+    """The same store after a failed sync of everything that is unsynced, or
+    None if there is nothing to sync."""
+    def failed(name):
+        return "failed" if name == "pending" else name
+
+    changed = dict(
+        state, place=failed(state["place"]), floor=dict(state["floor"], name=failed(state["floor"]["name"])),
+        segments=[f and dict(f, dirty=None, name=failed(f["name"])) for f in state["segments"]],
+        aside=[[a, failed(name)] for a, name in state["aside"]])
+    return None if changed == state else changed
 
 
 # Recovery, which is what the model tests. `omit` leaves a rule out, for the
@@ -135,42 +215,54 @@ REFUSED = "REFUSE", None, None
 def inspect(state, omit=()):
     """Reads a store and returns a decision, the tip it verified, and where
     an unfinished transaction begins, if there is one."""
-    floor = state["floor"]
-    if not state["segments"] and not floor:
+    floor = state["floor"]["cache"]
+    if state["place"] == "absent":
         return "ABSENT", None, None
-    if len(floor) != 96 or h(floor[:64]) != floor[64:] or floor[24:32] != STORE:
+    if len(floor) != FLOOR or h(floor[:-32]) != floor[-32:] or floor[32:40] != STORE:
         return REFUSED
-    bound, at_segment, at_end = unpack("<QQQ", floor[:24])
+    if floor[:8] == pack("<Q", CREATING) and "unfinished" not in omit:
+        if floor == UNFINISHED and not any(f is None or f["cache"] for f in state["segments"]):
+            return "UNFINISHED", None, None  # nothing was ever acknowledged here
+        return REFUSED
+    floor = in_phase(floor, OPENED)
+    bound, at_segment, at_end = unpack("<QQQ", floor[8:32])
     position, commits, frames, previous = 0, 0, 0, ZERO
     tip, reached = floor, bound == 0
-    begins = ends = None  # an unfinished transaction, and an incomplete record
-    for number, file in enumerate(state["segments"]):
-        if file is None or begins:
+    begins = None  # an unfinished transaction
+    for number, segment in enumerate(state["segments"]):
+        if segment is None or begins:
             return REFUSED  # a segment is missing, or follows something unfinished
-        data, offset = file["cache"], 0
+        data, offset = segment["cache"], 0
         while offset < len(data):
             rest = data[offset : offset + R]
             if len(rest) < R:
                 # What is there has to be the start of the next record, as far
                 # as that is known. Anything else is not merely unfinished.
                 kinds = (FRAME, COMMIT) if frames else (FRAME,)
-                known = [header(kind, position) + previous for kind in kinds]
-                if not any(rest[: len(k)] == k[: len(rest)] for k in known):
+                if not any(rest[:32] == start(kind, position)[: len(rest)] for kind in kinds):
                     return REFUSED
-                begins, ends = begins or (number, offset), offset
+                mark = int.from_bytes(rest[32:40], "little") if len(rest) >= 40 else 0
+                if mark > bound and "mark" not in omit:
+                    return REFUSED
+                if len(rest) >= HEAD and h(rest[:40])[:8] != rest[40:HEAD]:
+                    return REFUSED
+                if rest[HEAD:80] != previous[: max(0, len(rest) - HEAD)]:
+                    return REFUSED
+                begins = begins or (number, offset)
                 break
             kind = int.from_bytes(rest[4:8], "little")
-            number_of, place, mark = unpack("<QQQ", rest[72:96])
-            if kind not in (FRAME, COMMIT) or rest[:HEAD] != header(kind, position):
+            mark = int.from_bytes(rest[32:40], "little")
+            number_of, place = unpack("<QI", rest[80:92])
+            if kind not in (FRAME, COMMIT) or rest[:HEAD] != header(kind, position, mark):
                 return REFUSED
-            if rest[HEAD:72] != previous or h(rest[:-32]) != rest[-32:]:
+            if rest[HEAD:80] != previous or h(rest[:-32]) != rest[-32:]:
                 return REFUSED
             if number_of != commits + 1 or place != frames or (kind == COMMIT and not frames):
                 return REFUSED
             if mark > bound and "mark" not in omit:
                 return REFUSED  # the frontier once reached further than it does now
             begins = begins or (number, offset)
-            position, previous, offset = position + 1, h(rest), offset + R
+            position, previous, offset = position + 1, link(rest), offset + R
             frames += 1
             if kind == COMMIT:
                 commits, frames, begins = commits + 1, 0, None
@@ -194,13 +286,13 @@ def changed(state, number, **values):
     return dict(state, segments=files)
 
 
-def lower(dirty, offset):
-    return offset if dirty is None else min(dirty, offset)
-
-
 def recover(state, omit=()):
     """Inspects, then does what the decision allows without an approval.
-    Returns the decision and the store after each step."""
+    Returns the decision and the store after each step.
+
+    A new file is always written under a temporary name and synced before it
+    is renamed. That a crash can leave a temporary file is not shown, because
+    nothing ever reads one."""
     action, tip, begins = inspect(state, omit)
     if tip is None:
         return action, [("nothing", state)]
@@ -210,32 +302,69 @@ def recover(state, omit=()):
         steps.append((name, new))
         return new
 
+    if state["place"] == "pending" and "parent" not in omit:
+        state = did("parent synced", dict(state, place="kept"))
     if begins:
         number, offset = begins
         piece = state["segments"][number]["cache"][offset:]
-        if piece not in state["aside"] and "copy" not in omit:
-            # Written under another name, synced, renamed, directory synced.
-            state = did("copied", dict(state, aside=[*state["aside"], piece]))
-        file = state["segments"][number]
-        state = did("cut", changed(state, number, cache=file["cache"][:offset],
-                                   dirty=lower(file["dirty"], offset)))
-    # A sync that failed earlier, perhaps in another process, may have left
-    # bytes in the cache that no sync will write. So they are written again.
-    _, at_segment, at_end = unpack("<QQQ", state["floor"][:24])
+        names = [a for a, _ in state["aside"]]
+        if "copy" not in omit and not ("copy again" in omit and piece in names):
+            # A copy that is there may be one that a failed sync left.
+            aside = [[a, "pending" if a == piece and name != "kept" else name]
+                     for a, name in state["aside"]]
+            if piece not in names:
+                aside.append([piece, "pending"])
+            state = did("copy renamed", dict(state, aside=aside))
+            state = did("copy synced", directory_synced(state))
+    # Bytes and names beyond the frontier may be in the cache only, and a sync
+    # that failed earlier, perhaps in another process, may have left them so
+    # that no sync will write them. So each such segment is written again as a
+    # new file, and renamed over the old one.
+    at_segment, at_end = unpack("<QQ", state["floor"]["cache"][16:32])
+    floor, rewritten = state["floor"]["cache"], len(state["segments"]) > at_segment + 1
+    # If the sync of that rename fails, the next process reads a segment that
+    # looks finished. So the frontier says first that a rewrite has begun.
+    rewriting = floor[:8] == pack("<Q", REWRITING)
+    rewritten |= rewriting or len(state["segments"][at_segment]["cache"]) > at_end
+    if rewritten and not {"sync", "sync again", "in place", "say so"} & set(omit):
+        state = did("rewriting renamed", dict(state, floor=dict(
+            state["floor"], cache=in_phase(floor, REWRITING), name="pending")))
+        state = did("rewriting synced", directory_synced(state))
+        rewriting = True
     for number in range(at_segment, len(state["segments"])):
-        file, start = state["segments"][number], at_end if number == at_segment else 0
-        if len(file["cache"]) > start and "rewrite" not in omit:
-            state = did("written again", changed(state, number, dirty=lower(file["dirty"], start)))
-        file = state["segments"][number]
-        if file["dirty"] is not None and "sync" not in omit:
-            start = file["dirty"]
-            disk = file["disk"][:start].ljust(start, b"\0") + file["cache"][start:]
-            state = did("synced", changed(state, number, disk=disk, dirty=None))
-        if not file["entry"] and "sync" not in omit:
-            state = did("directory synced", changed(state, number, entry=True))
-    state = did("frontier renamed", dict(state, floor=tip))
-    did("frontier published", dict(state, floor_disk=tip))
+        old, begin = state["segments"][number], at_end if number == at_segment else 0
+        cuts = begins and begins[0] == number
+        content = old["cache"][: begins[1]] if cuts else old["cache"]
+        beyond = len(old["cache"]) > begin or (rewriting and number == at_segment)
+        if {"sync", "sync again", "in place"} & set(omit):
+            if cuts:
+                state = did("cut", changed(state, number, cache=content, dirty=len(content)))
+            if "in place" in omit and len(content) > begin:
+                state = did("written over", changed(state, number, dirty=begin, over=True))
+            now = state["segments"][number]
+            if now["dirty"] is not None and "sync" not in omit:
+                at = now["dirty"]
+                state = did("synced", changed(
+                    state, number, disk=now["disk"][:at].ljust(at, b"\0") + now["cache"][at:],
+                    dirty=None, over=False))
+        elif beyond or (number > at_segment and "empty segment" not in omit):
+            under_name = old["disk"] if old["name"] == "kept" else old["old"]
+            state = did("segment renamed", changed(
+                state, number, cache=content, disk=content, dirty=None, name="pending", old=under_name))
+            state = did("segment synced", directory_synced(state))
+    state = did("frontier renamed", dict(state, floor=dict(state["floor"], cache=tip, name="pending")))
+    did("frontier synced", directory_synced(state))
     return action, steps
+
+
+def create(state):
+    """What an explicit creation does where no finished store is. A store that
+    was not finished is moved aside, and a new one is built and renamed."""
+    built = store([b""], UNFINISHED, place="pending")
+    yield "renamed", built
+    yield "parent synced", dict(built, place="kept")
+    yield "frontier renamed", store([b""], EMPTY, floor_disk=UNFINISHED)
+    yield "frontier synced", store([b""], EMPTY)
 
 
 def recover_like_v1(state, omit=()):
@@ -243,8 +372,8 @@ def recover_like_v1(state, omit=()):
     past the end for a torn tail, cuts to the last commit and never looks at
     the frontier."""
     kept = []
-    for file in state["segments"]:
-        data, offset, end_of_commit = file["cache"] if file else b"", 0, 0
+    for old in state["segments"]:
+        data, offset, end_of_commit = old["cache"] if old else b"", 0, 0
         while offset + 24 <= len(data):
             end = offset + HEAD + int.from_bytes(data[offset + 16 : offset + 24], "little")
             if end > len(data):
@@ -256,7 +385,7 @@ def recover_like_v1(state, omit=()):
             if whole[4] == COMMIT:
                 end_of_commit = offset
         kept.append(data[:end_of_commit])
-    return "OPEN", [("cut", dict(state, segments=[segment(data) for data in kept]))]
+    return "OPEN", [("cut", dict(state, segments=[file(data) for data in kept]))]
 
 
 # The cases. Each is (name, store, acknowledged history, expected decision,
@@ -273,7 +402,7 @@ def refused(name, segments, floor, acknowledged):
 
 def one_transaction():
     """A is acknowledged. B is written, published and acknowledged."""
-    yield case("nothing-was-created", store([], b""), b"", "ABSENT")
+    yield case("nothing-was-created", NOTHING, b"", "ABSENT")
     yield case("empty-store", store([b""], EMPTY), b"", "OPEN")
     yield refused("files-without-frontier", [b""], b"", b"")
     yield refused("empty-store-of-another", [b""], frontier(0, 0, 0, ZERO, OTHER_STORE), b"")
@@ -283,17 +412,18 @@ def one_transaction():
         yield case(f"power-lost-after-{size}", store([A + B[:size]], AT_A), A, "SET-ASIDE", done)
         for disk in {0, size // 2}:
             yield case(f"process-died-after-{size}-disk-{disk}",
-                       store([segment(A + B[:size], A + B[:disk], T + disk)], AT_A),
+                       store([file(A + B[:size], A + B[:disk], T + disk)], AT_A),
                        A, "SET-ASIDE", done)
     for name, tail in (
         ("noise", b"noise"),
         ("zeros", bytes(100)),
+        ("damaged-mark", flip(B, 8 * 32)[:60]),
         ("damaged-start", flip(B, 70)[:100]),
-        ("another-store", transaction(2, last(A), 1, OTHER_STORE)[:100]),
-        ("another-parent", transaction(2, last(C), 1)[:70]),
-        ("another-transaction", record(FRAME, 3, last(A), 3, 0, 1)),
-        ("wrong-frame-first", record(FRAME, 3, last(A), 2, 1, 1)),
-        ("commit-without-frames", record(COMMIT, 3, last(A), 2, 0, 1)),
+        ("another-store", transaction(2, link(A), 1, OTHER_STORE)[:100]),
+        ("another-parent", transaction(2, link(C), 1)[:70]),
+        ("another-transaction", record(FRAME, 3, link(A), 3, 0, 1)),
+        ("wrong-frame-first", record(FRAME, 3, link(A), 2, 1, 1)),
+        ("commit-without-frames", record(COMMIT, 3, link(A), 2, 0, 1)),
         ("damaged-frame", flip(B[:R], 8 * 90)),
         ("damaged-frame-then-more", flip(B, 8 * 90)[: 2 * R]),
         ("frame-missing", B[R : 2 * R]),
@@ -301,10 +431,10 @@ def one_transaction():
     ):
         yield refused(f"tail-{name}", [A + tail], AT_A, A)
     for name, wrong in (
-        ("other-parent", transaction(2, last(C), 1)),
-        ("other-store", transaction(2, last(A), 1, OTHER_STORE)),
+        ("other-parent", transaction(2, link(C), 1)),
+        ("other-store", transaction(2, link(A), 1, OTHER_STORE)),
         ("frame-dropped", B[:R] + B[2 * R :]),
-        ("count-wrong", B[: 2 * R] + record(COMMIT, 5, h(B[R : 2 * R]), 2, 3, 1)),
+        ("count-wrong", B[: 2 * R] + record(COMMIT, 5, link(B[: 2 * R]), 2, 3, 1)),
     ):
         yield refused(f"successor-{name}", [A + wrong], AT_A, A)
 
@@ -312,7 +442,7 @@ def one_transaction():
 def loss_after_acknowledgement():
     """B, or B and then C in a second segment, are acknowledged. Then storage
     loses or changes something."""
-    at_c = frontier(3, 1, T, last(C))
+    at_c = frontier(3, 1, T, link(C))
     for size in range(T):
         yield refused(f"loss-{size}", [A + B[:size]], AT_B, A + B)
         yield refused(f"last-cut-{size}", [A + B, C[:size]], at_c, A + B + C)
@@ -324,7 +454,7 @@ def loss_after_acknowledgement():
             yield refused(f"{name}-length-{bit}", [bad], AT_B, A + B)
             yield refused(f"unpublished-{name}-length-{bit}", [bad], AT_A, A)
             yield refused(f"first-{name}-length-{bit}", [bad, C], at_c, A + B + C)
-    other = transaction(2, last(A), 0)
+    other = transaction(2, link(A), 1, content=1)
     for name, segments, floor, history in (
         ("damaged-first", [flip(A, 64) + B], AT_B, A + B),
         ("damaged-digest", [A + flip(B, 8 * T - 1)], AT_B, A + B),
@@ -332,8 +462,8 @@ def loss_after_acknowledgement():
         ("damaged-frontier", [A + B], flip(AT_B, 90), A + B),
         # Whole and consistent, but not the history the frontier names.
         ("other-history", [A + other], AT_B, A + B),
-        ("other-place", [A + B], frontier(2, 0, T, last(B)), A + B),
-        ("other-store-frontier", [A + B], frontier(2, 0, 2 * T, last(B), OTHER_STORE), A + B),
+        ("other-place", [A + B], frontier(2, 0, T, link(B)), A + B),
+        ("other-store-frontier", [A + B], frontier(2, 0, 2 * T, link(B), OTHER_STORE), A + B),
         ("segment-missing", [None, C], at_c, A + B + C),
         ("last-segment-missing", [A + B], at_c, A + B + C),
         ("segment-emptied", [b"", C], at_c, A + B + C),
@@ -352,6 +482,28 @@ def loss_after_acknowledgement():
                store([A], AT_A, [B[:9], B[: R + 7]]))
     yield case("set-aside-the-same", store([A + B[:9]], AT_A, [B[:9]]), A, "SET-ASIDE",
                store([A], AT_A, [B[:9]]))
+    # The copy is there, and its name may not be on the disk.
+    for name in ("pending", "failed"):
+        yield case(f"set-aside-copy-{name}", store([A + B[:9]], AT_A, [[B[:9], name]]), A,
+                   "SET-ASIDE", store([A], AT_A, [B[:9]]))
+
+
+def creation():
+    """A stop after each step of creating a store, before anything is stored."""
+    empty = store([b""], EMPTY)
+    for name, place in (("renamed", "pending"), ("parent-sync-failed", "failed"), ("parent-synced", "kept")):
+        yield case(name, store([b""], UNFINISHED, place=place), b"", "UNFINISHED")
+    for name in ("pending", "failed"):
+        yield case(f"finishing-{name}", store([b""], EMPTY, (), UNFINISHED, name), b"", "OPEN", empty)
+    yield refused("unfinished-with-history", [A], UNFINISHED, A)
+    yield refused("unfinished-of-another", [b""], frontier(0, 0, 0, ZERO, OTHER_STORE, CREATING), b"")
+    # The renamed segment without the tail is read, and is not on the disk.
+    for name in ("pending", "failed"):
+        torn = file(A, A, None, name, A + B[:9])
+        yield case(f"rewriting-{name}", store([torn], in_phase(AT_A, REWRITING), [B[:9]]), A,
+                   "OPEN", store([A], AT_A, [B[:9]]))
+    # Someone moved a finished store to its place, and did not sync that.
+    yield case("moved-by-hand", store([A], AT_A, place="pending"), A, "OPEN", store([A], AT_A))
 
 
 # What can happen while B, or B and C, are written. A program is a list of
@@ -359,117 +511,155 @@ def loss_after_acknowledgement():
 # fails, or by a power loss, after which every effect that no later step has
 # synced may or may not be there.
 
-SINGLE = "B@0 sync:0 temp sync:temp rename sync:dir ack".split()
-ONE_SEGMENT = "B@0 C@0 sync:0 temp sync:temp rename sync:dir ack".split()
-ROTATED = "B@0 sync:0 create:1 sync:dir C@1 sync:1 temp sync:temp rename sync:dir ack".split()
-CUTS = (0, 1, HEAD, R, 2 * R + 5, T - 1, T)
+PUBLISH = "temp sync:temp rename sync:dir ack"
+SINGLE = f"B@0 sync:0 {PUBLISH}".split()
+ONE_SEGMENT = f"B@0 C@0 sync:0 {PUBLISH}".split()
+ROTATED = f"B@0 sync:0 create:1 sync:dir C@1 sync:1 {PUBLISH}".split()
+NEW_SEGMENT = f"create:1 sync:dir B@1 sync:1 {PUBLISH} C@1 sync:1 {PUBLISH}".split()
+CUTS = (0, 1, 40, HEAD, R, 2 * R + 5, T - 1, T)
+
+
+def replay(program):
+    """What is written, durable and acknowledged after these steps."""
+    now = {"chunks": [[A, 0, True]], "names": {0: "kept"}, "floor": 1, "floor_disk": 1,
+           "temp": True, "count": 1, "acknowledged": 1}
+    for step in program:
+        what, _, where = step.replace("@", ":").partition(":")
+        if what in "BC":
+            mark = now["floor"]
+            data = B if what == "B" else C if mark == 2 else C_GROUPED
+            now["chunks"].append([data, int(where), False])
+        elif what == "create":
+            now["names"][int(where)] = "pending"
+        elif step == "sync:dir":
+            now["names"] = dict.fromkeys(now["names"], "kept")
+            now["floor_disk"] = now["floor"]
+        elif step == "sync:temp":
+            now["temp"] = True
+        elif what == "sync":
+            now["chunks"] = [[d, s, kept or s == int(where)] for d, s, kept in now["chunks"]]
+        elif what == "temp":
+            now.update(temp=False, count=len(now["chunks"]))
+        elif what == "rename":
+            now["floor"] = now["count"]
+        else:
+            now["acknowledged"] = len(now["chunks"])
+    return now
+
+
+def layout(chunks, sizes, segments):
+    """The segments, if of each chunk only the first bytes are there. A file
+    has one length, so what is missing in front of later bytes reads as zeros."""
+    files = []
+    for number in range(segments):
+        data = b""
+        for (chunk, where, _), size in zip(chunks, sizes):
+            if where == number and size:
+                begin = sum(T for c, w, _ in chunks[: [c[0] for c in chunks].index(chunk)] if w == number)
+                data = data.ljust(begin, b"\0") + chunk[:size]
+        files.append(data)
+    return files
+
+
+def tip_of(chunks, count):
+    chunk, where, _ = chunks[count - 1]
+    end = T * sum(w == where for _, w, _ in chunks[:count])
+    return frontier(count, where, end, link(chunk))
+
+
+def decided(chunks, sizes, segments, floor):
+    """The decision and the store after it, from what is there of each chunk."""
+    whole = next((i for i, size in enumerate(sizes) if size < T), len(sizes))
+    rest = sizes[whole:]
+    unfinished = bool(rest and rest[0])
+    behind = any(rest[1:]) or (unfinished and chunks[whole][1] < segments - 1)
+    if whole < floor or behind:
+        return "REFUSE", None
+    after = store(layout(chunks, [T] * whole + [0] * len(rest), segments), tip_of(chunks, whole),
+                  [chunks[whole][0][: rest[0]]] if unfinished else [])
+    return "SET-ASIDE" if unfinished else "RECONCILE" if whole > floor else "OPEN", after
 
 
 def stops(program, prefix=False):
     """Every store a stop can leave. With `prefix`, a power loss keeps of the
     bytes appended to a segment only a first part."""
-    rotated, grouped = "create:1" in program, any(s.startswith("C@") for s in program)
-    if grouped:
-        tip = frontier(3, 1, T, last(C_GROUPED)) if rotated else frontier(3, 0, 3 * T, last(C_GROUPED))
-    else:
-        tip = AT_B
-    everything = A + B + (C_GROUPED if grouped else b"")
-    second = "C@1" if rotated else "C@0"
-    second_sync = "sync:1" if rotated else "sync:0"
     seen = set()
 
     def new(state, acknowledged):
-        key = json.dumps([shown(state), len(acknowledged)])
+        key = json.dumps([shown(state), acknowledged])
         return key not in seen and not seen.add(key)
 
-    def logs(b, c, there):
-        if rotated:
-            return [A + B[:b]] + ([C_GROUPED[:c]] if there else [])
-        # A file has one length. Bytes of B that did not survive in front of
-        # surviving bytes of C read as zeros.
-        return [A + (B[:b] + bytes(T - b) + C_GROUPED[:c] if c else B[:b])]
-
-    def recovered(b, c, floor, aside=()):
-        """The store after recovery, from what of B and C is there."""
-        kept_c = grouped and c == T
-        files = logs(T if b == T else 0, T if kept_c else 0, rotated and c is not None)
-        ends = {True: tip, False: AT_B if b == T else AT_A}[kept_c or (b == T and not grouped)]
-        return store(files, max(floor, ends, key=lambda f: f[0]), aside)
-
     for stopped in range(len(program) + 1):
-        done, step = program[:stopped], program[stopped - 1] if stopped else "start"
+        now = replay(program[:stopped])
+        chunks, names, upcoming = now["chunks"], now["names"], ([*program, ""])[stopped]
+        label = f"{stopped}-{program[stopped - 1] if stopped else 'start'}"
+        acknowledged = b"".join(c[0] for c in chunks[: now["acknowledged"]])
+        full, unsynced = [T] * len(chunks), [i for i, c in enumerate(chunks) if not c[2]]
+        floors = {n: tip_of(chunks, n) for n in {now["floor"], now["floor_disk"]}}
+        action, after = decided(chunks, full, len(names), now["floor"])
 
-        def synced(name, sync):
-            return name in done and sync in done[done.index(name) :]
-
-        acknowledged = everything if "ack" in done else A
-        renamed, there = "rename" in done, "create:1" in done
-        floor_durable = synced("rename", "sync:dir")
-
-        # The process dies. Everything written is in the cache.
-        b, c = T * ("B@0" in done), T * (second in done)
-        upcoming = program[stopped] if stopped < len(program) else ""
-        for ending in ("died", "sync-failed") if upcoming in ("sync:0", "sync:1") else ("died",):
-            for part in (0, R, T - 1):
-                files = [segment(data) for data in logs(b, c, there)]
-                if b and not synced("B@0", "sync:0"):
-                    files[0].update(disk=A + B[:part], dirty=T)
-                if rotated and c and not synced("C@1", "sync:1"):
-                    files[1].update(disk=C_GROUPED[:part], dirty=0)
-                if ending == "sync-failed":
-                    files[int(upcoming[-1])]["dirty"] = None
-                if there and not synced("create:1", "sync:dir"):
-                    files[1]["entry"] = False
-                floor = tip if renamed else AT_A
-                state = store(files, floor, (), tip if floor_durable else AT_A)
-                if new(state, acknowledged):
-                    yield case(f"{stopped}-{step}-{ending}-{part}", state, acknowledged,
-                               "OPEN" if renamed or not b else "RECONCILE",
-                               recovered(b, c if there or not rotated else None, floor))
+        # The process dies, after a step or because its next sync failed. All
+        # it wrote can be read. Of the first unsynced transaction, some part
+        # is on the disk, or one with a gap if the sync failed.
+        endings = [("died", part) for part in (0, R, T - 1)]
+        if upcoming.startswith("sync:") and upcoming != "sync:temp":
+            endings += [("sync-failed", part) for part in (0, R, T - 1)]
+            if unsynced and upcoming != "sync:dir":
+                endings.append(("sync-failed", "gap"))
+        for ending, part in endings:
+            failed = ending == "sync-failed"
+            files = []
+            for number, name in names.items():
+                mine = [i for i in unsynced if chunks[i][1] == number]
+                cache = layout(chunks, full, len(names))[number]
+                synced = layout(chunks, [T * c[2] for c in chunks], len(names))[number]
+                if mine:
+                    data = chunks[mine[0]][0]
+                    synced += bytes(R) + data[R:] if part == "gap" else data[:part]
+                lost = failed and upcoming == f"sync:{number}"
+                name = "failed" if failed and upcoming == "sync:dir" and name == "pending" else name
+                files.append(file(cache, synced, len(cache) - T * len(mine) if mine and not lost else None, name))
+            floor_name = "kept" if now["floor"] == now["floor_disk"] else (
+                "failed" if failed and upcoming == "sync:dir" else "pending")
+            state = store(files, floors[now["floor"]], (), floors[now["floor_disk"]], floor_name)
+            if new(state, now["acknowledged"]):
+                yield case(f"{label}-{ending}-{part}", state, acknowledged, action, after)
+            if part == "gap":
+                torn = store([f["disk"] for f in files], floors[now["floor"]])
+                if new(torn, now["acknowledged"]):
+                    yield case(f"{label}-power-lost-{part}", torn, acknowledged, "REFUSE")
 
         # The power is lost.
-        def survives(name, sync):
-            if name not in done:
-                return (False,)
-            return (True,) if synced(name, sync) else (False, True)
-
-        def sizes(name, sync):
-            if name not in done:
-                return (0,)
-            return (T,) if synced(name, sync) else CUTS
-
-        temp_sizes = (0,) if "temp" not in done else (96,) if "sync:temp" in done else (0, 40, 96)
-        for b, c, there, temp, moved_over in product(
-            sizes("B@0", "sync:0"), sizes(second, second_sync), survives("create:1", "sync:dir"),
-            temp_sizes, survives("rename", "sync:dir"),
-        ):
-            if rotated and c and not there or prefix and not rotated and c and b < T:
+        sizes = [(T,) if c[2] else CUTS for c in chunks]
+        entries = [(True,) if name == "kept" else (False, True) for name in names.values()]
+        moved_over = sorted({now["floor"], now["floor_disk"]})
+        for sizes_now, there, floor in product(product(*sizes), product(*entries), moved_over):
+            segments = sum(there)
+            if any(size and c[1] >= segments for c, size in zip(chunks, sizes_now)):
                 continue
-            floor = tip[:temp] if moved_over else AT_A
-            state = store(logs(b, c, there), floor)
-            if not new(state, acknowledged):
+            if prefix and any(a < T and b for a, b in zip(sizes_now, sizes_now[1:])):
                 continue
-            aside = ()
-            if len(floor) < 96:
-                action = "REFUSE"
-            elif moved_over:
-                action = "OPEN" if b == T and c == T * grouped else "REFUSE"
-            elif (c or there) and b < T:
-                action = "REFUSE"  # something behind a gap
-            elif b % T or c % T:
-                action, aside = "SET-ASIDE", [C_GROUPED[:c] if c else B[:b]]
-            else:
-                action = "RECONCILE" if b else "OPEN"
-            after = None if action == "REFUSE" else recovered(
-                b, c if there or not rotated else None, floor, aside)
-            yield case(f"{stopped}-{step}-power-{b}-{c}-{int(there)}-{len(floor)}-{int(moved_over)}",
-                       state, acknowledged, action, after)
+            torn_floor = floor == now["count"] == now["floor"] and not now["temp"]
+            for length in (0, 40, FLOOR) if torn_floor else (FLOOR,):
+                state = store(layout(chunks, sizes_now, segments), floors[floor][:length])
+                if not new(state, now["acknowledged"]):
+                    continue
+                action, after = decided(chunks, sizes_now, segments, floor)
+                if length < FLOOR:
+                    action, after = "REFUSE", None
+                parts = "-".join(map(str, sizes_now[1:]))
+                yield case(f"{label}-power-{parts}-{segments}-{floor}-{length}", state,
+                           acknowledged, action, after)
+
+
+PROGRAMS = {"single": SINGLE, "group": ONE_SEGMENT, "rotated": ROTATED, "new-segment": NEW_SEGMENT}
 
 
 def cases():
     yield from one_transaction()
     yield from loss_after_acknowledgement()
-    for label, program in (("single", SINGLE), ("group", ONE_SEGMENT), ("rotated", ROTATED)):
+    yield from creation()
+    for label, program in PROGRAMS.items():
         for name, *rest in stops(program):
             yield (f"{label}-{name}", *rest)
 
@@ -478,39 +668,66 @@ def cases():
 
 
 def shown(state):
+    floor = state["floor"]
     return {
-        "segments": [s and [s["cache"].hex(), s["disk"].hex(), s["dirty"], s["entry"]]
-                     for s in state["segments"]],
-        "floor": [state["floor"].hex(), state["floor_disk"].hex()],
-        "aside": [a.hex() for a in state["aside"]],
+        "segments": [f and [f["cache"].hex(), f["disk"].hex(), f["dirty"], f["name"], f["old"] and f["old"].hex()]
+                     for f in state["segments"]],
+        "floor": [floor["cache"].hex(), floor["disk"].hex(), floor["name"]],
+        "aside": [[a.hex(), name] for a, name in state["aside"]],
+        "place": state["place"],
     }
 
 
+def read(view):
+    """What a process reads of a store that was shown."""
+    return [f and f[0] for f in view["segments"]], view["floor"][0], [a for a, _ in view["aside"]]
+
+
 def log_of(state):
-    return "".join(s["cache"].hex() for s in state["segments"] if s)
+    return "".join(f["cache"].hex() for f in state["segments"] if f)
+
+
+def broken_off(state):
+    """The store as the next process can find it, if this one stops here."""
+    yield state
+    if failed := sync_failed(state):
+        yield failed
+    yield from power_losses(state)
+
+
+NO_STORE = ("ABSENT", "UNFINISHED")
+CLOSED = ("REFUSE", *NO_STORE)
 
 
 def observe(recovery, omit=()):
     """Runs a recovery on every case, again on what it left, again after a
-    power loss, and again after an interruption at each of its steps."""
+    power loss, and again after an interruption at each of its steps. Where
+    there is no store, it also creates one and interrupts that."""
     rows = []
     for name, state, acknowledged, _, _ in cases():
         action, steps = recovery(state, omit)
         after = steps[-1][1]
         again, more = recovery(after, omit)
-        interrupted = []
+        interrupted, runs = {}, 0
         for step, reached in steps[:-1]:
-            for how, image in (("died", reached), ("power", power_loss(reached)),
-                               ("power, all survived", power_loss(reached, True))):
+            for image in broken_off(reached):
                 second, last_steps = recovery(image, omit)
                 end = last_steps[-1][1]
-                interrupted.append([step, how, second, log_of(end), [a.hex() for a in end["aside"]]])
+                lasting = [shown(i) for i in power_losses(end)] == [shown(end)]
+                outcome = [second, log_of(end), [a.hex() for a, _ in end["aside"]], lasting]
+                interrupted[json.dumps(outcome)] = outcome
+                runs += 1
+        created = []
+        if action in NO_STORE:
+            for step, reached in create(state):
+                created.append([step, sorted({recovery(i, omit)[0] for i in broken_off(reached)}),
+                                [shown(i) for i in power_losses(reached)]])
         rows.append({
             "case": name, "acknowledged": acknowledged.hex(), "before": shown(state),
             "action": action, "after": shown(after),
             "again": again, "after_again": shown(more[-1][1]),
-            "after_power_loss": shown(power_loss(after)) if action not in ("REFUSE", "ABSENT") else None,
-            "interrupted": interrupted,
+            "after_power_loss": [] if action in CLOSED else [shown(i) for i in power_losses(after)],
+            "interrupted": list(interrupted.values()), "runs": runs, "created": created,
         })
     return rows
 
@@ -528,31 +745,38 @@ def adapt(rows, subject=None):
     for row in rows:
         state, acknowledged, action, after = expected[row["case"]]
         history, end = acknowledged.hex(), shown(after)
-        opened = row["action"] not in ("REFUSE", "ABSENT")
+        opened = row["action"] not in CLOSED
         laws["placement"] &= (row["before"], row["acknowledged"]) == (shown(state), history)
         laws["classification"] &= row["action"] == action
         # What a process reads afterwards, and what is set aside.
-        for seen in (row["after"], row["after_again"]):
-            laws["preservation"] &= seen["aside"] == end["aside"] and (
-                [s and s[0] for s in seen["segments"]] == [s and s[0] for s in end["segments"]]
-                and seen["floor"][0] == end["floor"][0])
-        laws["repeat"] &= row["again"] == (action if action in ("REFUSE", "ABSENT") else "OPEN")
+        laws["preservation"] &= read(row["after"]) == read(row["after_again"]) == read(end)
+        laws["repeat"] &= row["again"] == (action if action in CLOSED else "OPEN")
         if opened:
-            laws["ack-floor"] &= "".join(s[0] for s in row["after"]["segments"] if s).startswith(history)
+            laws["ack-floor"] &= "".join(f[0] for f in row["after"]["segments"] if f).startswith(history)
             # What was shown as settled is still there after a power loss.
-            laws["durability"] &= row["after_power_loss"] == end
+            laws["durability"] &= row["after_power_loss"] == [end]
         # A second failure during the recovery refuses nothing, loses nothing
         # that was acknowledged, invents nothing, and drops no tail that was
-        # on the disk.
-        tails = [a for a in end["aside"] if any(s and s[1].endswith(a) for s in row["before"]["segments"])]
-        for _, _, second, log, aside in row["interrupted"]:
+        # on the disk. If a failed sync had left a gap on the disk, a power
+        # loss before the segment was written again ends in a refusal.
+        tails = [a for a, _ in end["aside"] if any(f and f[1].endswith(a) for f in row["before"]["segments"])]
+        for second, log, aside, lasting in row["interrupted"]:
+            if second == "REFUSE" and row["case"].endswith("-gap"):
+                continue
+            if second == "UNFINISHED" and row["before"]["floor"][1] == UNFINISHED.hex():
+                continue  # its creation was not finished on the disk
             laws["interruption"] &= (
-                second not in ("REFUSE", "ABSENT") and log.startswith(history)
+                second not in CLOSED and lasting and log.startswith(history)
                 and log_of(after).startswith(log) and all(a in aside for a in tails))
+        # A creation that stops leaves no store, or an empty one.
+        for step, decisions, _ in row["created"]:
+            laws["interruption"] &= set(decisions) <= {*NO_STORE, "OPEN"}
+        if row["created"]:
+            laws["durability"] &= row["created"][-1][2] == [shown(store([b""], EMPTY))]
     head = sha256(raw(rows)).hexdigest()
     identity = {
         "repository": "flyingrobots/echo", "pull_request": "synthetic", "target": "wal-v2",
-        "base": "plan-4", "head": head, "integration": "model-4",
+        "base": "plan-5", "head": head, "integration": "model-5",
     }
     return {
         "schema": "axio.m0.2.input/1",
@@ -562,7 +786,7 @@ def adapt(rows, subject=None):
             "trusted_producers": {law: ["adapter"] for law in laws}, "trusted_grant_issuers": [],
         },
         "policy": {
-            "id": "wal-model-4", "semantics": "baseline", "required": list(laws),
+            "id": "wal-model-5", "semantics": "baseline", "required": list(laws),
             "dependencies": [], "exception_allowed": [],
         },
         "grant": None,
@@ -586,15 +810,20 @@ def fails(*laws):
 
 def wrong_recoveries():
     """Recoveries that lack one rule, run on every case."""
-    yield "refuses-whole-frames", recover, ("whole frames",), fails(
-        "classification", "preservation", "repeat", "interruption")
-    yield "publishes-without-a-sync", recover, ("sync",), fails("durability")
-    yield "trusts-a-second-sync", recover, ("rewrite",), fails("durability")
+    decides = ("classification", "preservation", "repeat")
+    yield "refuses-whole-frames", recover, ("whole frames",), fails(*decides, "interruption")
+    yield "publishes-without-a-sync", recover, ("sync",), fails("durability", "interruption")
+    yield "syncs-and-does-not-write-again", recover, ("sync again",), fails("durability", "interruption")
+    yield "writes-again-in-place", recover, ("in place",), fails("durability", "interruption")
+    yield "skips-an-empty-segment", recover, ("empty segment",), fails("durability", "interruption")
+    yield "does-not-say-that-it-rewrites", recover, ("say so",), fails("interruption")
+    yield "opens-an-unfinished-store", recover, ("unfinished",), fails(
+        *decides, "durability", "interruption")
+    yield "does-not-sync-the-parent", recover, ("parent",), fails("durability", "interruption")
     yield "cuts-without-a-copy", recover, ("copy",), fails("preservation", "durability", "interruption")
-    yield "ignores-the-mark", recover, ("mark",), fails(
-        "classification", "preservation", "repeat", "durability")
-    yield "like-v1", recover_like_v1, (), fails(
-        "classification", "preservation", "ack-floor", "repeat", "durability")
+    yield "trusts-a-copy-it-finds", recover, ("copy again",), fails("durability", "interruption")
+    yield "ignores-the-mark", recover, ("mark",), fails(*decides, "durability")
+    yield "like-v1", recover_like_v1, (), fails(*decides, "ack-floor", "durability")
 
 
 def edited(rows, name, **changes):
@@ -607,14 +836,14 @@ def wrong_evidence(rows):
     """Correct runs whose evidence was changed in one place."""
     by_name = {row["case"]: row for row in rows}
     damaged, torn = by_name["commit-length-0"], by_name["power-lost-after-1"]
-    cut = dict(damaged["before"], segments=[[A.hex(), A.hex(), None, True]])
-    lowered = dict(damaged["before"], floor=[AT_A.hex()] * 2)
+    cut = dict(damaged["before"], segments=[[A.hex(), A.hex(), None, "kept", None]])
+    lowered = dict(damaged["before"], floor=[AT_A.hex(), AT_A.hex(), "kept"])
     yield "removed-case", adapt(rows[:-1]), fails("inventory")
     yield "repeated-case", adapt([*rows, rows[-1]]), fails("inventory")
     yield ("opened-unfinished-tail", adapt(edited(rows, "power-lost-after-1", action="OPEN")),
            fails("classification"))
     yield ("opened-without-acknowledged-commit", adapt(edited(
-        rows, "loss-0", action="OPEN", after_power_loss=by_name["loss-0"]["before"])),
+        rows, "loss-0", action="OPEN", after_power_loss=[by_name["loss-0"]["before"]])),
         fails("classification", "ack-floor"))
     yield ("refused-healthy-log", adapt(edited(rows, "single-7-ack-died-0", action="REFUSE")),
            fails("classification"))
@@ -653,9 +882,11 @@ def judge(name, bundle, expected):
 
 def order_faults(program, prefix=False):
     refusals = uncovered = 0
-    for _, state, acknowledged, _, _ in stops(program, prefix):
+    for name, state, acknowledged, _, _ in stops(program, prefix):
+        if name.endswith("-gap"):
+            continue  # needs a failed sync, not only a stop
         refusals += inspect(state)[0] == "REFUSE"
-        uncovered += int.from_bytes(state["floor_disk"][:8], "little") * T < len(acknowledged)
+        uncovered += int.from_bytes(state["floor"]["disk"][8:16], "little") * T < len(acknowledged)
     return refusals, uncovered
 
 
@@ -679,11 +910,28 @@ ORDERS = {
     "rotated, acknowledged before the frontier": (moved(ROTATED, "ack", "temp"), False, True),
 }
 
-# What recovery cannot see. Both open, and both have lost an acknowledged B.
+# What recovery cannot see. A, B and C were acknowledged one after the other,
+# the frontier went back to A, and the log ends early. For each length of the
+# log: the decision, and how many acknowledged commits are gone.
+
+
+def limits():
+    found = {}
+    for size in range(T, 3 * T + 1):
+        action, steps = recover(store([(A + B + C)[:size]], AT_A))
+        lost = 0 if action == "REFUSE" else 3 - len(log_of(steps[-1][1])) // (2 * T)
+        found.setdefault((action, lost), []).append(size - T)
+    return {key: (sizes[0], sizes[-1], len(sizes)) for key, sizes in found.items()}
+
+
 LIMITS = {
-    "log and frontier went back together": (store([A], AT_A), "OPEN"),
-    "only the frontier went back, and the last transaction is torn":
-        (store([A + B[: T - 1]], AT_A), "SET-ASIDE"),
+    # Cut at the border of a transaction: no copy and no report.
+    ("OPEN", 2): (0, 0, 1),
+    ("SET-ASIDE", 2): (1, T - 1, T - 1),
+    ("RECONCILE", 1): (T, T, 1),
+    # C is torn before its mark can be read.
+    ("SET-ASIDE", 1): (T + 1, T + 39, 39),
+    ("REFUSE", 0): (T + 40, 2 * T, T - 39),
 }
 
 
@@ -720,7 +968,7 @@ def main(argv):
     for row in rows:
         counts[row["action"]] = counts.get(row["action"], 0) + 1
     stores = len({json.dumps(row["before"]) for row in rows})
-    interruptions = sum(len(row["interrupted"]) for row in rows)
+    interruptions = sum(row["runs"] for row in rows)
     files["observations.json"] = canonicalize_bytes({
         "cases": len(rows), "distinct_stores": stores, "interruptions": interruptions,
         "decisions": counts, "sha256": sha256(raw(rows)).hexdigest()})
@@ -730,10 +978,10 @@ def main(argv):
         print(f"order: {name}: {refusals} refused after a stop alone, {uncovered} acknowledged without a frontier")
         if [bool(refusals), bool(uncovered)] != expected:
             raise SystemExit(f"{name}: expected {expected}")
-    for name, (state, action) in LIMITS.items():
-        if inspect(state)[0] != action:
-            raise SystemExit(f"the limit changed: {name}")
-        print(f"limit: {name}: {action}")
+    if limits() != LIMITS:
+        raise SystemExit(f"the limits changed: {limits()}")
+    for (action, lost), (first, final, _) in LIMITS.items():
+        print(f"limit: frontier back at A, {first} to {final} bytes after it: {action}, {lost} acknowledged lost")
     for name, content in files.items():
         path = HERE / "evidence" / name
         if argv == ["write"]:

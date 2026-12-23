@@ -131,9 +131,21 @@ pub enum GrantedNodePresence {
         /// does not exist is absent, and a creation of it is obstructed with
         /// `FootprintViolation`.
         ///
-        /// It names the frontier's commit and state root, which are digests
-        /// over more than this node. So a host does better to keep it and to
-        /// hand out a token for it than to hand it to a caller.
+        /// A host MUST NOT pass it on to a caller, nor print it where one can
+        /// read it. It shows more than the absence, by its accessors and in
+        /// its `Debug` output, which this type's own includes:
+        ///
+        /// - The commit ID and the state root are digests over content the
+        ///   grant does not cover. Equal states give an equal basis, and other
+        ///   bytes in one uncovered node can give another. So a caller could
+        ///   check a guess of that content, which is what a present node gets
+        ///   no basis for.
+        /// - The worldline tick shows how often the worldline advanced, and
+        ///   the global tick of the last commit shows activity of the whole
+        ///   host, on other worldlines too.
+        ///
+        /// A host keeps the basis, and gives its caller a token from which
+        /// none of this can be read or checked.
         creation_basis: EchoOperationEvaluationBasisV1,
     },
 }

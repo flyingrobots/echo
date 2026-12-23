@@ -607,7 +607,7 @@ jobs:
             - name: cargo test (trusted host loop and WAL fault injection)
               if: matrix.part == 'host'
               run: |
-                  cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime,host_test --test trusted_runtime_host_loop_tests
+                  cargo test -p warp-core --features native_rule_bootstrap,trusted_runtime,host_test --lib --test trusted_runtime_host_loop_tests
                   cargo test -p warp-core --features host_test --test causal_wal_hardening_tests
             - name: cargo test (benchmark scene fixtures)
               if: matrix.part == 'trusted'

@@ -39,8 +39,8 @@ use warp_core::causal_wal::{
     ShadowReplayMismatch, SubmissionAcceptanceRecord, SubmissionRetryPosture, TickReceiptRecord,
     WalAppendAuthority, WalBuildError, WalCommittedTransaction, WalCrashpointBoundary,
     WalCrashpointExecution, WalDoctorPosture, WalDoctorReport, WalDurabilityMode, WalManifest,
-    WalReceiptCorrelationRecord, WalRecordKind, WalRecoveryError, WalReplayError, WalSegmentId,
-    WalSegmentIdError, WalSegmentPlacementKind, WalSegmentPlacementPolicy,
+    WalReceiptCorrelationRecord, WalRecordKind, WalRecoveryError, WalReplayError, WalSegmentDamage,
+    WalSegmentId, WalSegmentIdError, WalSegmentPlacementKind, WalSegmentPlacementPolicy,
     WalSegmentPlacementPolicyError, WalStoreError, WalStorePort, WalTickDecision,
     WalTransactionBuilder, WalTransactionId, WalTransactionKind, WalValidationError, WriterEpochId,
     WriterEpochRequest,
@@ -654,6 +654,9 @@ fn wal_recovery_golden_corrupt_digest() {
         "fixture should contain at least one disk record"
     );
     let last_index = bytes.len() - 1;
+    // The last record is a commit: 220 bytes behind a header of 17, and a
+    // digest of 32.
+    let last_record = bytes.len() as u64 - (17 + 220 + 32);
     bytes[last_index] ^= 0x55;
     fixture.replace_segment_bytes(&bytes);
 
@@ -664,7 +667,11 @@ fn wal_recovery_golden_corrupt_digest() {
 
     assert!(matches!(
         error,
-        WalRecoveryError::Store(WalStoreError::SegmentRecordDigestMismatch)
+        WalRecoveryError::Store(WalStoreError::DamagedSegment {
+            segment_id,
+            offset,
+            damage: WalSegmentDamage::RecordDigestMismatch,
+        }) if segment_id == WalSegmentId::from_raw(1) && offset == last_record
     ));
 }
 
@@ -683,7 +690,11 @@ fn wal_recovery_golden_bad_magic() {
 
     assert!(matches!(
         error,
-        WalRecoveryError::Store(WalStoreError::SegmentRecordDigestMismatch)
+        WalRecoveryError::Store(WalStoreError::DamagedSegment {
+            segment_id,
+            offset: 0,
+            damage: WalSegmentDamage::RecordMagicMismatch,
+        }) if segment_id == WalSegmentId::from_raw(1)
     ));
 }
 
@@ -699,7 +710,11 @@ fn wal_recovery_golden_unknown_record_kind() {
 
     assert!(matches!(
         error,
-        WalRecoveryError::Store(WalStoreError::UnknownDiskRecordKind(99))
+        WalRecoveryError::Store(WalStoreError::DamagedSegment {
+            segment_id,
+            offset: 0,
+            damage: WalSegmentDamage::UnknownRecordKind(99),
+        }) if segment_id == WalSegmentId::from_raw(1)
     ));
 }
 
@@ -717,7 +732,8 @@ fn torn_segment_header_reports_tail() {
 #[test]
 fn torn_segment_payload_reports_tail() {
     let fixture = WalHardeningFixture::new("segment-torn-payload");
-    write_torn_disk_record(&fixture.segment_path(), 1, 64, b"partial-payload");
+    // The shortest frame is 279 bytes long.
+    write_torn_disk_record(&fixture.segment_path(), 1, 279, b"partial-payload");
 
     let report = must_ok(fixture.recover_read_only());
 
@@ -727,13 +743,47 @@ fn torn_segment_payload_reports_tail() {
 
 #[test]
 fn torn_segment_digest_reports_tail() {
-    let fixture = WalHardeningFixture::new("segment-torn-digest");
-    write_torn_disk_record(&fixture.segment_path(), 99, 0, &[]);
+    let mut fixture = WalHardeningFixture::new("segment-torn-digest");
+    fixture.append_uncommitted_submission_frame("torn-digest", Lsn::from_raw(0));
+    fixture.truncate_segment(fixture.segment_len() - 32);
 
     let report = must_ok(fixture.recover_read_only());
 
     assert_eq!(report.tail_posture, RecoveryTailPosture::WouldTruncateAll);
     assert!(report.transactions.is_empty());
+}
+
+/// No writer writes a frame of 64 bytes, or a record of kind 99. A write that
+/// stopped early leaves neither.
+#[test]
+fn an_incomplete_record_no_writer_starts_is_refused() {
+    let fixture = WalHardeningFixture::new("segment-impossible-record");
+    for (kind, length, payload, damage) in [
+        (
+            1,
+            64,
+            &b"partial-payload"[..],
+            WalSegmentDamage::ImpossibleRecordLength {
+                kind: 1,
+                length: 64,
+            },
+        ),
+        (99, 0, &[], WalSegmentDamage::UnknownRecordKind(99)),
+    ] {
+        write_torn_disk_record(&fixture.segment_path(), kind, length, payload);
+        let error = must_err(
+            fixture.recover_read_only(),
+            "an impossible record should block recovery",
+        );
+        assert_eq!(
+            error,
+            WalRecoveryError::Store(WalStoreError::DamagedSegment {
+                segment_id: WalSegmentId::from_raw(1),
+                offset: 0,
+                damage,
+            })
+        );
+    }
 }
 
 #[test]

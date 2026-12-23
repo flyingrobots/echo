@@ -712,7 +712,8 @@ fn a_second_host_cannot_touch_the_log_of_a_live_writer() {
     }
 
     // The live writer is in the middle of a record: the segment ends in bytes
-    // that are not yet a whole record. A reader sees an uncommitted tail.
+    // that are not yet a whole record. They start as every record
+    // does: a reader takes other bytes for damage, and not for a tail.
     let segment = canonical_segment_path(&wal_root, WalSegmentId::from_raw(1));
     {
         use std::io::Write as _;
@@ -720,7 +721,7 @@ fn a_second_host_cannot_touch_the_log_of_a_live_writer() {
             .append(true)
             .open(&segment)
             .expect("segment opens for append");
-        file.write_all(b"partial")
+        file.write_all(b"ECWALR1!\x01")
             .expect("partial record bytes are written");
     }
     let before = fs::read(&segment).expect("segment is readable");
@@ -749,6 +750,34 @@ fn a_second_host_cannot_touch_the_log_of_a_live_writer() {
         "the live writer's segment is untouched"
     );
     drop(live);
+    let _ = fs::remove_dir_all(wal_root);
+}
+
+/// The log would open once and be refused ever after, because recovery takes
+/// it for one that lost its beginning.
+#[test]
+fn a_filesystem_wal_does_not_start_behind_its_first_position() {
+    let wal_root = temp_runtime_wal_dir("late-start");
+    let config = || TrustedRuntimeWalConfig::filesystem(&wal_root);
+    let host = || {
+        TrustedRuntimeHost::new(runtime().0, empty_engine())
+            .expect("trusted host should initialize")
+    };
+    let error = host()
+        .enable_runtime_wal(config().with_next_lsn(Lsn::from_raw(5)))
+        .expect_err("an empty log starts at its first position");
+    assert!(
+        matches!(
+            error,
+            TrustedRuntimeHostError::Wal(TrustedRuntimeWalError::Store(
+                WalStoreError::EmptyLogStartsAtFirstLsn(lsn)
+            )) if lsn == Lsn::from_raw(5)
+        ),
+        "{error:?}"
+    );
+    host()
+        .enable_runtime_wal(config())
+        .expect("the refusal left an empty log");
     let _ = fs::remove_dir_all(wal_root);
 }
 

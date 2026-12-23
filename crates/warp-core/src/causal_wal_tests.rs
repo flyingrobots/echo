@@ -49,10 +49,10 @@ use crate::causal_wal::{
     WalRecoveryIndexError, WalRecoveryPlan, WalRecoveryProjectionObstruction,
     WalRecoveryProjectionPosture, WalRecoveryRetainedMaterialAvailability,
     WalRecoveryRetainedMaterialPosture, WalRecoverySegmentEvidence, WalRoot, WalSchemaLintError,
-    WalSegmentId, WalSegmentRef, WalSegmentSealPosture, WalSegmentStorageLocator, WalStoreError,
-    WalStorePort, WalSubmissionEnvelopeRecord, WalTickDecision, WalTransactionBuilder,
-    WalTransactionId, WalTransactionKind, WalWriterEpoch, WriterEpoch, WriterEpochId,
-    WriterEpochRequest, WAL_PROJECTION_GRAPH_RECOVERY_CERTIFICATE_EDGE_TYPE,
+    WalSegmentDamage, WalSegmentId, WalSegmentRef, WalSegmentSealPosture, WalSegmentStorageLocator,
+    WalStoreError, WalStorePort, WalSubmissionEnvelopeRecord, WalTickDecision,
+    WalTransactionBuilder, WalTransactionId, WalTransactionKind, WalWriterEpoch, WriterEpoch,
+    WriterEpochId, WriterEpochRequest, WAL_PROJECTION_GRAPH_RECOVERY_CERTIFICATE_EDGE_TYPE,
     WAL_PROJECTION_GRAPH_ROOT_COMMIT_ANCHOR_EDGE_TYPE,
     WAL_PROJECTION_GRAPH_SEGMENT_COMMIT_ANCHOR_EDGE_TYPE, WAL_PROJECTION_GRAPH_SEGMENT_EDGE_TYPE,
     WAL_PROJECTION_GRAPH_WRITER_EPOCH_EDGE_TYPE,
@@ -1647,8 +1647,12 @@ fn wsc_self_contained_export_replays_segment_bytes() {
         error,
         WscSelfContainedWalImportError::SegmentRecovery {
             segment_id,
-            error: WalRecoveryError::Store(WalStoreError::SegmentRecordDigestMismatch),
-        } if segment_id == segment.segment_id
+            error: WalRecoveryError::Store(WalStoreError::DamagedSegment {
+                segment_id: damaged,
+                damage: WalSegmentDamage::RecordDigestMismatch,
+                ..
+            }),
+        } if segment_id == segment.segment_id && damaged == segment_id
     ));
 }
 
@@ -2618,8 +2622,12 @@ fn dind_durability_convergence_gate() {
         corrupt_segment,
         WscSelfContainedWalImportError::SegmentRecovery {
             segment_id,
-            error: WalRecoveryError::Store(WalStoreError::SegmentRecordDigestMismatch),
-        } if segment_id == segment.segment_id
+            error: WalRecoveryError::Store(WalStoreError::DamagedSegment {
+                segment_id: damaged,
+                damage: WalSegmentDamage::RecordDigestMismatch,
+                ..
+            }),
+        } if segment_id == segment.segment_id && damaged == segment_id
     ));
 }
 
@@ -5130,3 +5138,5 @@ fn in_memory_rewind_refuses_a_mark_that_no_longer_names_the_prefix() {
         "a refused rewind changes nothing"
     );
 }
+
+mod damaged_log_tests;

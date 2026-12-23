@@ -353,6 +353,18 @@ fn a_length_no_record_can_have_is_refused() {
             assert_eq!(refusal(&root, &context).1, at(record.start), "{context}");
         }
     }
+    // The record ends right behind its length. Nothing else can be checked.
+    let last = must_some(records(&whole).pop());
+    let mut short = whole[..last.start + RECORD_HEADER].to_vec();
+    short[last.start + 9..].copy_from_slice(&278_u64.to_le_bytes());
+    put_segment(&root, FIRST, &short);
+    assert_eq!(
+        refusal(&root, "a frame of 278 bytes").2,
+        WalSegmentDamage::ImpossibleRecordLength {
+            kind: FRAME,
+            length: 278
+        }
+    );
 }
 
 /// One flipped bit anywhere in a log whose last record is a commit, and in
@@ -477,6 +489,15 @@ fn an_incomplete_frame_with_a_damaged_header_is_refused() {
                     if offset == at(last.start)
             ),
             "bit {bit}: {recovery:?}"
+        );
+    }
+    // The frame ends behind its header. The header is intact, and only the
+    // record's length is damaged.
+    for bit in 0..64 {
+        let damaged = flipped(&whole[..frame_header.end], last.start + 9, bit);
+        assert!(
+            recover_wal_segment_bytes(FIRST, &damaged, RecoveryAccessMode::Writable).is_err(),
+            "bit {bit}"
         );
     }
     // The payload's length is stored a third time, in front of the payload.

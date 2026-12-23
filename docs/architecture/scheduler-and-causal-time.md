@@ -154,7 +154,7 @@ The worldline tick, the commit and the state root still name the parent. In the 
 
 ### (b) Do not advance the tick on a pass that records nothing
 
-The tick then counts passes that recorded a commit or an attempt. The log holds each such value, so the recovered tick equals the live one. In the trial every violation was gone in eleven of twelve workloads, the identities included. Only the interrupted contest was left. Of the other tests of `warp-core`, `warp-wasm` and the file aperture's runtime, one failed: `reopen_restores_the_global_tick_of_durable_attempts` runs a pass that records nothing and expects the tick to move.
+The tick then counts passes that recorded a commit or an attempt. The log holds each such value, so the recovered tick equals the live one. In the trial every violation was gone in eleven of twelve workloads, the identities included. Only the interrupted contest was left. Of the other tests of `warp-core` and the file aperture's runtime, one failed: `reopen_restores_the_global_tick_of_durable_attempts` runs a pass that records nothing and expects the tick to move. The tests of `warp-wasm` were run with (b) and the void turns together, and passed.
 
 An earlier version of this page rejected (b). That was wrong: it is the only option that repairs both choices without a new format of the log.
 

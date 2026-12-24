@@ -6,7 +6,8 @@
 //! Each test writes a unit through the real Tick to a filesystem WAL, drops
 //! the host, opens the WAL in a fresh one and compares the two. The oracle
 //! is the live host: the fresh one must report the same outcomes and the
-//! same parent.
+//! same parent. A list of cases shares one log ([`Logs`]), and the first case
+//! of each unit has a log of its own as well.
 //!
 //! The list of refusals is complete because the lists here are walked with
 //! `match`es that name every variant and have no wildcard. A new outcome,
@@ -40,6 +41,13 @@ const fn in_root(local_id: NodeId) -> NodeKey {
         warp_id: ROOT_WARP,
         local_id,
     }
+}
+
+/// The `index`th node of a series that starts at `first`.
+fn numbered(first: NodeId, index: u32) -> NodeId {
+    let mut bytes = first.0;
+    bytes[28..].copy_from_slice(&index.to_le_bytes());
+    NodeId(bytes)
 }
 
 const fn inner() -> NodeKey {
@@ -110,6 +118,10 @@ struct Rig {
     create: InstalledEchoOperation,
     /// Whether the state has a child warp to write in.
     descends: bool,
+    /// How many commits [`Rig::warm`] made, and how many peers
+    /// [`Rig::companion`] built.
+    warmed: u32,
+    companions: u32,
 }
 
 impl Rig {
@@ -142,17 +154,27 @@ impl Rig {
             write,
             create,
             descends,
+            warmed: 0,
+            companions: 0,
         }
     }
 
     /// The peer that commits beside a subject, on a node no subject touches.
     /// The effect claims a write of the whole root warp, so its peer writes
-    /// in the child warp.
-    fn companion(&self) -> Vec<u8> {
+    /// in the child warp, over what the peer before it wrote.
+    fn companion(&mut self) -> Vec<u8> {
+        let index = self.companions;
+        self.companions += 1;
         if self.descends {
-            encoded(&self.write(inner(), holds(inner()), b"hello", b"beside"))
+            let held = match index.checked_sub(1) {
+                None => "hello".to_owned(),
+                Some(last) => format!("beside {last}"),
+            };
+            let next = format!("beside {index}");
+            let claim = claims(inner(), held.as_bytes());
+            encoded(&self.write(inner(), claim, held.as_bytes(), next.as_bytes()))
         } else {
-            self.create_fresh(in_root(COMPANION))
+            self.create_fresh(in_root(numbered(COMPANION, index)))
         }
     }
 
@@ -163,9 +185,11 @@ impl Rig {
         )
     }
 
-    /// Commits a first Tick, so that the parent has a commit before it.
+    /// Commits a Tick of its own, so that the parent has a commit before it
+    /// and no request made before it is made again.
     fn warm(&mut self) {
-        let bytes = self.create_fresh(in_root(WARM));
+        let bytes = self.create_fresh(in_root(numbered(WARM, self.warmed)));
+        self.warmed += 1;
         self.commit(bytes);
     }
 
@@ -353,6 +377,31 @@ fn forged_bases(
     ]
 }
 
+/// The names of [`forged_bases`], in its order.
+const FORGED: [&str; 8] = [
+    "worldline",
+    "head",
+    "later tick",
+    "earlier tick",
+    "no global tick",
+    "global tick",
+    "state root",
+    "commit",
+];
+
+/// The basis of [`forged_bases`] called `name`, on the rig's parent.
+fn forged_basis(rig: &Rig, name: &str) -> EchoOperationEvaluationBasisV1 {
+    let bases = forged_bases(rig.parent(holds(doc())));
+    assert!(
+        bases.iter().map(|(name, _)| *name).eq(FORGED),
+        "the list of names is complete"
+    );
+    bases
+        .into_iter()
+        .find_map(|(candidate, basis)| (candidate == name).then_some(basis))
+        .expect("a forged basis")
+}
+
 /// Where a refusal is recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Unit {
@@ -367,10 +416,12 @@ enum Unit {
 
 const UNITS: [Unit; 3] = [Unit::Alone, Unit::BesideACommit, Unit::Attempt];
 
-/// What a host reports: each submission's outcome, and the parent.
+/// What a host reports: each submission's outcome, how many attempts there
+/// were, and the parent, whose tick is the number of commits.
 #[derive(Debug, PartialEq)]
 struct Report {
     outcomes: Vec<Option<EchoOperationActionOutcomeV1>>,
+    attempts: u64,
     parent: EchoOperationEvaluationBasisV1,
 }
 
@@ -380,6 +431,7 @@ fn report(host: &TrustedRuntimeHost, head: WriterHeadKey, ids: &[Hash]) -> Repor
             .iter()
             .map(|id| host.echo_operation_action_outcome_v1(id).cloned())
             .collect(),
+        attempts: host.next_action_attempt_sequence,
         parent: host
             .echo_operation_evaluation_basis_v1(head, holds(doc()))
             .expect("the parent's basis"),
@@ -404,16 +456,12 @@ fn submit(rig: &mut Rig, unit: Unit, subject: Vec<u8>) -> Vec<Hash> {
 /// the subject first.
 fn decide(rig: &mut Rig, unit: Unit, subject: Vec<u8>) -> Vec<Hash> {
     let ids = submit(rig, unit, subject);
+    // The attempts and the Ticks so far, as the host counts them. The host
+    // that opens the log has to find the same number of each ([`Report`]).
     let recorded = |rig: &Rig| {
-        let recovery = rig
-            .host
-            .runtime_wal()
-            .expect("the WAL")
-            .recover_read_only()
-            .expect("the records are whole");
         (
-            recovery.action_attempts.len(),
-            recovery.scheduler_commit_positions.len(),
+            rig.host.next_action_attempt_sequence,
+            rig.parent(holds(doc())).worldline_tick().as_u64(),
         )
     };
     let before = recorded(rig);
@@ -468,15 +516,24 @@ fn differential(
     let outcome = rig.outcome(&ids[0]);
     let live = report(&rig.host, rig.head, &ids);
     drop(rig);
-    let agreed = reopen(dir.path(), state()).and_then(|(fresh, head)| {
-        let recovered = report(&fresh, head, &ids);
-        if recovered == live {
-            Ok(())
-        } else {
-            Err(format!("live {live:?}, recovered {recovered:?}"))
-        }
-    });
+    let agreed = reopened_as(dir.path(), state(), &live, &ids);
     (outcome, agreed)
+}
+
+/// Opens the log in `dir` in a fresh host, which has to report `live`.
+fn reopened_as(
+    dir: &std::path::Path,
+    state: WorldlineState,
+    live: &Report,
+    ids: &[Hash],
+) -> Result<(), String> {
+    let (fresh, head) = reopen(dir, state)?;
+    let recovered = report(&fresh, head, ids);
+    if recovered == *live {
+        Ok(())
+    } else {
+        Err(format!("live {live:?}, recovered {recovered:?}"))
+    }
 }
 
 /// Failures of one differential test, all reported together.
@@ -497,6 +554,122 @@ impl Failures {
             self.0.len(),
             self.0.join("\n")
         );
+    }
+}
+
+/// Prepares the rig for a case and builds its request.
+type Preparation = Box<dyn Fn(&mut Rig) -> Vec<u8>>;
+
+/// One case of a list: what it is called and how its request is made.
+struct Case {
+    name: String,
+    unit: Unit,
+    subject: Preparation,
+    ids: Vec<Hash>,
+}
+
+/// A log that the cases of a list share, one after another.
+struct SharedLog {
+    state: fn() -> WorldlineState,
+    dir: super::super::wal_recovery::WalDir,
+    rig: Rig,
+    cases: Vec<Case>,
+}
+
+/// The cases of one list. Those on the same state share a log, which is
+/// opened once with all of them in it. The first case of each unit also has
+/// a log of its own. If a shared log does not open as it was written, every
+/// case of it gets its own, so that the failure names the case.
+#[derive(Default)]
+struct Logs {
+    shared: Vec<SharedLog>,
+    on_their_own: Vec<Unit>,
+    failures: Failures,
+}
+
+impl Logs {
+    /// Decides `subject` in `unit`, and returns its live outcome.
+    fn decide(
+        &mut self,
+        name: impl std::fmt::Debug,
+        state: fn() -> WorldlineState,
+        unit: Unit,
+        subject: impl Fn(&mut Rig) -> Vec<u8> + 'static,
+    ) -> EchoOperationActionOutcomeV1 {
+        if !self.on_their_own.contains(&unit) {
+            self.on_their_own.push(unit);
+            let (_, agreed) = differential(state, unit, &subject);
+            self.failures.note((&name, unit), agreed);
+        }
+        let index = self
+            .shared
+            .iter()
+            .position(|log| std::ptr::fn_addr_eq(log.state, state));
+        let index = index.unwrap_or_else(|| {
+            let dir = wal_dir();
+            let rig = Rig::new(dir.path(), state());
+            self.shared.push(SharedLog {
+                state,
+                dir,
+                rig,
+                cases: Vec::new(),
+            });
+            self.shared.len() - 1
+        });
+        let SharedLog { rig, cases, .. } = &mut self.shared[index];
+        rig.warm();
+        let bytes = subject(rig);
+        let ids = decide(rig, unit, bytes);
+        // A peer that an abort left pending is decided before the next case.
+        let undecided = |rig: &Rig| {
+            ids.iter()
+                .any(|id| rig.host.echo_operation_action_outcome_v1(id).is_none())
+        };
+        if undecided(rig) {
+            rig.host.tick_once().expect("the Tick runs");
+            assert!(!undecided(rig), "a pending peer is decided");
+        }
+        let outcome = rig.outcome(&ids[0]);
+        cases.push(Case {
+            name: format!("{name:?}"),
+            unit,
+            subject: Box::new(subject),
+            ids,
+        });
+        outcome
+    }
+
+    /// Opens every shared log and reports all failures together.
+    fn agree(self) {
+        let Self {
+            shared,
+            mut failures,
+            ..
+        } = self;
+        assert!(!shared.is_empty(), "a list has cases");
+        for log in shared {
+            let SharedLog {
+                state,
+                dir,
+                rig,
+                cases,
+            } = log;
+            let ids = cases
+                .iter()
+                .flat_map(|case| case.ids.iter().copied())
+                .collect::<Vec<_>>();
+            let live = report(&rig.host, rig.head, &ids);
+            drop(rig);
+            let agreed = reopened_as(dir.path(), state(), &live, &ids);
+            if agreed.is_err() {
+                for case in cases {
+                    let (_, agreed) = differential(state, case.unit, case.subject);
+                    failures.note((case.name, case.unit), agreed);
+                }
+            }
+            failures.note("the shared log", agreed);
+        }
+        failures.none();
     }
 }
 
@@ -815,22 +988,24 @@ fn records_cause(outcome: &EchoOperationActionOutcomeV1, cause: Cause, unit: Uni
 /// again, whether the value it claims is what a node holds or was never held.
 #[test]
 fn a_refused_write_reopens_whatever_value_it_claims() {
-    let mut failures = Failures::default();
+    let mut logs = Logs::default();
     for natural in natural_causes() {
-        for (claim, value) in [
-            ("held", holds(natural.node)),
-            ("invented", invented(natural.node)),
-        ] {
+        let Natural {
+            cause,
+            state,
+            node,
+            write,
+        } = natural;
+        for (claim, value) in [("held", holds(node)), ("invented", invented(node))] {
             for unit in UNITS {
-                let (outcome, agreed) = differential(natural.state, unit, |rig| {
-                    encoded(&(natural.write)(rig, natural.node, value))
+                let outcome = logs.decide((cause, claim), state, unit, move |rig| {
+                    encoded(&write(rig, node, value))
                 });
-                records_cause(&outcome, natural.cause, unit);
-                failures.note((natural.cause, claim, unit), agreed);
+                records_cause(&outcome, cause, unit);
             }
         }
     }
-    failures.none();
+    logs.agree();
 }
 
 /// A creation is refused because its node exists. It claims that the node is
@@ -838,7 +1013,7 @@ fn a_refused_write_reopens_whatever_value_it_claims() {
 #[test]
 fn a_refused_creation_reopens_whatever_occupancy_it_claims() {
     use crate::EchoOperationAnchoredNodeOccupancyV1 as Occupancy;
-    let mut failures = Failures::default();
+    let mut logs = Logs::default();
     for occupancy in [
         Occupancy::Absent,
         Occupancy::NodeOnly,
@@ -846,7 +1021,7 @@ fn a_refused_creation_reopens_whatever_occupancy_it_claims() {
         Occupancy::NodeAndAttachment,
     ] {
         for unit in UNITS {
-            let (outcome, agreed) = differential(mixed_state, unit, |rig| {
+            let outcome = logs.decide(occupancy, mixed_state, unit, move |rig| {
                 rig.create(
                     doc(),
                     crate::echo_operation_anchored_node_creation_application_basis_v1(
@@ -856,10 +1031,9 @@ fn a_refused_creation_reopens_whatever_occupancy_it_claims() {
                 )
             });
             records_cause(&outcome, Cause::PreconditionMismatch, unit);
-            failures.note((occupancy, unit), agreed);
         }
     }
-    failures.none();
+    logs.agree();
 }
 
 /// Every cause, reached or not: the live host records it and a fresh one
@@ -867,31 +1041,30 @@ fn a_refused_creation_reopens_whatever_occupancy_it_claims() {
 /// admission rules out and the projection's causes have no input here.
 #[test]
 fn every_fixed_cause_reopens_as_it_was_decided() {
-    let mut failures = Failures::default();
+    let mut logs = Logs::default();
     let mut kinds = BTreeSet::new();
     for cause in fixed_causes() {
         for unit in UNITS {
-            let (outcome, agreed) = differential(mixed_state, unit, |rig| {
+            let outcome = logs.decide(cause, mixed_state, unit, move |rig| {
                 let bytes = encoded(&world(rig, doc(), invented(doc())));
                 inject_fixed_cause_for_test(invocation_id(&bytes), Some(cause));
                 bytes
             });
             records_cause(&outcome, cause, unit);
-            failures.note((cause, unit), agreed);
         }
         assert_eq!(origin_of(cause.kind()), From::ACause);
         kinds.insert(format!("{:?}", cause.kind()));
     }
     assert_eq!(kinds.len(), 13, "every kind but the basis and the owner");
-    failures.none();
+    logs.agree();
 }
 
 /// The one obstruction kind that comes from neither a cause nor the basis.
 #[test]
 fn a_foreign_evaluation_reopens_as_it_was_decided() {
-    let mut failures = Failures::default();
+    let mut logs = Logs::default();
     for unit in UNITS {
-        let (outcome, agreed) = differential(mixed_state, unit, |rig| {
+        let outcome = logs.decide("foreign", mixed_state, unit, |rig| {
             let bytes = rig.honest_write();
             inject_fixed_invariant_for_test(invocation_id(&bytes));
             bytes
@@ -903,40 +1076,37 @@ fn a_foreign_evaluation_reopens_as_it_was_decided() {
             assert_eq!(kind, Kind::EvaluationAuthorityMismatch);
             assert_eq!(origin_of(kind), From::TheOwner);
         }
-        failures.note(unit, agreed);
     }
-    failures.none();
+    logs.agree();
 }
 
 /// A write that is refused for its basis reopens, whatever basis it names.
 #[test]
 fn a_write_on_a_basis_that_never_was_reopens() {
-    let mut failures = Failures::default();
-    for index in 0..8 {
+    let mut logs = Logs::default();
+    for forged in FORGED {
         for unit in UNITS {
-            let mut name = "";
-            let (outcome, agreed) = differential(mixed_state, unit, |rig| {
+            let outcome = logs.decide(forged, mixed_state, unit, move |rig| {
                 rig.warm();
                 let bytes = rig.honest_write();
-                let (forged, basis) = forged_bases(rig.parent(holds(doc())))[index];
-                name = forged;
-                rebased(&bytes, basis)
+                rebased(&bytes, forged_basis(rig, forged))
             });
             let kind = obstruction(&outcome).kind();
-            assert_eq!(kind, Kind::BasisChanged, "{name}");
+            assert_eq!(kind, Kind::BasisChanged, "{forged}");
             assert_eq!(origin_of(kind), From::TheBasis);
-            failures.note((name, unit), agreed);
         }
     }
-    failures.none();
+    logs.agree();
 }
 
 /// A write built before another changed its node, and one that names a true
 /// origin and a value the origin never held.
 #[test]
 fn a_write_on_an_earlier_basis_reopens() {
-    let mut failures = Failures::default();
+    let mut logs = Logs::default();
     for unit in UNITS {
+        // These change the node that every case writes to, so each has a log
+        // of its own.
         for value in [holds(doc()), invented(doc())] {
             let (outcome, agreed) = differential(mixed_state, unit, |rig| {
                 let late = encoded(&rig.write(doc(), value, b"hello", b"late"));
@@ -945,26 +1115,24 @@ fn a_write_on_an_earlier_basis_reopens() {
                 late
             });
             assert_eq!(obstruction(&outcome).kind(), Kind::BasisChanged);
-            failures.note(("overtaken", unit), agreed);
+            logs.failures.note(("overtaken", unit), agreed);
         }
-        let (outcome, agreed) = differential(mixed_state, unit, |rig| {
+        let outcome = logs.decide("invented at a true origin", mixed_state, unit, |rig| {
             let late = encoded(&rig.write(doc(), invented(doc()), b"hello", b"late"));
             rig.warm();
             late
         });
         assert_eq!(obstruction(&outcome).kind(), Kind::BasisChanged);
-        failures.note(("invented at a true origin", unit), agreed);
         // Nothing touched the node since, so the earlier basis still holds
         // (#837) and the write is refused for its expected value.
-        let (outcome, agreed) = differential(mixed_state, unit, |rig| {
+        let outcome = logs.decide("scoped", mixed_state, unit, |rig| {
             let late = encoded(&rig.write(doc(), holds(doc()), b"not stored", b"late"));
             rig.warm();
             late
         });
         assert_eq!(obstruction(&outcome).kind(), Kind::PreconditionMismatch);
-        failures.note(("scoped", unit), agreed);
     }
-    failures.none();
+    logs.agree();
 }
 
 /// The loser of a conflict claims a value its node never held.
@@ -1021,15 +1189,14 @@ fn every_evaluated_read_refusal_reopens_as_it_was_decided() {
             bytes
         }),
     ];
-    let mut failures = Failures::default();
+    let mut logs = Logs::default();
     for (name, subject) in cases {
         for unit in UNITS {
-            let (outcome, agreed) = differential(mixed_state, unit, |rig| subject(rig));
+            let outcome = logs.decide(name, mixed_state, unit, move |rig| subject(rig));
             assert_eq!(driven_by(&outcome), name, "{outcome:?}");
-            failures.note((name, unit), agreed);
         }
     }
-    failures.none();
+    logs.agree();
 }
 
 /// A read or an effect that is refused stale reopens, whatever basis it
@@ -1043,30 +1210,26 @@ fn a_read_and_an_effect_on_a_basis_that_never_was_reopen() {
         }),
         ("stale effect", Rig::effect),
     ];
-    let mut failures = Failures::default();
+    let mut logs = Logs::default();
     for (arm, subject) in cases {
-        for index in 0..8 {
+        for forged in FORGED {
             for unit in UNITS {
-                let mut name = "";
-                let (outcome, agreed) = differential(descending, unit, |rig| {
+                let outcome = logs.decide((arm, forged), descending, unit, move |rig| {
                     rig.warm();
-                    let (forged, basis) = forged_bases(rig.parent(holds(doc())))[index];
-                    name = forged;
-                    rebased(&subject(rig), basis)
+                    rebased(&subject(rig), forged_basis(rig, forged))
                 });
-                assert_eq!(driven_by(&outcome), arm, "{name}: {outcome:?}");
-                failures.note((arm, name, unit), agreed);
+                assert_eq!(driven_by(&outcome), arm, "{forged}: {outcome:?}");
             }
         }
     }
-    failures.none();
+    logs.agree();
 }
 
 /// The refusals of an evaluated effect that settlement decides: outside its
 /// keys, and over the Tick's limit.
 #[test]
 fn every_settled_effect_refusal_reopens_as_it_was_decided() {
-    let mut failures = Failures::default();
+    let mut logs = Logs::default();
     let faults: [(&str, SettlementFault); 2] = [
         ("effect outside its keys", inject_outside_keys_for_test),
         (
@@ -1076,31 +1239,28 @@ fn every_settled_effect_refusal_reopens_as_it_was_decided() {
     ];
     for (name, fault) in faults {
         for unit in UNITS {
-            let mut faulted = [0; 32];
-            let (outcome, agreed) = differential(descending, unit, |rig| {
+            let outcome = logs.decide(name, descending, unit, move |rig| {
                 let bytes = rig.effect();
-                faulted = invocation_id(&bytes);
-                fault(faulted);
+                fault(invocation_id(&bytes));
                 bytes
             });
-            clear_settlement_faults_for_test(faulted);
             assert_eq!(driven_by(&outcome), name, "{outcome:?}");
-            failures.note((name, unit), agreed);
         }
     }
-    failures.none();
+    logs.agree();
 }
 
 /// The refusals of the effect pass itself: at each stage of the evaluation,
 /// and for each kind of derivation refusal.
 #[test]
 fn every_effect_pass_refusal_reopens_as_it_was_decided() {
-    let mut failures = Failures::default();
+    let mut logs = Logs::default();
     for arm in effect_pass_arms() {
         for unit in UNITS {
-            let (outcome, agreed) = differential(descending, unit, |rig| {
+            let injected = arm.clone();
+            let outcome = logs.decide(&arm, descending, unit, move |rig| {
                 let bytes = rig.effect();
-                inject_effect_arm_for_test(invocation_id(&bytes), Some(arm.clone()));
+                inject_effect_arm_for_test(invocation_id(&bytes), Some(injected.clone()));
                 bytes
             });
             assert_eq!(driven_by(&outcome), "effect pass");
@@ -1108,43 +1268,35 @@ fn every_effect_pass_refusal_reopens_as_it_was_decided() {
                 matches!(&outcome, EchoOperationActionOutcomeV1::Effect(result) if *result.arm() == arm),
                 "{arm:?}: {outcome:?}"
             );
-            failures.note((&arm, unit), agreed);
         }
     }
-    failures.none();
+    logs.agree();
 }
 
 // ---------------------------------------------------------------------------
 // What recovery still refuses
 // ---------------------------------------------------------------------------
 
-/// A refusal that the parent does not warrant. The write, the read and the
-/// effect would each commit; a fault makes the writer refuse them, and the
-/// fresh host has no such fault. It decides the unit again and does not open.
-///
-/// One kind is outside this rule, before and after flyingrobots/echo#1829:
-/// ruling C016 (N4 rule 1) makes a violation in an attempt record a statement
-/// of the log, which recovery binds to its member and does not derive again.
-/// For a fixed operation that holds of every invariant cause.
-#[test]
-fn a_refusal_the_parent_does_not_warrant_keeps_the_log_closed() {
-    type Fault = Box<dyn Fn(Hash, bool)>;
-    struct Case {
-        name: String,
-        subject: Request,
-        fault: Fault,
-        attested_in_an_attempt: bool,
-    }
+/// A refusal that the parent does not warrant, and the fault that makes the
+/// writer record it: `fault(invocation, on)`.
+struct Unwarranted {
+    name: String,
+    subject: Request,
+    fault: Box<dyn Fn(Hash, bool)>,
+    attested_in_an_attempt: bool,
+}
+
+fn unwarranted_writes() -> Vec<Unwarranted> {
     let mut cases = Vec::new();
     for cause in fixed_causes() {
-        cases.push(Case {
+        cases.push(Unwarranted {
             name: format!("{cause:?}"),
             subject: Rig::honest_write,
             fault: Box::new(move |id, on| inject_fixed_cause_for_test(id, on.then_some(cause))),
             attested_in_an_attempt: cause.class() == OutcomeClass::Invariant,
         });
     }
-    cases.push(Case {
+    cases.push(Unwarranted {
         name: "a false claim on an unwarranted refusal".to_owned(),
         subject: |rig| encoded(&world(rig, doc(), invented(doc()))),
         fault: Box::new(|id, on| {
@@ -1152,8 +1304,22 @@ fn a_refusal_the_parent_does_not_warrant_keeps_the_log_closed() {
         }),
         attested_in_an_attempt: false,
     });
+    cases
+}
+
+fn unwarranted_reads() -> Vec<Unwarranted> {
+    vec![Unwarranted {
+        name: "uncovered read".to_owned(),
+        subject: |rig| read_expecting(&rig.host, rig.head, b"hello"),
+        fault: Box::new(inject_uncovered_read_for_test),
+        attested_in_an_attempt: false,
+    }]
+}
+
+fn unwarranted_effects() -> Vec<Unwarranted> {
+    let mut cases = Vec::new();
     for arm in effect_pass_arms() {
-        cases.push(Case {
+        cases.push(Unwarranted {
             name: format!("{arm:?}"),
             subject: Rig::effect,
             fault: Box::new(move |id, on| inject_effect_arm_for_test(id, on.then(|| arm.clone()))),
@@ -1165,7 +1331,7 @@ fn a_refusal_the_parent_does_not_warrant_keeps_the_log_closed() {
         ("effect over the limit", inject_oversized_patch_for_test),
     ];
     for (name, inject) in settlement {
-        cases.push(Case {
+        cases.push(Unwarranted {
             name: name.to_owned(),
             subject: Rig::effect,
             fault: Box::new(move |id, on| {
@@ -1178,30 +1344,71 @@ fn a_refusal_the_parent_does_not_warrant_keeps_the_log_closed() {
             attested_in_an_attempt: false,
         });
     }
-    cases.push(Case {
-        name: "uncovered read".to_owned(),
-        subject: |rig| read_expecting(&rig.host, rig.head, b"hello"),
-        fault: Box::new(inject_uncovered_read_for_test),
-        attested_in_an_attempt: false,
-    });
+    cases
+}
+
+/// Each of `cases` would commit; a fault makes the writer refuse it, and the
+/// fresh host has no such fault. It decides the unit again and does not open.
+/// A log that stays closed can hold only one case, so nothing is shared here.
+///
+/// One kind is outside this rule, before and after flyingrobots/echo#1829:
+/// ruling C016 (N4 rule 1) makes a violation in an attempt record a statement
+/// of the log, which recovery binds to its member and does not derive again.
+/// For a fixed operation that holds of every invariant cause.
+fn no_unwarranted_refusal_opens(cases: Vec<Unwarranted>, unit: Unit) {
     let mut wrong = Vec::new();
     for case in cases {
-        for unit in UNITS {
-            let dir = wal_dir();
-            let mut rig = Rig::new(dir.path(), descending());
-            let bytes = (case.subject)(&rig);
-            let faulted = invocation_id(&bytes);
-            (case.fault)(faulted, true);
-            decide(&mut rig, unit, bytes);
-            drop(rig);
-            (case.fault)(faulted, false);
-            let opens = reopen(dir.path(), descending()).is_ok();
-            if opens != (case.attested_in_an_attempt && unit == Unit::Attempt) {
-                wrong.push((case.name.clone(), unit, opens));
-            }
+        let dir = wal_dir();
+        let mut rig = Rig::new(dir.path(), descending());
+        let bytes = (case.subject)(&rig);
+        let faulted = invocation_id(&bytes);
+        (case.fault)(faulted, true);
+        decide(&mut rig, unit, bytes);
+        drop(rig);
+        (case.fault)(faulted, false);
+        let opens = reopen(dir.path(), descending()).is_ok();
+        if opens != (case.attested_in_an_attempt && unit == Unit::Attempt) {
+            wrong.push((case.name, opens));
         }
     }
     assert!(wrong.is_empty(), "these logs opened, or did not: {wrong:?}");
+}
+
+#[test]
+fn an_unwarranted_refusal_of_a_write_alone_keeps_the_log_closed() {
+    no_unwarranted_refusal_opens(unwarranted_writes(), Unit::Alone);
+}
+
+#[test]
+fn an_unwarranted_refusal_of_a_write_beside_a_commit_keeps_the_log_closed() {
+    no_unwarranted_refusal_opens(unwarranted_writes(), Unit::BesideACommit);
+}
+
+#[test]
+fn an_unwarranted_refusal_of_a_write_in_an_attempt_keeps_the_log_closed() {
+    no_unwarranted_refusal_opens(unwarranted_writes(), Unit::Attempt);
+}
+
+#[test]
+fn an_unwarranted_refusal_of_a_read_keeps_the_log_closed() {
+    for unit in UNITS {
+        no_unwarranted_refusal_opens(unwarranted_reads(), unit);
+    }
+}
+
+#[test]
+fn an_unwarranted_refusal_of_an_effect_alone_keeps_the_log_closed() {
+    no_unwarranted_refusal_opens(unwarranted_effects(), Unit::Alone);
+}
+
+#[test]
+fn an_unwarranted_refusal_of_an_effect_beside_a_commit_keeps_the_log_closed() {
+    no_unwarranted_refusal_opens(unwarranted_effects(), Unit::BesideACommit);
+}
+
+#[test]
+fn an_unwarranted_refusal_of_an_effect_in_an_attempt_keeps_the_log_closed() {
+    no_unwarranted_refusal_opens(unwarranted_effects(), Unit::Attempt);
 }
 
 /// The recovery of a log with `subject` decided beside a commit, and its host.

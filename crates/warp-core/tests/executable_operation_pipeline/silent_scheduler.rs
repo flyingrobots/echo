@@ -1400,12 +1400,12 @@ fn known_defect_a_silent_pass_keeps_a_host_from_opening_a_log() {
     ));
 }
 
-/// KNOWN DEFECT, found on the way and independent of scheduler passes. An
-/// Action that names a value its basis never held is refused and the refusal
-/// is recorded. Recovery then refuses the whole log, each time and without changing it. The
-/// records themselves stay whole and can still be read.
+/// Independent of scheduler passes. An Action that names a value its basis
+/// never held is refused and the refusal is recorded, false claim included.
+/// The log opens again, each time with the same refusal
+/// (flyingrobots/echo#1829).
 #[test]
-fn known_defect_a_recorded_refusal_can_keep_the_log_from_opening() {
+fn a_recorded_refusal_with_a_false_claim_lets_the_log_open() {
     let mut rig = Rig::new(Shape::Single, Schedule::at(0, 0, false), true);
     warm(&mut rig);
     rig.act_expecting(0, 1, b"not stored", b"never", "refused");
@@ -1420,27 +1420,19 @@ fn known_defect_a_recorded_refusal_can_keep_the_log_from_opening() {
         obstruction.kind(),
         EchoOperationObstructionKindV1::PreconditionMismatch
     );
-    let commits = rig.wal_digests();
+    let live = rig
+        .host()
+        .echo_operation_action_outcome_v1(&id)
+        .cloned()
+        .expect("the refusal is terminal");
     drop(rig.host.take());
     let path = rig.wal.as_ref().expect("a filesystem log").path();
-    let recovered = || {
-        warp_core::causal_wal::recover_filesystem_store(
-            path,
-            warp_core::causal_wal::RecoveryAccessMode::ReadOnly,
-        )
-        .expect("the records are whole")
-    };
-    let before = recovered();
     for _ in 0..3 {
         let (mut host, _, _) = Rig::bare(Shape::Single);
-        let error = host
-            .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(path))
-            .expect_err("the log does not open");
-        assert!(format!("{error:?}").contains("Action basis disagrees with reconstructed"));
-        drop(host);
-        assert_eq!(recovered(), before, "nothing in the log changed");
+        host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(path))
+            .expect("the log opens");
+        assert_eq!(host.echo_operation_action_outcome_v1(&id), Some(&live));
     }
-    assert_eq!(before.transactions.len(), commits.len());
 }
 
 /// KNOWN DEFECT. A restart changes the order also when no pass was silent. A

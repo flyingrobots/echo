@@ -63,13 +63,16 @@ pub use effect_outcome::{
     EchoOperationEffectResultV1,
 };
 pub(crate) mod effect_tick;
+#[cfg(all(test, feature = "trusted_runtime"))]
+pub(crate) use admitted_evaluator::{FixedOperationCause, OutcomeClass, ProjectionCause};
 pub use effect_tick::EchoOperationEffectPreparationV1;
 pub(crate) use effect_tick::EffectTickResultV1;
 #[cfg(all(test, feature = "trusted_runtime"))]
 pub(crate) use effect_tick::{
+    clear_settlement_faults_for_test, inject_effect_arm_for_test, inject_fixed_cause_for_test,
     inject_fixed_invariant_for_test, inject_footprint_mismatch_for_test,
     inject_host_allocation_failure_for_test, inject_outside_keys_for_test,
-    inject_oversized_patch_for_test,
+    inject_oversized_patch_for_test, inject_uncovered_read_for_test,
 };
 #[cfg(test)]
 mod effect_settlement_tests;
@@ -7793,6 +7796,10 @@ pub(crate) fn prepare_action_typed_v1(
     .is_err()
     {
         return TypedPreparationV1::BasisInvalid;
+    }
+    // The fault witness's fixed cause (test builds only; echo#1829).
+    if let Some(cause) = effect_tick::injected_fixed_cause(admitted.invocation_id.as_hash()) {
+        return TypedPreparationV1::FixedCause(cause);
     }
 
     let parent = admitted_evaluator::FrozenParent {

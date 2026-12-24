@@ -107,8 +107,9 @@ impl EffectTickResultV1 {
 mod faults;
 #[cfg(all(test, feature = "trusted_runtime"))]
 pub(crate) use faults::{
-    inject_footprint_mismatch_for_test, inject_host_allocation_failure_for_test,
-    inject_outside_keys_for_test, inject_oversized_patch_for_test,
+    clear_settlement_faults_for_test, inject_footprint_mismatch_for_test,
+    inject_host_allocation_failure_for_test, inject_outside_keys_for_test,
+    inject_oversized_patch_for_test,
 };
 #[cfg(all(test, feature = "trusted_runtime"))]
 use faults::{
@@ -117,11 +118,37 @@ use faults::{
 };
 
 #[cfg(all(test, feature = "trusted_runtime"))]
-pub(crate) use faults::{inject_fixed_invariant_for_test, injected_fixed_invariant};
+use faults::injected_effect_arm;
+#[cfg(all(test, feature = "trusted_runtime"))]
+pub(crate) use faults::{
+    inject_effect_arm_for_test, inject_fixed_cause_for_test, inject_fixed_invariant_for_test,
+    inject_uncovered_read_for_test, injected_fixed_cause, injected_fixed_invariant,
+    injected_uncovered_read,
+};
+
+/// No effect arm fault outside the fault witness's tests.
+#[cfg(all(not(test), feature = "trusted_runtime"))]
+const fn injected_effect_arm(_invocation: Hash) -> Option<EchoOperationEffectArmV1> {
+    None
+}
 
 /// No fixed invariant fault outside the fault witness's tests.
 #[cfg(not(all(test, feature = "trusted_runtime")))]
 pub(crate) const fn injected_fixed_invariant(_invocation: Hash) -> bool {
+    false
+}
+
+/// No fixed cause fault outside the fault witness's tests.
+#[cfg(not(all(test, feature = "trusted_runtime")))]
+pub(crate) const fn injected_fixed_cause(
+    _invocation: Hash,
+) -> Option<super::admitted_evaluator::FixedOperationCause> {
+    None
+}
+
+/// No uncovered read fault outside the fault witness's tests.
+#[cfg(not(all(test, feature = "trusted_runtime")))]
+pub(crate) const fn injected_uncovered_read(_invocation: Hash) -> bool {
     false
 }
 
@@ -235,6 +262,13 @@ pub(crate) fn evaluate_tick_effect_v1(
     let Some(input) = admitted.invocation.application_input_bytes() else {
         return Ok(changed);
     };
+    if let Some(arm) = injected_effect_arm(admitted.invocation_id.as_hash()) {
+        return Ok(EffectTickResultV1::Refused {
+            arm,
+            units: 0,
+            output: Vec::new(),
+        });
+    }
     let budget = admitted.invocation.delegated_budget();
     let reads = EffectRangeReadSession::new(
         frontier,

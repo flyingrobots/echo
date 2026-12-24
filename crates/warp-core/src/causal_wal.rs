@@ -9979,6 +9979,7 @@ mod writer_lease_tests {
                     log.rename_to(moved, &log, lock).expect("put it back");
                 }
             });
+            assert!(later.is_some(), "the later writer has its lease");
             assert_eq!(answer, Err(WalStoreError::WriterEpochLeaseUnavailable));
             assert!(!log.exists(&path).expect("look"));
             fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");

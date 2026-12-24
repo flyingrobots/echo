@@ -725,10 +725,13 @@ fn reopen_restores_the_global_tick_of_durable_attempts() {
             .app()
             .submit_intent_with_runtime_wal_ack(envelope)
             .expect("the read is durably submitted");
+        // No policy is installed in this host, so the read waits and the pass
+        // records nothing.
         owner.tick_once().expect("the third pass runs");
-        assert_eq!(owner.runtime().global_tick().as_u64(), 3);
+        assert_eq!(owner.runtime().global_tick().as_u64(), 2);
     }
-    let _reopened = open(wrong());
+    let (reopened, _) = open(wrong());
+    assert_eq!(reopened.runtime().global_tick().as_u64(), 2);
 }
 
 /// C016 N4 rule 2, pending custody: activation over a runtime that holds a

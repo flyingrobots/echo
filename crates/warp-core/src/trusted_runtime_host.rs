@@ -27,6 +27,7 @@ mod host_sessions;
 mod observation_cache;
 mod observed_context;
 mod retained_strands;
+mod scheduler_pass;
 
 pub use granted_read::{
     GrantedAtomRead, GrantedAtomReadError, GrantedDiscoveryError, GrantedNodeDiscovery,
@@ -41,6 +42,7 @@ pub use observation_cache::{
     EchoBoundedReadObservationOutcomeKindV1, DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1,
 };
 pub use observed_context::EchoOperationContextErrorV1;
+pub use scheduler_pass::SchedulerPass;
 
 use crate::causal_anchor::prepare_causal_anchor_admission;
 #[cfg(all(feature = "native_rule_bootstrap", feature = "trusted_runtime"))]
@@ -1301,6 +1303,8 @@ pub struct TrustedRuntimeHost {
     /// The next attempt sequence: host-held, outside `RuntimeCheckpoint`, and
     /// never restored by undoing a pass (ruling C016 N1 rule 5).
     next_action_attempt_sequence: u64,
+    /// The passes this host has started. Telemetry only.
+    scheduler_passes: SchedulerPass,
 }
 
 /// One Action refused at admission: its kind, and whether the refusal is
@@ -1345,6 +1349,8 @@ pub struct TrustedRuntimeHostParts {
     /// The next attempt sequence: host-held, outside `RuntimeCheckpoint`, and
     /// never restored by undoing a pass (ruling C016 N1 rule 5).
     next_action_attempt_sequence: u64,
+    /// The passes this host has started. Telemetry only.
+    scheduler_passes: SchedulerPass,
 }
 
 impl TrustedRuntimeHostParts {
@@ -1428,6 +1434,7 @@ impl TrustedRuntimeHost {
             echo_operation_action_admission_obstructions: BTreeMap::new(),
             echo_operation_actions_awaiting_bounded_read_grant: BTreeMap::new(),
             next_action_attempt_sequence: 0,
+            scheduler_passes: SchedulerPass::default(),
         })
     }
 
@@ -1450,6 +1457,7 @@ impl TrustedRuntimeHost {
             echo_operation_action_admission_obstructions,
             echo_operation_actions_awaiting_bounded_read_grant,
             next_action_attempt_sequence,
+            scheduler_passes,
         } = parts;
         Self {
             runtime,
@@ -1467,6 +1475,7 @@ impl TrustedRuntimeHost {
             echo_operation_action_admission_obstructions,
             echo_operation_actions_awaiting_bounded_read_grant,
             next_action_attempt_sequence,
+            scheduler_passes,
         }
     }
 
@@ -1491,6 +1500,7 @@ impl TrustedRuntimeHost {
             echo_operation_actions_awaiting_bounded_read_grant: self
                 .echo_operation_actions_awaiting_bounded_read_grant,
             next_action_attempt_sequence: self.next_action_attempt_sequence,
+            scheduler_passes: self.scheduler_passes,
         }
     }
 
@@ -2804,12 +2814,23 @@ impl TrustedRuntimeHost {
         Ok(self.admitted_echo_operation_actions.clone())
     }
 
+    /// Returns how many scheduler passes this host has started, also those that
+    /// found no work or failed.
+    ///
+    /// It is telemetry and not a causal coordinate: it is in no log, and a
+    /// host that reopens one starts again at zero.
+    #[must_use]
+    pub const fn scheduler_passes(&self) -> SchedulerPass {
+        self.scheduler_passes
+    }
+
     /// Runs one scheduler-owned pass.
     ///
     /// # Errors
     ///
     /// Returns a runtime error if the scheduler pass fails.
     pub fn tick_once(&mut self) -> Result<Vec<StepRecord>, TrustedRuntimeHostError> {
+        self.scheduler_passes.count_one();
         // Rollback uses markers and journals: the admitted-Action map is bounded
         // by pending work, and nothing here copies committed history.
         let admitted_actions_before = self.admitted_echo_operation_actions.clone();

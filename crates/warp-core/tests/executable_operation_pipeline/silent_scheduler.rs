@@ -4,11 +4,11 @@
 //! The Silent Scheduler Experiment.
 //!
 //! A scheduler pass that finds no work commits nothing and writes nothing.
-//! It should therefore change nothing that a later causal decision can see.
-//! Today it does: each pass advances `GlobalTick`, and when a head has both
-//! executable Actions and other ingress pending, the parity of `GlobalTick`
-//! chooses which of them runs first. The passes are not in the log, so a
-//! restart forgets them and can choose the other category.
+//! It must therefore change nothing that a later causal decision can see.
+//! When a head has both executable Actions and other ingress pending, the
+//! parity of `GlobalTick` chooses which of them runs first, and an Action
+//! names the tick of its basis. So `GlobalTick` advances only on a pass that
+//! records a commit or an attempt, and the log holds every value it takes.
 //!
 //! Every workload runs on a real host with a real filesystem log, with
 //! 0, 1, 2 and 1000 silent passes at one place, and with a random number of
@@ -16,8 +16,8 @@
 //! restart. A run is compared with the run that has no silent pass and no
 //! restart.
 //!
-//! [`KNOWN_VIOLATIONS`] is the present, defective behavior. An implementation
-//! of `docs/architecture/scheduler-and-causal-time.md` empties the entries it
+//! [`KNOWN_VIOLATIONS`] is what is still defective. A later step of
+//! `docs/architecture/scheduler-and-causal-time.md` empties the entries it
 //! repairs; the comparison itself does not change. The tests named
 //! `known_defect_*` describe that behavior in detail and are replaced then.
 //!
@@ -286,10 +286,12 @@ struct Observed {
     final_state: Vec<Id>,
     clock: u64,
     /// Operational traces. `silent` is what the schedule inserted; the host
-    /// shows it only through `global_tick`, and only until a restart.
+    /// shows it only through its count of passes, and only until a restart.
     silent: u64,
     restarts: u64,
     passes: u64,
+    /// The host's own count of its passes, not `GlobalTick`: the raw
+    /// observations keep the name that the judge outside Rust reads.
     global_tick: u64,
     commit_global_ticks: Vec<u64>,
     /// `affected_frontiers_root` of each tick transaction.
@@ -435,6 +437,12 @@ impl Rig {
 
     fn global_tick(&self) -> u64 {
         self.host().runtime().global_tick().as_u64()
+    }
+
+    /// The host's count of its passes, as an operator reads it.
+    fn shown_passes(&self) -> u64 {
+        let shown = self.host().scheduler_passes().to_string();
+        shown.parse().expect("the count is shown as a number")
     }
 
     /// One pass that finds no work.
@@ -749,9 +757,8 @@ impl Rig {
                 .and_then(|text| text.strip_prefix("t=")?.parse().ok())
                 .unwrap_or(0);
         }
-        // What an operator can read. A repair that gives passes a counter of
-        // their own reads that one here, and changes nothing else.
-        self.seen.global_tick = self.global_tick();
+        // What an operator can read.
+        self.seen.global_tick = self.shown_passes();
         let worldlines = self
             .heads
             .iter()
@@ -1098,31 +1105,19 @@ const ALL_FOUR: &[&str] = &[
 
 /// KNOWN DEFECT: the obligations that some schedule breaks today.
 ///
-/// Three causes are behind them: the parity that chooses the category, the tick
-/// in the basis that an Action names, and staging that a restart forgets. The
-/// design says which step repairs which entry.
+/// One cause is left: staging that a restart forgets. The design says which
+/// step repairs it.
 const KNOWN_VIOLATIONS: &[(&str, &[&str])] = &[
-    (
-        "one intent, then one that follows it",
-        &["semantic-commitments"],
-    ),
-    ("two competing categories", ALL_FOUR),
-    ("two heads on one worldline", ALL_FOUR),
-    ("two heads on two worldlines", ALL_FOUR),
-    ("refusals", ALL_FOUR),
-    ("deferred work", ALL_FOUR),
-    ("a commit nobody submitted", ALL_FOUR),
-    ("simulation time as application state", ALL_FOUR),
-    // The Action only reads, so either order leaves the same state.
-    (
-        "attempts without a commit",
-        &["admission-order", "semantic-commitments", "decisions"],
-    ),
-    // Both are decided in one pass, so only the winner changes.
-    (
-        "two Actions for one node",
-        &["semantic-commitments", "state", "decisions"],
-    ),
+    ("one intent, then one that follows it", &[]),
+    ("two competing categories", &[]),
+    ("two heads on one worldline", &[]),
+    ("two heads on two worldlines", &[]),
+    ("refusals", &[]),
+    ("deferred work", &[]),
+    ("a commit nobody submitted", &[]),
+    ("simulation time as application state", &[]),
+    ("attempts without a commit", &[]),
+    ("two Actions for one node", &[]),
     ("a stop while both categories wait", ALL_FOUR),
     ("a turn that is only void", &[]),
 ];
@@ -1217,88 +1212,81 @@ fn competing(passes: u32, restart: bool) -> Observed {
     run(&WORKLOADS[1], Schedule::at(1, passes, restart))
 }
 
-/// KNOWN DEFECT. An odd number of silent passes reverses the order of two
-/// competing categories, and with it the decision, the history and the
-/// state. An even number leaves the order, but the next request already has
-/// another identity, because the basis it names holds the global tick.
+/// Silent passes change nothing: not the order of two competing categories,
+/// not a decision, the history, the state or an identity, and not one byte of
+/// the log.
 #[test]
-fn known_defect_silent_passes_choose_the_order() {
-    let [none, one, two, thousand] = [0, 1, 2, 1000].map(|passes| competing(passes, false));
-
-    let order = |run: &Observed| run.admission[1..3].concat();
-    assert_eq!(order(&none), ["N1", "A1"]);
-    assert_eq!(order(&one), ["A1", "N1"]);
-    assert_eq!(order(&two), ["N1", "A1"]);
-    assert_eq!(order(&thousand), ["N1", "A1"]);
-
+fn silent_passes_do_not_choose_the_order() {
+    let none = competing(0, false);
+    assert_eq!(none.admission[1..3].concat(), ["N1", "A1"]);
     assert_eq!(none.decisions["A1"], "Obstructed");
-    assert_eq!(one.decisions["A1"], "Committed");
-    assert_ne!(one.final_state, none.final_state);
-
-    for even in [&two, &thousand] {
-        // The commits up to the contest are equal, the one after it is not.
-        assert_eq!(even.commits[..3], none.commits[..3]);
-        assert_ne!(even.commits[3], none.commits[3]);
-        assert_ne!(even.tick_receipts[3], none.tick_receipts[3]);
-        // The state is the same, the evidence about it is not.
-        assert_eq!(even.state_roots, none.state_roots);
-        assert_ne!(even.receipts, none.receipts);
-        assert_ne!(even.frontiers, none.frontiers);
-        assert_ne!(even.wal_commits, none.wal_commits);
+    for passes in [1, 2, 3, 1000] {
+        let run = competing(passes, false);
+        assert_eq!(run.silent, u64::from(passes));
+        assert_eq!(run.admission, none.admission);
+        assert_eq!(run.decisions, none.decisions);
+        assert_eq!(run.commits, none.commits);
+        assert_eq!(run.tick_receipts, none.tick_receipts);
+        assert_eq!(run.receipts, none.receipts);
+        assert_eq!(run.state_roots, none.state_roots);
+        assert_eq!(run.final_state, none.final_state);
+        assert_eq!(run.commit_global_ticks, none.commit_global_ticks);
+        assert_eq!(run.frontiers, none.frontiers);
+        assert_eq!(run.wal_commits, none.wal_commits);
     }
 }
 
-/// KNOWN DEFECT. A restart forgets the silent passes: the global tick goes
-/// back to the largest one in the log, and the contest is decided as if they
-/// had not run. A run with an odd number of them is therefore decided one way
-/// by a process that lives on and the other way by one that restarts.
+/// A restart decides a contest as the process that lives on does, also after
+/// silent passes: both have the same global tick.
 #[test]
-fn known_defect_a_restart_reverses_the_order() {
+fn a_restart_keeps_the_order() {
     let reference = competing(0, false);
     for passes in [0, 1, 2, 1000] {
         let live = competing(passes, false);
         let restarted = competing(passes, true);
-        assert_eq!(live.contested[0].tick, 1 + u64::from(passes));
-        assert_eq!(restarted.contested[0].tick, 1, "the passes are forgotten");
-        assert_eq!(restarted.commits, reference.commits);
-        assert_eq!(restarted.tick_receipts, reference.tick_receipts);
-        assert_eq!(restarted.receipts, reference.receipts);
-        assert_eq!(restarted.final_state, reference.final_state);
-        assert_eq!(live.admission != restarted.admission, passes % 2 == 1);
+        for run in [&live, &restarted] {
+            assert_eq!(run.contested[0].tick, 1);
+            assert_eq!(run.admission, reference.admission);
+            assert_eq!(run.commits, reference.commits);
+            assert_eq!(run.tick_receipts, reference.tick_receipts);
+            assert_eq!(run.receipts, reference.receipts);
+            assert_eq!(run.final_state, reference.final_state);
+            assert_eq!(run.frontiers, reference.frontiers);
+        }
         // A new writer epoch changes the storage commitment in any case.
         assert_ne!(restarted.wal_commits, reference.wal_commits);
-        assert_eq!(restarted.frontiers, reference.frontiers);
     }
 }
 
-/// KNOWN DEFECT. No unusual schedule is needed: `run_until_idle` always ends
-/// with a pass that finds nothing, so an ordinary drain followed by a restart
-/// is enough.
+/// `run_until_idle` always ends with a pass that finds nothing. An ordinary
+/// drain followed by a restart decides the next contest as the live host does.
 #[test]
-fn known_defect_an_ordinary_drain_ends_with_a_forgotten_pass() {
+fn an_ordinary_drain_and_a_restart_keep_the_order() {
     let first = |restart: bool| {
         let mut rig = Rig::new(Shape::Single, Schedule::at(0, 0, false), true);
         rig.act(0, 0, b"warm", "warm");
         let report = rig.host_mut().run_until_idle(8).expect("the drain ends");
         assert_eq!((report.scheduler_passes, report.committed_steps), (2, 1));
         rig.waiting.clear();
-        assert_eq!(rig.global_tick(), 2);
+        assert_eq!(rig.shown_passes(), 2);
+        assert_eq!(rig.global_tick(), 1);
         if restart {
             rig.restart();
+            assert_eq!(rig.shown_passes(), 0);
             assert_eq!(rig.global_tick(), 1);
         }
         contest(&mut rig, 0, 0, "1");
         rig.finish().admission[0].clone()
     };
-    assert_eq!(first(false), ["A1"]);
+    assert_eq!(first(false), ["N1"]);
     assert_eq!(first(true), ["N1"]);
 }
 
-/// KNOWN DEFECT. Two heads with work in the same pass, in memory: each head
-/// chooses by the same parity, so one silent pass reverses both. (A
-/// filesystem log refuses such a pass; see the next test.)
+/// Two heads with work in the same pass, in memory: silent passes change the
+/// order of neither. (A filesystem log refuses such a pass; see the next
+/// test.)
 #[test]
-fn known_defect_one_silent_pass_reverses_every_head() {
+fn silent_passes_do_not_choose_the_order_of_any_head() {
     let run = |shape: Shape, passes: u32| {
         let mut rig = Rig::new(shape, Schedule::at(0, passes, false), false);
         warm(&mut rig);
@@ -1311,9 +1299,9 @@ fn known_defect_one_silent_pass_reverses_every_head() {
         rig.finish().admission[1..].to_vec()
     };
     for shape in [Shape::SharedWorldline, Shape::TwoWorldlines] {
-        assert_eq!(run(shape, 0), [["N0", "N1"], ["A0", "A1"]]);
-        assert_eq!(run(shape, 1), [["A0", "A1"], ["N0", "N1"]]);
-        assert_eq!(run(shape, 2), run(shape, 0));
+        for passes in [0, 1, 2] {
+            assert_eq!(run(shape, passes), [["N0", "N1"], ["A0", "A1"]]);
+        }
     }
 }
 
@@ -1336,31 +1324,70 @@ fn a_filesystem_log_never_serves_two_heads_that_have_work_together() {
     }
 }
 
-/// KNOWN DEFECT. A pass whose Actions are all void records nothing. If the
-/// process restarts after each such pass, the parity is the same each time,
-/// the Action is chosen each time, and the native intent never runs. A
-/// process that lives on serves it in the next pass.
+/// A turn whose Actions are all void goes to the other category in the same
+/// pass. So void work cannot starve it, neither in a process that lives on nor
+/// in one that restarts after each pass. The void turn itself is not recorded.
 #[test]
-fn known_defect_a_void_choice_starves_the_other_category_across_restarts() {
+fn a_void_turn_passes_to_the_other_category_in_the_same_pass() {
+    for restart in [false, true] {
+        let mut rig = Rig::new(Shape::Reads, Schedule::at(0, 0, false), true);
+        rig.read(b"hello", true, "A");
+        let action = rig.waiting[0].1;
+        // The tick is even, so it is the turn of the Actions.
+        let before = rig.wal_digests().len();
+        rig.mix(0, 0, "N0");
+        let native = rig.waiting[1].1;
+        assert_eq!(rig.global_tick(), 0);
+        rig.void_once();
+        let steps = rig.host_mut().tick_once().expect("the pass runs");
+        assert_eq!(steps.len(), 1, "the native intent commits");
+        assert_eq!(rig.decision(&native, false).as_deref(), Some("Applied"));
+        assert_eq!(rig.decision(&action, true), None, "the Action still waits");
+        assert_eq!(rig.global_tick(), 1, "one unit was recorded");
+        assert_eq!(rig.shown_passes(), 1);
+        // The acceptance of the native intent, and its tick.
+        assert_eq!(rig.wal_digests().len(), before + 2);
+        if restart {
+            rig.restart();
+            assert_eq!(rig.global_tick(), 1);
+        }
+        rig.host_mut().tick_once().expect("the next pass runs");
+        assert_eq!(rig.decision(&action, true).as_deref(), Some("Committed"));
+    }
+}
+
+/// Void work and nothing else: no pass records anything, however often it is
+/// tried, and nothing that a later decision can see changes.
+#[test]
+fn a_pass_of_void_work_only_is_silent() {
     let mut rig = Rig::new(Shape::Reads, Schedule::at(0, 0, false), true);
     rig.read(b"hello", true, "A");
-    rig.mix(0, 0, "N");
-    let native = rig.waiting[1].1;
-    for _ in 0..5 {
-        assert_eq!(rig.global_tick(), 0);
-        rig.host_mut().inject_bounded_read_void_for_test();
+    let action = rig.waiting[0].1;
+    let before = rig.wal_digests();
+    for _ in 0..3 {
+        rig.void_once();
         let steps = rig.host_mut().tick_once().expect("the void pass runs");
         assert!(steps.is_empty());
-        assert_eq!(rig.decision(&native, false), None, "the intent still waits");
-        rig.restart();
-        rig.host_mut()
-            .admit_installed_contract_submission(native)
-            .expect("the native intent is staged again");
+        assert_eq!(rig.decision(&action, true), None);
     }
-    rig.host_mut().inject_bounded_read_void_for_test();
-    rig.host_mut().tick_once().expect("the void pass runs");
-    rig.host_mut().tick_once().expect("the next pass runs");
-    assert_eq!(rig.decision(&native, false).as_deref(), Some("Applied"));
+    assert_eq!(rig.global_tick(), 0);
+    assert_eq!(rig.shown_passes(), 3);
+    assert_eq!(rig.wal_digests(), before);
+}
+
+/// The host counts every pass it starts, also one that fails and is undone.
+#[test]
+fn a_failed_pass_is_counted_and_leaves_the_tick() {
+    let mut rig = Rig::new(Shape::TwoWorldlines, Schedule::at(0, 0, false), true);
+    rig.mix(0, 0, "N0");
+    rig.mix(1, 1, "N1");
+    for count in 1..=3 {
+        rig.host_mut()
+            .tick_once()
+            .expect_err("two ticks do not fit in one pass");
+        assert_eq!(rig.shown_passes(), count);
+        assert_eq!(rig.global_tick(), 0);
+    }
 }
 
 /// KNOWN DEFECT. The counter is one for the whole runtime, so a commit on
@@ -1383,21 +1410,15 @@ fn known_defect_work_on_another_worldline_chooses_the_order_here() {
     assert_eq!(first(true), ["N1", "A1"], "A1 ran first");
 }
 
-/// KNOWN DEFECT. A host that ran one silent pass holds nothing a log could
-/// miss, and yet it may no longer open one: the tick it reached is not in the
-/// log.
+/// A host that ran silent passes holds nothing a log could miss, so it can
+/// still open one.
 #[test]
-fn known_defect_a_silent_pass_keeps_a_host_from_opening_a_log() {
+fn a_silent_pass_does_not_keep_a_host_from_opening_a_log() {
     let (mut host, _, _) = fixture_host();
     assert!(host.tick_once().expect("a silent pass runs").is_empty());
-    assert!(matches!(
-        host.enable_runtime_wal(TrustedRuntimeWalConfig::in_memory()),
-        Err(TrustedRuntimeHostError::Wal(
-            TrustedRuntimeWalError::RuntimeAuthorityNotDurable {
-                gap: RuntimeWalActivationGap::GlobalTick
-            }
-        ))
-    ));
+    assert_eq!(host.runtime().global_tick().as_u64(), 0);
+    host.enable_runtime_wal(TrustedRuntimeWalConfig::in_memory())
+        .expect("the log opens");
 }
 
 /// KNOWN DEFECT, found on the way and independent of scheduler passes. An
@@ -1438,23 +1459,21 @@ fn known_defect_a_recorded_refusal_can_keep_the_log_from_opening() {
     assert_eq!(before.transactions.len(), commits.len());
 }
 
-/// KNOWN DEFECT. A restart changes the order also when no pass was silent. A
-/// pass that only refuses at admission records the refusal and not its tick,
-/// so a restart keeps the refusal and forgets the pass.
+/// A pass that only refuses at admission records the refusal and no tick, so
+/// it does not advance one. A restart after it keeps the order.
 #[test]
-fn known_defect_a_restart_forgets_a_pass_that_recorded_a_refusal() {
+fn a_pass_that_only_refuses_at_admission_leaves_the_order() {
     let workload = &WORKLOADS[4];
     assert_eq!(workload.name, "refusals");
     let live = run(workload, Schedule::at(1, 0, false));
     let restarted = run(workload, Schedule::at(1, 0, true));
     assert_eq!((live.silent, restarted.silent), (0, 0));
     assert_eq!(live.decisions["unavailable"], "RefusedAtAdmission");
-    assert_eq!(restarted.decisions["unavailable"], "RefusedAtAdmission");
-    assert_eq!(
-        (live.contested[0].ran, restarted.contested[0].ran),
-        ('A', 'N')
-    );
-    assert_ne!(live.final_state, restarted.final_state);
+    assert_eq!(live.contested[0].tick, restarted.contested[0].tick);
+    assert_eq!(live.admission, restarted.admission);
+    assert_eq!(live.decisions, restarted.decisions);
+    assert_eq!(live.commits, restarted.commits);
+    assert_eq!(live.final_state, restarted.final_state);
 }
 
 /// KNOWN DEFECT, and the negative control of the experiment. The parity of
@@ -1474,14 +1493,17 @@ fn known_defect_parity_predicts_every_choice() {
     }
 }
 
-/// KNOWN DEFECT. Silent passes before a commit choose the winner between two
-/// Actions formed on it. The Actions name its tick, their ids hash that name,
-/// and the smaller id wins. So the count matters and not its parity, and a
-/// restart after the passes gives the result without them.
+/// Passes that record no tick do not choose the winner between two Actions on
+/// one node, with and without a restart: neither silent ones nor those that
+/// only refuse at admission.
 #[test]
-fn known_defect_silent_passes_choose_the_winner_of_two_actions() {
-    let winner = |passes: u32, restart: bool| {
+fn passes_without_a_record_do_not_choose_the_winner_of_two_actions() {
+    let winner = |passes: u32, refusals: u32, restart: bool| {
         let mut rig = Rig::new(Shape::Single, Schedule::at(0, passes, restart), true);
+        for refusal in 0..refusals {
+            rig.act_unavailable(&format!("unavailable-{refusal}"));
+            rig.settle();
+        }
         rig.gap();
         warm(&mut rig);
         rig.act(0, 1, b"X", "X");
@@ -1497,12 +1519,12 @@ fn known_defect_silent_passes_choose_the_winner_of_two_actions() {
             'Y'
         }
     };
-    let passes = [0, 1, 2, 3, 4, 6, 8, 1000];
-    assert_eq!(
-        passes.map(|count| winner(count, false)),
-        ['Y', 'X', 'Y', 'X', 'Y', 'X', 'X', 'X']
-    );
-    assert_eq!(passes.map(|count| winner(count, true)), ['Y'; 8]);
+    for restart in [false, true] {
+        for passes in [0, 1, 2, 3, 4, 6, 8, 1000] {
+            assert_eq!(winner(passes, 0, restart), 'Y', "{passes} silent passes");
+        }
+        assert_eq!(winner(0, 1, restart), 'Y', "one refusal at admission");
+    }
 }
 
 /// KNOWN DEFECT. The log holds an accepted native request and not that it was

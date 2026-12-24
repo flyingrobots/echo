@@ -449,7 +449,7 @@ mod tests {
 
     #[test]
     fn kernel_port_abi_version_tracks_reading_envelope_contract_fields() {
-        assert_eq!(kernel_port::ABI_VERSION, 12);
+        assert_eq!(kernel_port::ABI_VERSION, 13);
     }
 
     #[test]

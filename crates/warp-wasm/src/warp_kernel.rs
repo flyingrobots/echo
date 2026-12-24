@@ -1754,6 +1754,31 @@ mod tests {
         );
     }
 
+    /// ABI 13: the global tick counts passes that recorded something, so
+    /// idle passes leave the ticks of the status where they were.
+    #[test]
+    fn idle_passes_leave_the_ticks_of_the_scheduler_status() {
+        let mut kernel = WarpKernel::new().unwrap();
+        for _ in 0..3 {
+            let status = start_until_idle(&mut kernel, Some(1)).scheduler_status;
+            assert_eq!(status.last_run_completion, Some(RunCompletion::Quiesced));
+            assert_eq!(status.latest_cycle_global_tick, None);
+            assert_eq!(status.latest_commit_global_tick, None);
+            assert_eq!(status.last_quiescent_global_tick, None);
+        }
+
+        kernel
+            .dispatch_intent(&pack_intent_v1(1, b"hello").unwrap())
+            .unwrap();
+        for _ in 0..3 {
+            let status = start_until_idle(&mut kernel, Some(3)).scheduler_status;
+            assert_eq!(status.last_run_completion, Some(RunCompletion::Quiesced));
+            assert_eq!(status.latest_cycle_global_tick, Some(AbiGlobalTick(1)));
+            assert_eq!(status.latest_commit_global_tick, Some(AbiGlobalTick(1)));
+            assert_eq!(status.last_quiescent_global_tick, Some(AbiGlobalTick(1)));
+        }
+    }
+
     #[test]
     fn start_rejects_zero_cycle_limit_as_invalid_control() {
         let mut kernel = WarpKernel::new().unwrap();

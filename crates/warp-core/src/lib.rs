@@ -561,7 +561,7 @@ pub use trusted_runtime_host::{
     EchoBoundedReadObservationLookupV1, EchoBoundedReadObservationOutcomeKindV1,
     EchoOperationContextErrorV1, EvidenceCatalogPosture, GrantedAtomRead, GrantedAtomReadError,
     GrantedDiscoveryError, GrantedNodeDiscovery, GrantedNodePresence, HostSessionError,
-    HostSessionId, HostSessionState, RuntimeWalActivationGap, TrustedRuntimeApp,
+    HostSessionId, HostSessionState, RuntimeWalActivationGap, SchedulerPass, TrustedRuntimeApp,
     TrustedRuntimeHost, TrustedRuntimeHostError, TrustedRuntimeHostParts,
     TrustedRuntimeHostRunReport, TrustedRuntimeWal, TrustedRuntimeWalConfig,
     TrustedRuntimeWalError, TrustedRuntimeWalRecovery, TrustedRuntimeWalStoreKind,

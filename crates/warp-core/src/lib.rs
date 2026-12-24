@@ -554,7 +554,7 @@ pub use echo_operation::reader_predicate::{
 };
 #[cfg(feature = "trusted_runtime")]
 pub use effect_package_host::{EffectPackageHost, EffectPackageHostError};
-pub use storage_observation::StorageObservation;
+pub use storage_observation::{StorageObservation, StorageObservationFailure};
 #[cfg(all(feature = "trusted_runtime", feature = "host_test"))]
 pub use trusted_runtime_host::ActionAttemptTamperForTest;
 #[cfg(feature = "trusted_runtime")]

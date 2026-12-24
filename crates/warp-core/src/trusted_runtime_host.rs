@@ -4336,12 +4336,14 @@ impl TrustedRuntimeWal {
         &mut self,
         submission_id: Hash,
         canonical_envelope_digest: Hash,
-    ) -> StorageObservation<(), TrustedRuntimeWalError> {
+    ) -> StorageObservation<()> {
         if !self.uses_filesystem_store() {
             return StorageObservation::Absent;
         }
         match self.reread_after_failed_write() {
-            Err(error) => StorageObservation::Indeterminate(error),
+            Err(error) => {
+                StorageObservation::Indeterminate(unfinished_work::not_established(&error))
+            }
             Ok(()) if self.has_submission_acceptance(submission_id, canonical_envelope_digest) => {
                 StorageObservation::Present(())
             }
@@ -4354,13 +4356,15 @@ impl TrustedRuntimeWal {
     fn recover_filesystem_tick_commit_after_error(
         &mut self,
         correlation: &ReceiptCorrelationRecord,
-    ) -> StorageObservation<(), TrustedRuntimeWalError> {
+    ) -> StorageObservation<()> {
         if !self.uses_filesystem_store() {
             return StorageObservation::Absent;
         }
         let recovery = match self.recovery_after_failed_write() {
             Ok(recovery) => recovery,
-            Err(error) => return StorageObservation::Indeterminate(error),
+            Err(error) => {
+                return StorageObservation::Indeterminate(unfinished_work::not_established(&error))
+            }
         };
         let recorded = recovery
             .receipts

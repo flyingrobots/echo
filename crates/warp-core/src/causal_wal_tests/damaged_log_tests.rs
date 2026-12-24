@@ -6,9 +6,12 @@
 use super::*;
 use crate::causal_wal::{
     canonical_segment_path, recover_wal_segment_bytes,
-    truncate_filesystem_segments_failing_at_for_test, WalPieceUnreadable, WalUnfinishedPiece,
+    truncate_filesystem_segments_failing_at_for_test, WalPieceContents, WalUnfinishedPiece,
 };
-use crate::{make_intent_kind, IngressEnvelope, IngressOccurrence, IngressTarget};
+use crate::{
+    make_intent_kind, IngressEnvelope, IngressOccurrence, IngressTarget, StorageObservation,
+    StorageObservationFailure,
+};
 
 /// The log in which a damaged length first lost history: a file aperture's
 /// after three saves, undamaged. The runtime wrote it at 65b39de0a.
@@ -1718,7 +1721,14 @@ fn a_recovery_does_not_change_a_segment_after_another_lease_was_taken() {
 /// What each opening of the log at `root` reports about the pieces it cut.
 fn reported(root: &Path) -> Vec<WalUnfinishedPiece> {
     let store = must_ok(FilesystemWalStore::open(root, FIRST));
-    must_ok(store.unfinished_pieces())
+    must_ok(store.removed_files()).pieces
+}
+
+fn readable(piece: &WalUnfinishedPiece) -> WalPieceContents {
+    match &piece.contents {
+        StorageObservation::Present(contents) => contents.clone(),
+        other => panic!("{other:?}"),
+    }
 }
 
 fn keep_piece(root: &Path, name: &str, bytes: &[u8]) {
@@ -1765,13 +1775,13 @@ fn a_piece_names_what_its_whole_frames_name() {
         let bytes = &whole[..cut];
         let name = tail_name(SECOND, 90, bytes);
         keep_piece(&root, &name, bytes);
-        let mut report = must_ok(store.unfinished_pieces());
+        let mut report = must_ok(store.removed_files()).pieces;
         assert_eq!(report.len(), 1, "cut at {cut}");
         let piece = report.remove(0);
         assert_eq!(piece.file_name, name);
-        let contents = must_ok(piece.contents);
+        let contents = readable(&piece);
         let frames = ends[..3].iter().filter(|&&end| end <= cut).count();
-        assert_eq!((contents.segment_id, contents.offset), (SECOND, 90));
+        assert_eq!((piece.segment_id, piece.offset), (SECOND, 90));
         assert_eq!(
             contents.record_kinds,
             [
@@ -1811,7 +1821,7 @@ fn every_opening_reports_the_pieces_of_all_earlier_ones() {
     let first = reported(&root);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].file_name, tail_name(FIRST, 0, &whole[..cut]));
-    assert!(!must_ok(first[0].contents.clone()).names_nothing());
+    assert!(!readable(&first[0]).names_nothing());
     let settled = contents(&root);
     for opening in ["second", "third"] {
         recovered(&root, opening);
@@ -1826,70 +1836,93 @@ fn every_opening_reports_the_pieces_of_all_earlier_ones() {
     assert_eq!(both.len(), 2);
     assert!(both.contains(&first[0]), "{both:?}");
     assert!(both.is_sorted_by_key(|piece| piece.file_name.clone()));
-    let unnamed = both
-        .iter()
-        .filter(|piece| must_ok(piece.contents.clone()).names_nothing());
+    let unnamed = both.iter().filter(|piece| readable(piece).names_nothing());
     assert_eq!(unnamed.count(), 1);
 }
 
-/// A file whose bytes are not the ones its name states is in the report, and
-/// names nothing. A scratch file is no piece: the segment still holds its
-/// bytes.
+/// A piece whose bytes are not the ones its name states is in the report, and
+/// what it held is not established. So is one that cannot be read, or that
+/// holds no records. One that is gone when it is read is absent.
 #[test]
-fn a_file_that_does_not_hold_what_its_name_states_names_nothing() {
+fn a_piece_that_cannot_be_used_names_nothing() {
     let whole = an_occurred_submission("piece");
     let piece = &whole[..whole.len() - 1];
     let name = tail_name(FIRST, 0, piece);
     let root = log_of("piece-unreadable", &[]);
-    let only = |report: Vec<WalUnfinishedPiece>, name: &str| {
+    let only = |name: &str| {
+        let report = reported(&root);
         assert_eq!(report.len(), 1, "{report:?}");
         assert_eq!(report[0].file_name, name);
-        must_some(report[0].contents.clone().err())
+        assert_eq!((report[0].segment_id, report[0].offset), (FIRST, 0));
+        report[0].contents.clone()
+    };
+    let not_understood = |name: &str| {
+        let contents = only(name);
+        assert!(
+            matches!(
+                contents,
+                StorageObservation::Indeterminate(StorageObservationFailure::NotUnderstood(_))
+            ),
+            "{contents:?}"
+        );
     };
 
     // One byte differs, or the end is gone. Either still decodes up to there.
     for bytes in [&flipped(piece, piece.len() - 1, 0)[..], &piece[..400]] {
         keep_piece(&root, &name, bytes);
-        assert_eq!(
-            only(reported(&root), &name),
-            WalPieceUnreadable::DigestMismatch
-        );
+        not_understood(&name);
     }
     must_ok(fs::remove_file(root.join("removed").join(&name)));
-
-    keep_piece(&root, &format!("{name}.rewrite-tmp"), piece);
-    assert_eq!(reported(&root), []);
-
-    let digest = blake3::hash(piece).to_hex();
-    for other in [
-        "notes.txt".to_owned(),
-        // The right place and digest, not as recovery writes them.
-        format!("segment-1-at-0-{digest}.bin"),
-        name.replace("-at-0-", "-at-+0-"),
-        name.replace("-at-0-", "-at-x-"),
-    ] {
-        keep_piece(&root, &other, piece);
-        assert_eq!(
-            only(reported(&root), &other),
-            WalPieceUnreadable::UnknownName
-        );
-        must_ok(fs::remove_file(root.join("removed").join(other)));
-    }
 
     // The bytes are the ones that were kept, and they are no records.
     let noise = [0x5a; 64];
     let name = tail_name(FIRST, 0, &noise);
     keep_piece(&root, &name, &noise);
-    assert!(matches!(
-        only(reported(&root), &name),
-        WalPieceUnreadable::Undecodable(_)
-    ));
+    not_understood(&name);
     must_ok(fs::remove_file(root.join("removed").join(&name)));
 
     // A directory with the name of a piece cannot be read as one.
     must_ok(fs::create_dir(root.join("removed").join(&name)));
     assert!(matches!(
-        only(reported(&root), &name),
-        WalPieceUnreadable::Io(_)
+        only(&name),
+        StorageObservation::Indeterminate(StorageObservationFailure::NotRead(_))
     ));
+    must_ok(fs::remove_dir(root.join("removed").join(&name)));
+
+    // Its name is listed, and there is no file behind it.
+    #[cfg(unix)]
+    {
+        must_ok(std::os::unix::fs::symlink(
+            "nothing",
+            root.join("removed").join(&name),
+        ));
+        assert_eq!(only(&name), StorageObservation::Absent);
+    }
+}
+
+/// Only a file with a name that recovery gives is a piece. A scratch file is
+/// none: the segment still held its bytes. All others are listed beside the
+/// pieces, whatever they hold.
+#[test]
+fn a_file_without_the_name_of_a_piece_is_none() {
+    let whole = an_occurred_submission("piece");
+    let piece = &whole[..whole.len() - 1];
+    let name = tail_name(FIRST, 0, piece);
+    let digest = blake3::hash(piece).to_hex();
+    let root = log_of("piece-names-other", &[]);
+    let mut others = vec![
+        "notes.txt".to_owned(),
+        format!("{name}.rewrite-tmp"),
+        // The right place and digest, not as recovery writes them.
+        format!("segment-1-at-0-{digest}.bin"),
+        name.replace("-at-0-", "-at-+0-"),
+        name.replace("-at-0-", "-at-x-"),
+    ];
+    for other in &others {
+        keep_piece(&root, other, piece);
+    }
+    others.sort();
+    let store = must_ok(FilesystemWalStore::open(&root, FIRST));
+    let files = must_ok(store.removed_files());
+    assert_eq!((files.pieces, files.other_files), (Vec::new(), others));
 }

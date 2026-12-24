@@ -12,36 +12,48 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
-use thiserror::Error;
-
 use super::log_directory::LogDirectory;
 use super::segment_scan::scan_segment;
 use super::{
     decode_tick_receipt_records, Hash, SubmissionAcceptanceRecord, WalFrame, WalRecordKind,
     WalSegmentId, WalStoreError, WalSubmissionEnvelopeRecord, WalTransactionKind, WAL_REMOVED_DIR,
-    WAL_SEGMENT_REWRITE_SUFFIX,
 };
 use crate::worldline::WorldlineId;
-use crate::IngressEnvelope;
+use crate::{IngressEnvelope, StorageObservation, StorageObservationFailure};
 
-/// One file in the `removed` directory of a log.
+/// The files in the `removed` directory of a log, each kind by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WalRemovedFiles {
+    /// The pieces: the files whose names recovery gives.
+    pub pieces: Vec<WalUnfinishedPiece>,
+    /// The names of all other files. They change nothing. One that ends in
+    /// `.rewrite-tmp` is what a stop left while a piece was written. The segment
+    /// still held those bytes, and the next recovery cut them again.
+    pub other_files: Vec<String>,
+}
+
+/// Bytes that recovery cut off a segment and kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WalUnfinishedPiece {
     /// The file's name.
     pub file_name: String,
-    /// What the piece holds, or why that is not known.
-    pub contents: Result<WalPieceContents, WalPieceUnreadable>,
+    /// The segment the bytes were cut from.
+    pub segment_id: WalSegmentId,
+    /// Where they were in that segment.
+    pub offset: u64,
+    /// What the piece holds. It is absent if the file was gone when it was read
+    /// after its name had been listed, and then nobody knows what it named. It is
+    /// indeterminate if the file could not be read, if its bytes do not have the
+    /// digest in its name, or if they cannot be decoded.
+    pub contents: StorageObservation<WalPieceContents>,
 }
 
 /// What a piece holds, as far as its whole frames say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WalPieceContents {
-    /// The segment the bytes were cut from.
-    pub segment_id: WalSegmentId,
-    /// Where they were in that segment.
-    pub offset: u64,
     /// The kinds of the whole frames, in their order.
     pub record_kinds: Vec<WalRecordKind>,
     /// The kind of the transaction, if the first whole frame shows it.
@@ -63,52 +75,29 @@ impl WalPieceContents {
     }
 }
 
-/// Why a file in the `removed` directory does not say what it holds.
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum WalPieceUnreadable {
-    /// Recovery gives no file such a name.
-    #[error("the name is not one that recovery gives")]
-    UnknownName,
-    /// The file could not be read.
-    #[error("the file cannot be read: {0}")]
-    Io(String),
-    /// The file does not hold the bytes that its name states.
-    #[error("the bytes do not have the digest in the name")]
-    DigestMismatch,
-    /// The bytes are the ones that were cut, and are not understood.
-    #[error("the bytes cannot be decoded: {0}")]
-    Undecodable(String),
-}
-
-/// Reports every file in the `removed` directory of `log`, by name.
-///
-/// A file that a crash left without its final name is not a piece: the segment
-/// still holds those bytes, and the next recovery cuts them again.
-pub(super) fn read_unfinished_pieces(
-    log: &LogDirectory,
-) -> Result<Vec<WalUnfinishedPiece>, WalStoreError> {
+/// Reports every file in the `removed` directory of `log`.
+pub(super) fn read_removed_files(log: &LogDirectory) -> Result<WalRemovedFiles, WalStoreError> {
     let mut paths = log.entries(Path::new(WAL_REMOVED_DIR))?;
-    paths.retain(|path| {
-        path.extension()
-            .is_none_or(|extension| extension != WAL_SEGMENT_REWRITE_SUFFIX)
-    });
     paths.sort();
-    Ok(paths
-        .iter()
-        .map(|path| {
-            let file_name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            let contents = read_piece(&file_name, || log.read(path));
-            WalUnfinishedPiece {
-                file_name,
-                contents,
-            }
-        })
-        .collect())
+    let mut files = WalRemovedFiles::default();
+    for path in paths {
+        let file_name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let Some((segment_id, offset, digest)) = place_in(&file_name) else {
+            files.other_files.push(file_name);
+            continue;
+        };
+        files.pieces.push(WalUnfinishedPiece {
+            contents: read_piece(segment_id, digest, log.read(&path)),
+            file_name,
+            segment_id,
+            offset: super::len_u64(offset),
+        });
+    }
+    Ok(files)
 }
 
 /// The name of the file that keeps bytes with `digest`, cut from `segment_id`
@@ -122,22 +111,36 @@ pub(super) fn piece_name(segment_id: WalSegmentId, offset: usize, digest: blake3
 }
 
 fn read_piece(
-    file_name: &str,
-    read: impl FnOnce() -> io::Result<Vec<u8>>,
-) -> Result<WalPieceContents, WalPieceUnreadable> {
-    let (segment_id, offset, digest) =
-        place_in(file_name).ok_or(WalPieceUnreadable::UnknownName)?;
-    let bytes = read().map_err(|error| WalPieceUnreadable::Io(error.to_string()))?;
+    segment_id: WalSegmentId,
+    digest: blake3::Hash,
+    read: io::Result<Vec<u8>>,
+) -> StorageObservation<WalPieceContents> {
+    let not_understood = |why: String| {
+        StorageObservation::Indeterminate(StorageObservationFailure::NotUnderstood(why))
+    };
+    let bytes = match read {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return StorageObservation::Absent,
+        Err(error) => {
+            return StorageObservation::Indeterminate(StorageObservationFailure::NotRead(
+                error.to_string(),
+            ))
+        }
+    };
     if blake3::hash(&bytes) != digest {
-        return Err(WalPieceUnreadable::DigestMismatch);
+        return not_understood("the bytes do not have the digest in the name".to_owned());
     }
-    let undecodable = |error: WalStoreError| WalPieceUnreadable::Undecodable(error.to_string());
-    let frames = scan_segment(segment_id, &bytes)
-        .map_err(undecodable)?
+    match decode_piece(segment_id, &bytes) {
+        Ok(contents) => StorageObservation::Present(contents),
+        Err(why) => not_understood(why),
+    }
+}
+
+fn decode_piece(segment_id: WalSegmentId, bytes: &[u8]) -> Result<WalPieceContents, String> {
+    let frames = scan_segment(segment_id, bytes)
+        .map_err(|error| error.to_string())?
         .frames;
     let mut contents = WalPieceContents {
-        segment_id,
-        offset: super::len_u64(offset),
         record_kinds: frames
             .iter()
             .map(|frame| frame.header.record_kind)
@@ -149,7 +152,7 @@ fn read_piece(
         occurrence_keys: BTreeSet::new(),
     };
     for frame in &frames {
-        add_names(&mut contents, frame).map_err(WalPieceUnreadable::Undecodable)?;
+        add_names(&mut contents, frame)?;
     }
     Ok(contents)
 }

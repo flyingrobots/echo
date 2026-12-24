@@ -8,17 +8,25 @@ use super::{
     decode_trusted_runtime_wal_payload, BTreeMap, Hash, RecoveryScanReport, TrustedRuntimeWal,
     TrustedRuntimeWalError, TrustedRuntimeWalStore, WalRecordKind, WriterEpochId,
 };
-use crate::causal_wal::{Lsn, SubmissionAcceptanceRecord, WalUnfinishedPiece};
+use crate::causal_wal::{
+    Lsn, SubmissionAcceptanceRecord, WalRecoveryError, WalRemovedFiles, WalStoreError,
+    WalUnfinishedPiece,
+};
 use crate::echo_operation::{admission_refusal_kind_v1, decode_admission_refusal_record};
-use crate::{EchoOperationInvocationAdmissionErrorKind, StorageObservation};
+use crate::{
+    EchoOperationInvocationAdmissionErrorKind, StorageObservation, StorageObservationFailure,
+};
 
 /// What a log holds that leaves the outcome of an operation in doubt.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct UnfinishedWork {
     /// What recoveries cut off the log and kept, by file name: those of
     /// earlier openings, and those of this host after a failed write.
     pub pieces: Vec<WalUnfinishedPiece>,
+    /// The names of the files beside the pieces that are none. They change
+    /// nothing.
+    pub other_files: Vec<String>,
     /// Refusals that may have replaced another outcome, by position.
     pub late_grant_refusals: Vec<LateGrantRefusal>,
 }
@@ -53,16 +61,14 @@ impl TrustedRuntimeWal {
     /// decision is only in a piece.
     ///
     /// [`StorageObservation::Absent`] says that the log was read and holds
-    /// neither. It cannot say that a file deleted from the log's `removed`
+    /// nothing of the kind. It cannot say that a file deleted from the log's `removed`
     /// directory was never there. After a storage failure the answer is
     /// [`StorageObservation::Indeterminate`].
-    pub fn unfinished_work(&self) -> StorageObservation<UnfinishedWork, TrustedRuntimeWalError> {
+    pub fn unfinished_work(&self) -> StorageObservation<UnfinishedWork> {
         match self.read_unfinished_work() {
-            Ok(work) if work.pieces.is_empty() && work.late_grant_refusals.is_empty() => {
-                StorageObservation::Absent
-            }
+            Ok(work) if work == UnfinishedWork::default() => StorageObservation::Absent,
             Ok(work) => StorageObservation::Present(work),
-            Err(error) => StorageObservation::Indeterminate(error),
+            Err(error) => StorageObservation::Indeterminate(not_established(&error)),
         }
     }
 
@@ -70,14 +76,27 @@ impl TrustedRuntimeWal {
         if self.storage_failed || self.store.commit_sync_failed() {
             return Err(TrustedRuntimeWalError::StorageFailed);
         }
-        let pieces = match &self.store {
-            TrustedRuntimeWalStore::Filesystem(store) => store.unfinished_pieces()?,
-            TrustedRuntimeWalStore::InMemory(_) => Vec::new(),
+        let files = match &self.store {
+            TrustedRuntimeWalStore::Filesystem(store) => store.removed_files()?,
+            TrustedRuntimeWalStore::InMemory(_) => WalRemovedFiles::default(),
         };
         Ok(UnfinishedWork {
-            pieces,
+            pieces: files.pieces,
+            other_files: files.other_files,
             late_grant_refusals: late_grant_refusals(&self.store.recover_read_only()?)?,
         })
+    }
+}
+
+/// Whether the log could not be read, or was read and does not say.
+pub(super) fn not_established(error: &TrustedRuntimeWalError) -> StorageObservationFailure {
+    match error {
+        TrustedRuntimeWalError::StorageFailed
+        | TrustedRuntimeWalError::Store(WalStoreError::Io(_))
+        | TrustedRuntimeWalError::Recovery(WalRecoveryError::Store(WalStoreError::Io(_))) => {
+            StorageObservationFailure::NotRead(error.to_string())
+        }
+        _ => StorageObservationFailure::NotUnderstood(error.to_string()),
     }
 }
 

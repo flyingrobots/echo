@@ -75,7 +75,7 @@ mod unfinished_pieces;
 use log_directory::LogDirectory;
 pub use segment_scan::WalSegmentDamage;
 use segment_scan::{damaged, scan_segment, SegmentScan, DISK_RECORD_COMMIT, DISK_RECORD_FRAME};
-pub use unfinished_pieces::{WalPieceContents, WalPieceUnreadable, WalUnfinishedPiece};
+pub use unfinished_pieces::{WalPieceContents, WalRemovedFiles, WalUnfinishedPiece};
 
 const WAL_FRAME_DOMAIN: &[u8] = b"echo:causal_wal:frame:v1\0";
 const WAL_PAYLOAD_DOMAIN: &[u8] = b"echo:causal_wal:payload:v1\0";
@@ -5914,14 +5914,14 @@ impl FilesystemWalStore {
     /// can have been lost: an operation named here may have been decided.
     ///
     /// The report is read from the log's `removed` directory now, so it covers
-    /// earlier openings too. A file that somebody deleted there is not missed.
+    /// earlier openings too. Nothing shows that somebody deleted a file there.
     ///
     /// # Errors
     ///
     /// Returns a store error if the directory cannot be listed. A file in it
     /// that cannot be read is in the report.
-    pub fn unfinished_pieces(&self) -> Result<Vec<WalUnfinishedPiece>, WalStoreError> {
-        unfinished_pieces::read_unfinished_pieces(&self.log)
+    pub fn removed_files(&self) -> Result<WalRemovedFiles, WalStoreError> {
+        unfinished_pieces::read_removed_files(&self.log)
     }
 
     /// The writer lease this store holds, to recover the log writably with it.
@@ -8924,7 +8924,7 @@ fn truncate_filesystem_segments(
 /// `removed` directory, one file for each segment that loses any.
 ///
 /// Recovery never deletes from that directory, and what is in it changes no
-/// decision. [`FilesystemWalStore::unfinished_pieces`] reports it. The file's
+/// decision. [`FilesystemWalStore::removed_files`] reports it. The file's
 /// name holds the segment, the offset the bytes were at and their BLAKE3
 /// digest. So a later tail at the same offset gets a file of its own, and a
 /// truncation that is repeated after a crash writes the same file again. The

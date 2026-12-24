@@ -34,11 +34,11 @@ use warp_core::{
     ObservationError, ObservationFrame, ObservationPayload, ObservationProjection,
     ObservationReadBudget, ObservationRequest, ObserverPlanId, OpticAdmissionTicket,
     OpticArtifactHandle, PatternGraph, PlaybackMode, ProvenanceStore, RuntimeError,
-    RuntimeWalActivationGap, SchedulerKind, StorageObservation, TickDelta, TrustedRuntimeHost,
-    TrustedRuntimeHostError, TrustedRuntimeWal, TrustedRuntimeWalConfig, TrustedRuntimeWalError,
-    TrustedRuntimeWalStoreKind, WarpOp, WorldlineId, WorldlineRuntime, WorldlineState,
-    WorldlineTick, WriterHead, WriterHeadKey, CAUSAL_ANCHOR_SCHEMA_VERSION,
-    OPTIC_ADMISSION_TICKET_KIND, OPTIC_ARTIFACT_HANDLE_KIND,
+    RuntimeWalActivationGap, SchedulerKind, StorageObservation, StorageObservationFailure,
+    TickDelta, TrustedRuntimeHost, TrustedRuntimeHostError, TrustedRuntimeWal,
+    TrustedRuntimeWalConfig, TrustedRuntimeWalError, TrustedRuntimeWalStoreKind, WarpOp,
+    WorldlineId, WorldlineRuntime, WorldlineState, WorldlineTick, WriterHead, WriterHeadKey,
+    CAUSAL_ANCHOR_SCHEMA_VERSION, OPTIC_ADMISSION_TICKET_KIND, OPTIC_ARTIFACT_HANDLE_KIND,
 };
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -4732,7 +4732,9 @@ fn a_running_host_reports_the_piece_of_its_failed_write_as_the_next_ones_do() {
 
     let first = unfinished_pieces(&host);
     assert_eq!(first.len(), 1);
-    let contents = first[0].contents.clone().expect("the piece is readable");
+    let StorageObservation::Present(contents) = first[0].contents.clone() else {
+        panic!("the piece is readable: {first:?}");
+    };
     assert_eq!(
         contents.transaction_kind,
         Some(WalTransactionKind::SubmissionIntake)
@@ -4759,6 +4761,35 @@ fn a_running_host_reports_the_piece_of_its_failed_write_as_the_next_ones_do() {
         "the piece named this submission"
     );
     assert_eq!(unfinished_pieces(&host), first);
+    drop(host);
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
+/// Pieces that cannot be listed are not absent, and neither is the rest of the
+/// report.
+#[cfg(unix)]
+#[test]
+fn pieces_that_cannot_be_listed_are_not_absent() {
+    use std::os::unix::fs::PermissionsExt;
+    let wal_root = temp_runtime_wal_dir("piece-unlisted");
+    let (host, _) = host_on(&wal_root);
+    let report = || host.runtime_wal().expect("the log").unfinished_work();
+    let removed = wal_root.join("removed");
+    fs::create_dir(&removed).expect("the directory is made");
+    assert_eq!(report(), StorageObservation::Absent);
+    let set_mode = |mode| {
+        fs::set_permissions(&removed, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    set_mode(0o000);
+    let unlisted = report();
+    set_mode(0o700);
+    assert!(
+        matches!(
+            unlisted,
+            StorageObservation::Indeterminate(StorageObservationFailure::NotRead(_))
+        ),
+        "{unlisted:?}"
+    );
     drop(host);
     fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
 }
@@ -4807,7 +4838,7 @@ fn assert_the_report_is_indeterminate(host: &TrustedRuntimeHost) {
     assert!(
         matches!(
             report,
-            StorageObservation::Indeterminate(TrustedRuntimeWalError::StorageFailed)
+            StorageObservation::Indeterminate(StorageObservationFailure::NotRead(_))
         ),
         "{report:?}"
     );

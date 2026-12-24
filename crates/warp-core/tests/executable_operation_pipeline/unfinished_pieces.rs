@@ -19,7 +19,7 @@ use warp_core::causal_wal::{
 use warp_core::{
     EchoOperationBudgetV1, EchoOperationInvocationAdmissionPolicy, IngressTarget,
     InstalledEchoOperation, LateGrantRefusal, NodeKey, StorageObservation, TrustedRuntimeWalConfig,
-    TrustedRuntimeWalError, UnfinishedWork, WriterHeadKey,
+    UnfinishedWork, WriterHeadKey,
 };
 
 /// The one piece of the pass whose commit after `skipped` others fails.
@@ -34,13 +34,13 @@ fn piece_of_failed_pass(owner: &mut TrustedRuntimeHost, skipped: u32) -> WalPiec
         panic!("a piece was set aside");
     };
     assert_eq!(work.pieces.len(), 1, "{work:?}");
-    let piece = work.pieces.remove(0);
-    piece.contents.expect("the piece is readable")
+    match work.pieces.remove(0).contents {
+        StorageObservation::Present(contents) => contents,
+        other => panic!("the piece is readable: {other:?}"),
+    }
 }
 
-fn unfinished(
-    owner: &TrustedRuntimeHost,
-) -> StorageObservation<UnfinishedWork, TrustedRuntimeWalError> {
+fn unfinished(owner: &TrustedRuntimeHost) -> StorageObservation<UnfinishedWork> {
     owner
         .runtime_wal()
         .expect("the log is open")

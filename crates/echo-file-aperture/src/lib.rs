@@ -1268,7 +1268,8 @@ pub enum FileApertureError {
 /// change to a causal site it holds and to a binding declared to it, in
 /// order. Two of these issue the same coordinate only when they were opened
 /// in one scope and have seen the same changes, and then they hold the same
-/// content.
+/// content. The names an aperture was opened with are not part of it, because
+/// a coordinate is of content.
 ///
 /// It remembers what it decided for every operation its caller is not
 /// finished with, within its [`FileSessionLimits`]. It has no storage, so a

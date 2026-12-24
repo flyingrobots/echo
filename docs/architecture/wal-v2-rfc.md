@@ -122,7 +122,7 @@ The semantic frame and commit records stay as they are where possible. Exact off
 - **Trailer.** The length again, an end mark, and a digest over header, body and trailer. A backward scan may use it to locate damage. It never justifies skipping damaged bytes.
 - **Frontier.** One small named file that says how far committed history certainly reached: store, generation, writer epoch, segment, end offset, last LSN, commit digest, the start of the retained chain, and the checkpoint that stands for anything before it. It also says in which **phase** the store is: being created, open, or being rewritten by a recovery. It has its own check. A missing frontier never means an empty store.
 
-**Storage lineage.** The store in the header and in the frontier is its storage lineage: an identity given to the store when it is created, by the host, since this part of Echo has neither clock nor random source. The proposal is that the commit digest covers it through the records root. What the commit digest covers is not settled before decision 7. Without lineage, a statement about one store fits any store with the same inputs, and a segment or a frontier from another store with equal history would pass.
+**Storage lineage.** The store in the header and in the frontier is its storage lineage: an identity given to the store when it is created, by the host, since this part of Echo has neither clock nor random source. The proposal is that the commit digest covers it through the records root. What the commit digest covers is not settled (section 11). Decision 13 says which copy keeps its lineage and which gets a new one. How a copy with a new lineage keeps its older records is open. Without lineage, a statement about one store fits any store with the same inputs, and a segment or a frontier from another store with equal history would pass.
 
 Lineage says where bytes were stored, and nothing about what they mean. Two stores that were created apart and given the same inputs then have different WAL commit digests and the same worldline commits, state roots and operation receipts. So lineage never enters those, and comparing two stores for equal meaning never uses the WAL commit digest.
 
@@ -194,7 +194,7 @@ This costs a recovery that finds something beyond the frontier one copy of each 
 A save makes two commits today, the submission and its tick. They can share one publication where every guarantee stays:
 
 - **Nobody was told of the submission alone.** A caller that waits for the settlement gets one answer, after the frontier covers both. A caller that asks only for the acceptance of a submission gets that answer only after a frontier covers it, so its submission is published at once and the tick later.
-- **A crash between the two leaves nothing half known.** If only the submission survived beyond the frontier, and nothing of its tick, it is reconciled as pending and decided once. If a part of its tick was set aside, the submission is still reconciled, but its outcome is **unknown, and it is not decided** (section 7).
+- **A crash between the two leaves nothing half known.** If only the submission survived beyond the frontier, and nothing of its tick, it is reconciled as pending and decided. That is the first decision, as long as the frontier did not go back unseen. If it did, an acknowledged save can be decided a second time here (section 9), and whether decision 16 covers that is open (section 11). If a part of its tick was set aside, the submission is still reconciled, but not decided. That is a reading of decision 16 and not the owner's word (section 7).
 - **Nothing outside Echo happens before the publication** of what caused it.
 
 ### What it costs
@@ -241,7 +241,7 @@ flowchart TD
 1. **Inspect.** Take the writer lease, read the frontier, the ledger and every segment, and write nothing. Read-only inspection gives the same answer. Nothing is reconciled before it was compared.
 2. **Classify.** The table below gives the decision, with separate reasons for evidence that contradicts and evidence that is missing.
 3. **Plan.** A repair is a value that names the exact inputs by digest, what would be removed and where the copy goes. Making a plan changes nothing.
-4. **Authorize.** Opening and reconciling remove nothing and need no authority. Setting an unfinished transaction aside is authorized by decision 4, under the conditions below. **Every other repair needs explicit authority**, given for one plan by the person who runs the store (decision 12). A program may prepare a plan and does not approve it. The authority names the store by its lineage, the damage that was observed, the plan, and the basis the plan expects, each by digest. It is good for that and nothing else, and it is spent when it was used.
+4. **Authorize.** Opening and reconciling remove nothing and need no authority. Setting an unfinished transaction aside is authorized by decision 4, under the conditions below. **Every other repair needs explicit authority**, given for one plan by the person who runs the store (decision 12). The authority names the store by its lineage, the damage that was observed, the plan, and the basis the plan expects, each by digest. It is good for that and nothing else, and it is spent when it was used.
 5. **Execute.** Compare the store, the damage and the basis with the authority under the same lease. If anything differs, the authority is void. Keep the original bytes durably before removing any.
 6. **Verify.** Inspect again, from the start.
 
@@ -275,17 +275,28 @@ If the operation is found only in a tail that was set aside, **its outcome is un
 
 > An operation discovered in preserved unfinished evidence remains uncertain unless its original settlement or absence of settlement can be independently established. Never silently reconsider an uncertain operation as new.
 
-What follows from it for the design:
+The owner also said:
 
-- **Nothing decides it by itself,** neither a retry nor a scheduler pass. That includes a submission that was reconciled as pending while a part of its tick was set aside.
-- **The way to ask is a lookup that never decides,** [flyingrobots/echo#1820](https://github.com/flyingrobots/echo/issues/1820). For such an operation it answers `OutcomeUnknown`. A proposal under the same identity has to answer the same.
-- **It becomes known when that is established independently.** If the original settlement is established, that settlement is the answer. If it is established that there never was one, the operation can be resumed. The frontier is no such evidence, and neither is the silence of a witness. What is, and the protocol for resuming, are open (section 11).
-- **A person may go on with a new operation,** under a new identity. That is not a retry. The first one may have been settled, so the same effect can happen twice, and whoever asks for it has to be told so before.
-- **Deleting the copy does not make the operation new.** Otherwise releasing a file would change what Echo answers. So the store has to remember the identities by itself. How it does is not designed.
+- **The way to ask is a lookup that never decides,** [flyingrobots/echo#1820](https://github.com/flyingrobots/echo/issues/1820). For such an operation it answers `OutcomeUnknown`. It gives the same answer for an operation that was never proposed, so the lookup alone cannot tell the two apart.
+- **It can be resumed** if it is established independently that it was never settled.
+- **A new operation is not a retry.** A person may go on with one, under a new identity. The first one may have been settled, so the same effect can happen twice, and the person should understand that.
 
-The price is that an ordinary crash in the middle of a save can leave that save without an answer until somebody acts.
+**Readings of this page.** The owner has confirmed none of them:
 
-**What this does not cover.** An operation that left no trace cannot be told from one that was never sent. The same holds if the part that survived does not yet name the operation. After the loss described in section 9, Echo can still take those as new.
+- A scheduler pass does not decide such an operation either. So a submission that was reconciled as pending stays undecided if a part of its tick was set aside.
+- A proposal under the same identity answers `OutcomeUnknown`, like the lookup.
+- The frontier is no independent evidence, and neither is the silence of a witness. What is, and the protocol for resuming, are open (section 11).
+- Deleting the copy does not make the operation new. Otherwise releasing a file would change what Echo answers. So the store has to remember the identities by itself. How it does is not designed.
+
+**The price** is more than one save without an answer after an ordinary crash:
+
+- **One torn tail can leave many operations unknown.** With v2 one transaction holds a whole round, for every writer head (section 11). Every operation in it is then uncertain until somebody acts. If the part that survived names only some of them, the store cannot say which others were in the round.
+- **One undecided submission could block every later save.** The file aperture submits the next proposal only after the pending one was decided ([its README](../../crates/echo-file-aperture-runtime/README.md)). It also tries to decide it when it opens, and before it closes a session. If nothing may decide that submission, this rule has to change. How is open (section 11).
+
+**What decision 16 does not clearly cover.** Both cases need the loss described in section 9:
+
+- **The submission survived whole, and nothing of its tick.** The save was acknowledged, the frontier went back, and the log was cut between the two. There is a trace of the operation, but it is a complete record in the log and no tail that was set aside. Nothing shows that a tick is missing. Section 6 decides it, which is then **a second decision of an acknowledged save.** Whether decision 16 forbids that is a question for the owner (section 11).
+- **Nothing that names the operation survived.** It cannot be told from one that was never sent, and Echo can take it as new.
 
 ### Every step and every failure
 
@@ -339,11 +350,11 @@ If a history has to be kept, a separate tool converts it into a new store. The t
 
 **What a profile claims, and what it does not.** In the owner's words: "A finite test campaign cannot prove that a filesystem will never produce a hole under every conceivable failure." So a profile names its **failure model**: the failures it is qualified against, such as a process that dies, a sync that reports an error or a loss of power. For those it establishes the properties above, by documentation of the filesystem and by evidence that can be run again. It claims nothing about other failures. **If recovery observes what the profile excludes, it refuses,** for example a gap on storage that is qualified to leave none. The profile is never a reason to explain the observation away.
 
-This qualification belongs to the conformance work of Keep and Axio, which has the architecture for it: shared laws, a profile for each filesystem, crash campaigns, and Axio as the offline judge ([flyingrobots/keep#490](https://github.com/flyingrobots/keep/issues/490)). Echo reuses the laws that are the same, and the laws that only Echo needs are added there. That workstream has no task for Echo's profiles yet.
+This qualification belongs to the conformance work of Keep and Axio, which has the architecture for it: shared laws, a profile for each filesystem, crash campaigns, and Axio as the offline judge ([flyingrobots/keep#490](https://github.com/flyingrobots/keep/issues/490)). Echo reuses the laws that are the same, and the laws that only Echo needs are added there. That issue does not fit this yet: it lists "WARP DRIVE and Echo" as out of scope and has no task for Echo's profiles. It needs to be amended.
 
 **Rollback.** This is a known limit of v2. The frontier lies in the same store as the log. A restored backup, a restored machine image or a storage device that forgets both leaves a consistent older store, and recovery opens it. No check inside the store can see that. "Open" means that the local evidence agrees with itself, not that nothing is missing.
 
-**The frontier alone can go back too.** In plain words: **if the frontier goes back to an older version and the end of the log is lost as well, Echo can lose saves that it had acknowledged, open as if nothing had happened, and take operations that left no trace as new.** One that can still be read in what was set aside is not decided again (section 7). It does not matter how many saves were made after the older frontier. What matters is what is left of them. A restored file or a device that forgets a confirmed rename can move the frontier. The log has to be cut short too, by the same or by another fault.
+**The frontier alone can go back too.** In plain words: **if the frontier goes back to an older version and the end of the log is lost as well, Echo can lose saves that it had acknowledged, open as if nothing had happened, and decide the same operations a second time.** That happens to an operation that left no trace, and also to one whose submission survived whole while its tick is gone. Only one that can be read in what was set aside is not decided again (section 7). It does not matter how many saves were made after the older frontier. What matters is what is left of them. A restored file or a device that forgets a confirmed rename can move the frontier. The log has to be cut short too, by the same or by another fault.
 
 The mark shows this only if a record survives that was written after a later publication, at least as far as its mark. An example: A, B and C were acknowledged one after the other, and the frontier is back at A.
 
@@ -355,7 +366,7 @@ The mark shows this only if a record survives that was written after a later pub
 | B, and C up to before its mark | Reconciles B, sets the part of C aside, opens | C, and any later ones       | Both reports, as after an ordinary crash                           |
 | B, and C including its mark    | Refuses                                       | None without notice         | The refusal, with both positions                                   |
 
-In the second and the fourth row, the operation in the part that was set aside stays uncertain if it can be read there. The operator never sees that a report is about acknowledged work, and never how many saves are missing. This breaks both rules of section 1. A second copy of the frontier would narrow it and cost further syncs for every save. This RFC does not propose one. A witness outside the store can show it.
+An acknowledged save is two transactions, a submission and a tick. If the cut lies between them, the submission is whole and is reconciled as pending, no tail is set aside, and the save is decided a second time. In the second and the fourth row, the operation in the part that was set aside stays uncertain if it can be read there. The operator never sees that a report is about acknowledged work, and never how many saves are missing. This breaks both rules of section 1. A second copy of the frontier would narrow it and cost further syncs for every save. This RFC does not propose one. A witness outside the store can show it.
 
 **What receipts as witnesses need from this format.** [Witnessed commitments](witnessed-commitments-rfc.md) and [reconstruction from several witnesses](causal-reconstruction-rfc.md) are independent follow-up work, and v2 waits for neither. From this format it needs four things: a commit digest that names its store and pins all earlier history, that digest and its LSN handed to the caller, a statement made only after the frontier is durable, and records that can be checked against the digest whoever supplies them.
 
@@ -377,7 +388,7 @@ These hold for [flyingrobots/echo#1789](https://github.com/flyingrobots/echo/iss
 2. Tests cover repeated interruptions of the same recovery, a full disk at every step that writes, and several processes that compete for the lease, creators among them.
 3. Each storage profile brings evidence that a new rename and its sync hold after an earlier sync failed. This matters most for APFS, about which nothing is known here.
 4. After a segment was rewritten, the writer appends only through the new file. A handle that was opened before the rename still writes to the old one, which no name leads to.
-5. Tests show for an operation in a tail that was set aside that neither a retry, a scheduler pass nor a restart decides it, also after the copy was deleted, and that the lookup answers `OutcomeUnknown`. The model knows no operations and does not cover this.
+5. Tests show for an operation in a tail that was set aside that no retry decides it, also after a restart, and that the lookup answers `OutcomeUnknown`. If the owner confirms the readings in section 7, they show the same for a scheduler pass and after the copy was deleted. The model knows no operations and does not cover this.
 
 ## 11. The owner's decisions
 
@@ -394,7 +405,7 @@ All of them were made on 2026-12-23. The section that belongs to each is in brac
 9. **Storage.** "Qualify named storage profiles with explicit evidence, starting with journaled ext4 and local writable APFS. Reuse the filesystem conformance architecture where applicable." (Section 9)
 10. **Whole-store rollback.** "Document whole-store rollback as a v2 limitation. Witnessed commitments and collective reconstruction remain independent follow-up work." (Section 9)
 11. **Scheduler time: decided.** It completes decision 7 and is described [below](#decision-7-amended-the-format-is-not-frozen-before-the-scheduler-is-understood).
-12. **Who gives recovery authority: decided.** "Explicit operator approval, one plan at a time." The person who runs the store approves, after seeing the damage and the plan. The same holds for recording a deliberate fork, for putting a history in place that was rebuilt from witnesses, and for settling a dispute. Neither a witness nor the program that rebuilds a history approves the result. (Section 7)
+12. **Who gives recovery authority: decided.** "Explicit operator approval, one plan at a time." The person who runs the store approves, after seeing the damage and the plan. An agent may prepare a plan and approves none, unless the owner allows it. The same holds for recording a deliberate fork, for putting a history in place that was rebuilt from witnesses, and for settling a dispute. Neither a witness nor the program that rebuilds a history approves the result. (Section 7)
 13. **Identity of a copy: decided.** "Preserve continuity and distinguish independent copies." A moved store keeps its lineage. A copy that goes on by itself gets a new one, which names the old one and the place where they part. A restored backup gets a new one unless it is shown that nothing is missing. A store rebuilt from witnesses keeps the old one only if every record is exactly the original. Echo cannot see that somebody copied a directory with ordinary tools, so whoever copies has to say so or use a command of Echo. (Section 5)
 14. **What was set aside: decided.** "Preserve until explicitly released." Echo never deletes a copy by itself. It lists them with date and size, and a person deletes them by a command. (Section 7)
 15. **Storage that can leave a gap: decided, as amended.** The proposal was that storage does not qualify unless a test shows that it leaves none. The owner's amendment: "Define the supported failure model, establish the required storage properties through documentation and executable evidence, and refuse recovery when observations contradict those properties." And: "This belongs directly in the Keep/Axio conformance workstream." No profile is qualified yet. (Section 9)
@@ -422,12 +433,15 @@ The envelope, the frontier's place in the acknowledgement, and the recovery of s
 
 ### Still open
 
-The five points that stood here are decisions 12 to 16. These follow from the answers and are not decided:
+The five points that stood here are decisions 12 to 16. These follow from the answers and are not decided. Points 4 to 6 are questions for the owner:
 
 1. **What establishes independently** that an uncertain operation was settled, or that it never was, and the protocol for resuming it. A verified statement of a witness could show the first. Nothing is known yet that shows the second.
-2. **How the store remembers** the identities of uncertain operations after a copy was deleted, and what it does with a copy in which no identity can be read.
+2. **How the store remembers** the identities of uncertain operations after a copy was deleted, and what it does with a copy in which not every identity can be read.
 3. **How a copy with a new lineage keeps its older records,** which carry the old lineage. Section 7 refuses a record whose lineage differs.
-4. **How an approval is written down and checked.** Decision 12 says who gives it and that it covers one plan. A signed form was considered and not chosen.
+4. **Does decision 16 cover a submission that survived whole while its tick is gone?** This is a question for the owner. If the frontier went back, deciding it is a second decision of an acknowledged save. Echo cannot tell that from an ordinary crash between the two transactions, so if the answer is yes, every submission that is found without its tick beyond the frontier has to wait as well.
+5. **What happens to later saves while one submission stays undecided.** Today the file aperture submits nothing before the pending submission was decided. With the reading in section 7, one such submission would block every later save.
+6. **Whether the readings in section 7 are right.**
+7. **How an approval is written down and checked.** Decision 12 says who gives it and that it covers one plan. A signed form was considered and not chosen.
 
 ## 12. Where the first draft was wrong
 

@@ -500,8 +500,9 @@ pub struct SchedulerStatus {
     /// Current run generation token, if a run is active or recently completed.
     pub run_id: Option<RunId>,
     /// Global tick at the end of the latest runtime cycle. A cycle that records
-    /// neither a commit nor an attempt leaves it where it was; strand
-    /// settlements between cycles move it too.
+    /// neither a commit nor an attempt leaves it where it was. A strand
+    /// settlement moves the tick too, but this field shows that only after
+    /// the next intent.
     pub latest_cycle_global_tick: Option<GlobalTick>,
     /// Latest runtime cycle that produced a commit.
     pub latest_commit_global_tick: Option<GlobalTick>,

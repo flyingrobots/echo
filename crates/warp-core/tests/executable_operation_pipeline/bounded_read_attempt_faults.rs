@@ -32,7 +32,7 @@ fn second_head(head: WriterHeadKey) -> WriterHeadKey {
 /// A host on the filesystem WAL at `wal_dir`, with the root's `document`
 /// atom `hello` and, with `two_heads`, a second writer head. A fresh log
 /// gets the retained package installed; a reopened log recovers it.
-fn host(
+pub(super) fn host(
     wal_dir: &std::path::Path,
     two_heads: bool,
     fresh: bool,
@@ -64,7 +64,7 @@ fn host(
 /// Submits a read on `head_key` whose grant lacks `ReadAtoms`: a lone
 /// violator, recorded as an attempt.
 /// `expected` makes each violator a distinct submission.
-fn submit_violator(
+pub(super) fn submit_violator(
     owner: &mut TrustedRuntimeHost,
     head_key: WriterHeadKey,
     expected: &[u8],

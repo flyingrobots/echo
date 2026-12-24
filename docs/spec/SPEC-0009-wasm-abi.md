@@ -102,7 +102,7 @@ treat that lower-level path as proof that optic capability or law was admitted.
 
 The ABI names worldline ticks for append position, global ticks for the correlation of recorded work, and run ids for control-plane generation. No ABI field depends on wall-clock time for semantics.
 
-Since `ABI_VERSION` 13, a global tick counts what was recorded and not every cycle. A cycle that records a commit or an attempt moves it by one. Outside a cycle, `settle_strand` moves it by one for each decision it appends. A cycle that finds no work moves nothing: `latest_cycle_global_tick`, `last_quiescent_global_tick` and the `observed_after_global_tick` of an observation stay where they were, and all three are absent until something is recorded. So `observed_after_global_tick` tells which recorded work an observation can include, and not how many cycles ran before it. The ABI does not say how many cycles were idle.
+Since `ABI_VERSION` 13, a global tick counts what was recorded and not every cycle. A cycle that records a commit or an attempt moves it by one. Outside a cycle, `settle_strand` moves it by one for each decision it appends. An observation shows that at once, and the scheduler status only after the next intent. A cycle that finds no work moves nothing: `latest_cycle_global_tick`, `last_quiescent_global_tick` and the `observed_after_global_tick` of an observation stay where they were, and all three are absent until something is recorded. So `observed_after_global_tick` tells which recorded work an observation can include, and not how many cycles ran before it. The ABI does not say how many cycles were idle.
 
 ## Decision 5: Results use canonical CBOR envelopes
 

@@ -1572,6 +1572,103 @@ fn work_behind_a_void_read_waits_for_a_pass_without_a_record() {
     assert_eq!(passes, [(1, 2), (1, 1), (1, 0)], "one is decided per pass");
 }
 
+/// A reopened host with waiting work that is void: its passes are silent, as
+/// they were before it was reopened, and work that comes to another head is
+/// decided in its first pass.
+#[test]
+fn waiting_void_work_is_silent_and_blocks_no_other_head_after_a_reopen() {
+    let mut rig = Rig::new(
+        Shape::ReadsOnTwoHeads(u32::MAX),
+        Schedule::at(0, 0, false),
+        true,
+    );
+    read_at(&mut rig, 0, "A");
+    assert_eq!(decided_per_void_pass(&mut rig, 1), [Vec::<String>::new()]);
+    rig.restart();
+    let mut written = Vec::new();
+    for _ in 0..3 {
+        assert_eq!(decided_per_void_pass(&mut rig, 1), [Vec::<String>::new()]);
+        assert_eq!(rig.global_tick(), 0);
+        written.push(rig.wal_digests());
+    }
+    assert_eq!(written[0], written[1], "a silent pass writes nothing");
+    assert_eq!(written[1], written[2], "a silent pass writes nothing");
+    rig.mix(1, 0, "N1");
+    assert_eq!(decided_per_void_pass(&mut rig, 1), [["N1"]]);
+    assert_eq!(rig.global_tick(), 1);
+}
+
+/// KNOWN DEFECT (flyingrobots/echo#819). A filesystem log refuses a pass in
+/// which two heads record, each time it is tried. Which passes these are
+/// depends on the parity of the tick. The first head has a read that stays
+/// void, and a pass records nothing. Then a native intent comes for it, and a
+/// read that will be refused for the second head. An odd tick serves the
+/// native intent beside the refusal: nothing is ever decided, until something
+/// outside changes the work or the heads. An even one serves the void read
+/// beside it, and everything is decided. When silent passes moved the tick,
+/// the first one did not happen here, and the second one did.
+#[test]
+fn known_defect_two_heads_that_record_together_are_refused_for_ever() {
+    for warm_up in [1, 2] {
+        let mut rig = Rig::new(
+            Shape::ReadsOnTwoHeads(u32::MAX),
+            Schedule::at(0, 0, false),
+            true,
+        );
+        for index in 0..warm_up {
+            rig.mix(0, 0, &format!("warm-{index}"));
+            assert_eq!(decided_per_void_pass(&mut rig, 1).concat().len(), 1);
+        }
+        read_at(&mut rig, 0, "A");
+        assert!(decided_per_void_pass(&mut rig, 1).concat().is_empty());
+        assert_eq!(rig.global_tick(), warm_up);
+        rig.mix(0, 0, "N0");
+        read_at(&mut rig, 1, "B");
+        // The first read of each pass is that of the first head, if its
+        // Actions have the turn.
+        let mut pass = |voids| {
+            rig.host_mut().inject_bounded_read_voids_for_test(voids);
+            rig.host_mut().tick_once().map(|_| ())
+        };
+        if warm_up == 1 {
+            for _ in 0..11 {
+                assert!(matches!(
+                    pass(0),
+                    Err(TrustedRuntimeHostError::Wal(
+                        TrustedRuntimeWalError::FilesystemAtomicBatchUnsupported { .. }
+                    ))
+                ));
+            }
+            assert_eq!(rig.global_tick(), 1, "every pass is undone");
+        } else {
+            for _ in 0..3 {
+                pass(1).expect("the pass runs");
+            }
+            for (label, id, action) in rig.waiting.clone() {
+                assert!(rig.decision(&id, action).is_some(), "{label} is decided");
+            }
+        }
+    }
+}
+
+/// Every head whose Actions were all void takes a second turn while the pass
+/// has no record, and not only the first of them. The first head has nothing
+/// but void work, so its second turn finds nothing.
+#[test]
+fn a_second_turn_that_finds_nothing_passes_on_to_the_next_head() {
+    let mut rig = Rig::new(
+        Shape::ReadsOnTwoHeads(u32::MAX),
+        Schedule::at(0, 0, false),
+        true,
+    );
+    read_at(&mut rig, 0, "A0");
+    read_at(&mut rig, 1, "A1");
+    rig.mix(1, 0, "N1");
+    assert_eq!(rig.global_tick(), 0, "the Actions have the turn");
+    assert_eq!(decided_per_void_pass(&mut rig, 1), [["N1"]]);
+    assert_eq!(rig.global_tick(), 1);
+}
+
 /// Void work and nothing else: no pass records anything, however often it is
 /// tried, and nothing that a later decision can see changes. The first pass
 /// writes the read's grant, which is durable before the read is admitted.

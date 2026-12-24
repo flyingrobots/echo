@@ -3,7 +3,7 @@
 
 # UNCERTAINTY-IS-CAUSAL-STATE
 
-**Status:** Normative for new work, ruled by the owner on 2026-12-23. Echo does not keep all of it yet, see [What Echo does today](#what-echo-does-today).
+**Status:** Normative for new work. The owner ruled the principle and the table of R1 on 2026-12-23. R2 to R5 paraphrase the same ruling, and mark what this page infers. Echo does not keep all of it yet, see [What Echo does today](#what-echo-does-today).
 
 ## Invariant
 
@@ -42,11 +42,11 @@ An operation whose correctness depends on unresolved effects MUST NOT assume tha
 
 ### R5 — No frontier passes an unresolved operation silently
 
-An acknowledgement frontier MUST NOT advance over an unresolved operation without saying so, and a bounded window stays bounded. A recovery path has to keep the uncertainty and must not remove it to make room.
+An acknowledgement frontier MUST NOT advance over an unresolved operation without saying so, and a bounded window stays bounded. A recovery path has to keep the uncertainty. This page infers that it must not be removed to make room.
 
 ## What Echo does today
 
-- The file-aperture contract has `OutcomeUnknown` for an operation it has forgotten, and never decides that operation again ([File aperture](../topics/FileAperture.md#forgotten-decisions)).
-- **R2 is not kept after a crash.** The runtime binding decides a submission that it finds in the log without a decision. The owner ruled that this changes for the log of today, as a task of its own.
-- **R3 and R4 have no mechanism.** Nothing records that an operation is unresolved, or what depends on it. How Echo tells that two operations are independent is not designed.
+- **R1 and R2** hold for a file operation that was forgotten ([File aperture](../topics/FileAperture.md#forgotten-decisions)). They do not hold for a submission that the log holds without a settlement, after a restart or after a Tick that failed: the file aperture's runtime binding decides it. [flyingrobots/echo#1837](https://github.com/flyingrobots/echo/issues/1837) holds it back, and [flyingrobots/echo#1838](https://github.com/flyingrobots/echo/issues/1838) answers `OutcomeUnknown`. The owner said "D4 applies to today's WAL", and named only WAL v2 for a request of which no trace of a settlement is left. That today's log follows the same rule there is a reading of the first statement.
+- **R3 and R4** have no mechanism for submitted operations and file saves: nothing records there that an outcome is unresolved, or what depends on it. [flyingrobots/echo#1838](https://github.com/flyingrobots/echo/issues/1838) adds both for file saves. External actions do have a durable `OutcomeUnknown` settlement ([ADR 0026](../adr/0026-durable-external-action-settlement.md)).
+- **R5** holds while an aperture is open: an acknowledgement that covers an undecided operation is refused. The runtime binding loses its acknowledgements at a restart. [flyingrobots/echo#1839](https://github.com/flyingrobots/echo/issues/1839) adds a recorded way for a session to go on.
 - WAL v2 is designed to keep these rulings and is not built. [Its RFC](../architecture/wal-v2-rfc.md#an-operation-whose-outcome-is-unknown) has the details and the open points.

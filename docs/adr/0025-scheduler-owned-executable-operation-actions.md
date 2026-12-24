@@ -17,7 +17,7 @@
   marked where it appears. The merge accepts this as architecture; the detailed
   bridge contract stays provisional until executable evidence, per
   [What merging accepts](../architecture/authored-operation-effects.md#what-merging-accepts)
-- **Superseded in part by:** [Scheduler time and causal time, section 13](../architecture/scheduler-and-causal-time.md#13-the-owners-decisions), decided by the owner on 2026-12-23, for the choice between the two categories and for when the global coordinate advances, marked where it appears. The code still follows the text below until [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206) and [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831) are merged
+- **Superseded in part by:** [Scheduler time and causal time, section 13](../architecture/scheduler-and-causal-time.md#13-the-owners-decisions), decided by the owner on 2026-12-23, for the choice between the two categories and for when the global coordinate advances, marked where it appears, and by [WAL v2, decision 17](../architecture/wal-v2-rfc.md#11-the-owners-decisions) for what a restart does with a pending Action. The code still follows the text below until [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206), [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831) and [flyingrobots/echo#1837](https://github.com/flyingrobots/echo/issues/1837) are merged
 
 ## Context
 
@@ -71,6 +71,8 @@ Echo resolves the exact installed package, issues ticketed runtime ingress, and
 places the Action in the normal target head inbox. A restart reconstructs the
 accepted pending Action from retained submission material; admission and
 staging are deterministic and repeatable.
+
+> **Superseded in part (2026-12-23), not implemented yet:** by [WAL v2, decision 17](../architecture/wal-v2-rfc.md#11-the-owners-decisions). A restart can still reconstruct such an Action. It does not decide it, unless it is established that the Action was never settled. The ruling names WAL v2, and is read as covering the log of today as well, where the code changes with [flyingrobots/echo#1837](https://github.com/flyingrobots/echo/issues/1837). Until then a restarted host decides it as described here.
 
 ### The scheduler owns evaluation
 

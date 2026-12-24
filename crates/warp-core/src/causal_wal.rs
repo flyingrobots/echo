@@ -8725,9 +8725,13 @@ struct LogScan {
 /// The ledger is read first. A writer beside this reader makes the log longer
 /// before it writes a ledger that knows the new commits.
 fn read_log(log: &LogDirectory) -> Result<LogScan, WalStoreError> {
+    read_log_in_steps(log, || ())
+}
+
+/// [`read_log`], calling `between` after the ledger and before the log.
+fn read_log_in_steps(log: &LogDirectory, between: impl FnOnce()) -> Result<LogScan, WalStoreError> {
     let ledger = read_writer_epoch_ledger(log)?;
-    #[cfg(test)]
-    run_step_between_ledger_and_log_for_test();
+    between();
     let (frames, commits, torn_tail) = read_filesystem_segments(log)?;
     ensure_log_reaches_ledger(&ledger, &commits)?;
     Ok(LogScan {
@@ -8738,30 +8742,15 @@ fn read_log(log: &LogDirectory) -> Result<LogScan, WalStoreError> {
     })
 }
 
+/// [`read_log`], running `step` between its two readings. Returns the number
+/// of commits it read.
 #[cfg(test)]
-thread_local! {
-    static STEP_BETWEEN_LEDGER_AND_LOG: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn run_step_between_ledger_and_log_for_test() {
-    // The step is taken out first, because it can read a log itself.
-    let step = STEP_BETWEEN_LEDGER_AND_LOG.with(std::cell::RefCell::take);
-    if let Some(step) = step {
-        step();
-    }
-}
-
-/// [`recover_filesystem_store`], running `step` between its reading of the
-/// ledger and its reading of the log.
-#[cfg(test)]
-pub(crate) fn recover_filesystem_store_with_step_for_test(
+pub(crate) fn read_log_with_step_for_test(
     root: &Path,
-    step: impl FnOnce() + 'static,
-) -> Result<RecoveryScanReport, WalRecoveryError> {
-    STEP_BETWEEN_LEDGER_AND_LOG.with(|hook| hook.replace(Some(Box::new(step))));
-    recover_filesystem_store(root)
+    step: impl FnOnce(),
+) -> Result<usize, WalStoreError> {
+    let log = LogDirectory::open(root)?.ok_or(WalStoreError::NoActiveWriterEpoch)?;
+    read_log_in_steps(&log, step).map(|scan| scan.commits.len())
 }
 
 /// Refuses a log that lacks a commit the stored ledger knows.

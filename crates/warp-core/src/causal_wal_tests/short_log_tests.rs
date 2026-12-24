@@ -6,8 +6,7 @@
 use super::damaged_log_tests::{contents, put_segment, save_in_epoch, segment_bytes, temp_wal_dir};
 use super::*;
 use crate::causal_wal::{
-    canonical_segment_path, recover_filesystem_store_with_step_for_test,
-    set_newest_epoch_start_for_test,
+    canonical_segment_path, read_log_with_step_for_test, set_newest_epoch_start_for_test,
 };
 
 const FIRST: WalSegmentId = WalSegmentId::from_raw(1);
@@ -373,12 +372,11 @@ fn a_reader_beside_a_writer_that_closes_reports_no_loss() {
     let root = temp_wal_dir("beside");
     let (mut store, epoch) = taken_over(&root, 0);
     save(&mut store, &epoch, 0, "one");
-    let writer = move || {
+    let writer = || {
         save(&mut store, &epoch, 2, "two");
         must_ok(store.close_epoch(epoch.epoch_id));
     };
-    let report = recover_filesystem_store_with_step_for_test(&root, writer);
-    assert_eq!(must_ok(report).transactions.len(), 2);
+    assert_eq!(read_log_with_step_for_test(&root, writer), Ok(2));
     let report = must_ok(recover_filesystem_store(&root));
     assert_eq!(report.transactions.len(), 2);
 }

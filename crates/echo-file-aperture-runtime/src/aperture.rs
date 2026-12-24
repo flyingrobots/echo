@@ -90,8 +90,9 @@ impl RuntimeFileAperture {
     /// capability.
     ///
     /// `store` names what is created, in sixteen bytes that the host gives no
-    /// other store. It is kept in the directory and is part of every session
-    /// identity, so two stores never issue the same one. A copy of the
+    /// other store. It is kept in the directory, once beside the genesis and once
+    /// in the log, and is part of every session identity, so two stores never
+    /// issue the same one. A copy of the
     /// directory has the same name, and nothing here notices that.
     ///
     /// `limits` are those of `granted`. Each authority has its own, and a
@@ -125,6 +126,7 @@ impl RuntimeFileAperture {
         let sessions = Sessions::new(store, granted, limits);
         let aperture = Self::start(
             genesis,
+            store,
             granted,
             sessions,
             Log::New((disk.log)(&creation.log())),
@@ -168,8 +170,13 @@ impl RuntimeFileAperture {
     ) -> Result<Self, OpenError> {
         let (genesis, store, log) = directory::read(disk, directory)?;
         let sessions = Sessions::new(store, granted, limits);
-        let mut aperture =
-            Self::start(&genesis, granted, sessions, Log::Existing((disk.log)(&log)))?;
+        let mut aperture = Self::start(
+            &genesis,
+            store,
+            granted,
+            sessions,
+            Log::Existing((disk.log)(&log)),
+        )?;
         aperture
             .runtime
             .settle_undecided()
@@ -191,16 +198,17 @@ impl RuntimeFileAperture {
         limits: FileSessionLimits,
     ) -> Result<Self, OpenError> {
         let sessions = Sessions::new(store, granted, limits);
-        Self::start(genesis, granted, sessions, Log::InMemory)
+        Self::start(genesis, store, granted, sessions, Log::InMemory)
     }
 
     fn start(
         genesis: &FileGenesis,
+        store: FileApertureIncarnation,
         granted: FileCapabilityRef,
         sessions: Sessions,
         log: Log,
     ) -> Result<Self, OpenError> {
-        let runtime = Runtime::start(genesis, granted, log)?;
+        let runtime = Runtime::start(genesis, store, granted, log)?;
         let bindings: BTreeMap<_, _> = genesis
             .files()
             .iter()

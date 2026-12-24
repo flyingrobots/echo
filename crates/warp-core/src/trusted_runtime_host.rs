@@ -61,8 +61,9 @@ use crate::{
         build_submission_acceptance_with_material_transaction,
         causal_anchor_frontier_digest_from_evidence, causal_anchor_genesis_frontier_digest,
         causal_history_genesis_frontier_digest, decode_tick_receipt_records,
-        logical_causal_history_frontier_digest, recover_from_frames_and_commits,
-        recover_receipt_index, recover_submission_index, recovered_submission_receipt_index_root,
+        established_store_identity, logical_causal_history_frontier_digest,
+        read_filesystem_store_identity, recover_from_frames_and_commits, recover_receipt_index,
+        recover_submission_index, recovered_submission_receipt_index_root,
         tick_receipt_payload_is_batch, trusted_runtime_wal_digest,
         validate_recovered_causal_anchor_history, AffectedFrontier, AffectedFrontierKind,
         ExternalActionCoordinatorCapability, FilesystemWalStore, InMemoryWalStore, Lsn,
@@ -71,9 +72,10 @@ use crate::{
         SubmissionAcceptanceRecord, TickReceiptRecord, WalAppendAuthority, WalBuildError,
         WalCommittedTransaction, WalDecodeError, WalDurabilityMode, WalReceiptCorrelationRecord,
         WalRecordKind, WalRecoveryError, WalRecoveryIndexError, WalRuntimeStateDeltaRecord,
-        WalSegmentId, WalStoreError, WalStorePort, WalStoreSnapshot, WalSubmissionEnvelopeRecord,
-        WalTickDecision, WalTransactionBuilder, WalTransactionCommit, WalTransactionId,
-        WalTransactionKind, WriterEpochId, WriterEpochRequest, TRUSTED_RUNTIME_WAL_DOMAIN,
+        WalSegmentId, WalStoreError, WalStoreIdentity, WalStorePort, WalStoreSnapshot,
+        WalSubmissionEnvelopeRecord, WalTickDecision, WalTransactionBuilder, WalTransactionCommit,
+        WalTransactionId, WalTransactionKind, WriterEpochId, WriterEpochRequest,
+        TRUSTED_RUNTIME_WAL_DOMAIN,
     },
     echo_operation::{
         action_admission_evidence_matches_v1, action_application_basis_matches_state_v1,
@@ -1203,6 +1205,7 @@ pub enum TrustedRuntimeWalStoreKind {
 pub struct TrustedRuntimeWalConfig {
     store: TrustedRuntimeWalStoreConfig,
     next_lsn: Lsn,
+    expected_identity: Option<WalStoreIdentity>,
 }
 
 impl TrustedRuntimeWalConfig {
@@ -1212,6 +1215,7 @@ impl TrustedRuntimeWalConfig {
         Self {
             store: TrustedRuntimeWalStoreConfig::InMemory,
             next_lsn: Lsn::from_raw(0),
+            expected_identity: None,
         }
     }
 
@@ -1229,6 +1233,7 @@ impl TrustedRuntimeWalConfig {
                 fault_plan: None,
             },
             next_lsn: Lsn::from_raw(0),
+            expected_identity: None,
         }
     }
 
@@ -1247,6 +1252,7 @@ impl TrustedRuntimeWalConfig {
                 fault_plan: Some(fault_plan),
             },
             next_lsn: Lsn::from_raw(0),
+            expected_identity: None,
         }
     }
 
@@ -1254,6 +1260,16 @@ impl TrustedRuntimeWalConfig {
     #[must_use]
     pub fn store_kind(&self) -> TrustedRuntimeWalStoreKind {
         self.store.kind()
+    }
+
+    /// Returns this configuration for the filesystem log named `identity`. A
+    /// log with another name is refused and stays as it is. One without a name
+    /// opens and gets none here: see [`TrustedRuntimeHost::name_runtime_wal`].
+    /// A log in memory has no name, and nothing is checked for it.
+    #[must_use]
+    pub fn expecting_store_identity(mut self, identity: WalStoreIdentity) -> Self {
+        self.expected_identity = Some(identity);
+        self
     }
 
     /// Returns this configuration with a caller-supplied next LSN.
@@ -2049,6 +2065,36 @@ impl TrustedRuntimeHost {
         }
         self.runtime_wal = Some(runtime_wal);
         Ok(())
+    }
+
+    /// Gives the filesystem log in use its name, once and for good. A log that
+    /// has this name already keeps it.
+    ///
+    /// Call it after everything that can refuse the log, also the host's own
+    /// checks, and before the host is used. A name given to a log of somebody
+    /// else keeps that one from opening it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrustedRuntimeHostError::RuntimeWalUnavailable`] if the host
+    /// has no log on a filesystem, [`TrustedRuntimeWalError::StorageFailed`]
+    /// after a storage failure, and otherwise the errors of
+    /// [`FilesystemWalStore::name_store`].
+    pub fn name_runtime_wal(
+        &mut self,
+        identity: WalStoreIdentity,
+    ) -> Result<(), TrustedRuntimeHostError> {
+        let wal = self.runtime_wal.as_mut();
+        let wal = wal.ok_or(TrustedRuntimeHostError::RuntimeWalUnavailable)?;
+        if wal.storage_failed() {
+            return Err(TrustedRuntimeWalError::StorageFailed.into());
+        }
+        let TrustedRuntimeWalStore::Filesystem(store) = &mut wal.store else {
+            return Err(TrustedRuntimeHostError::RuntimeWalUnavailable);
+        };
+        store
+            .name_store(identity)
+            .map_err(|error| TrustedRuntimeWalError::from(error).into())
     }
 
     /// Returns the configured runtime WAL adapter, if any, as read-only
@@ -3601,12 +3647,25 @@ impl TrustedRuntimeWal {
 
     /// Builds a WAL adapter from host-owned configuration.
     pub fn from_config(config: TrustedRuntimeWalConfig) -> Result<Self, TrustedRuntimeWalError> {
-        let TrustedRuntimeWalConfig { store, next_lsn } = config;
+        let TrustedRuntimeWalConfig {
+            store,
+            next_lsn,
+            expected_identity,
+        } = config;
+        // The name is judged before the lock file is made, so a refused log
+        // stays as it is. It is judged again under the lease.
+        if let TrustedRuntimeWalStoreConfig::Filesystem { root, .. } = &store {
+            let found = read_filesystem_store_identity(root);
+            established_store_identity(found, expected_identity)?;
+        }
         let mut store = TrustedRuntimeWalStore::open(store)?;
         // Writable recovery can drop an uncommitted tail, which rewrites
         // segment files. Hold the writer lease first, so a second host that
         // opens a live log is refused before it can touch that log.
         store.acquire_writer_lease()?;
+        if let TrustedRuntimeWalStore::Filesystem(store) = &store {
+            established_store_identity(store.store_identity(), expected_identity)?;
+        }
         let recovery_report = store.recover_for_writer()?;
         let recovered_cursor = TrustedRuntimeWalCursor::from_recovery(&recovery_report)?;
         let contexts = observed_context::Contexts::from_recovery(&recovery_report)?;

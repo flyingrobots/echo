@@ -67,14 +67,18 @@ use crate::strand::StrandId;
 use crate::worldline::WorldlineId;
 use crate::wsc::{validate_wsc, WscFile};
 use crate::{CausalTickReceiptRef, CAUSAL_TICK_RECEIPT_REF_LEN};
+use crate::{StorageObservation, StorageObservationFailure};
 
 mod log_directory;
 mod segment_scan;
+mod store_identity;
 mod unfinished_pieces;
 
 use log_directory::LogDirectory;
 pub use segment_scan::WalSegmentDamage;
 use segment_scan::{damaged, scan_segment, SegmentScan, DISK_RECORD_COMMIT, DISK_RECORD_FRAME};
+pub(crate) use store_identity::established as established_store_identity;
+pub use store_identity::WalStoreIdentity;
 pub use unfinished_pieces::{WalPieceContents, WalRemovedFiles, WalUnfinishedPiece};
 
 const WAL_FRAME_DOMAIN: &[u8] = b"echo:causal_wal:frame:v1\0";
@@ -5712,6 +5716,9 @@ pub enum FilesystemWalFaultTarget {
     /// Fail the next sync of existing segments by a writer that takes over a
     /// log.
     RecoveredSegmentSync,
+    /// Write the name of the log, and then fail the sync of its directory. The
+    /// name is readable and is not known to be durable.
+    StoreIdentitySync,
 }
 
 /// Host-test-only filesystem WAL fault plan.
@@ -5725,6 +5732,7 @@ pub struct FilesystemWalFaultPlan {
     publish_manifest: u32,
     deferred_commit_sync: u32,
     recovered_segment_sync: u32,
+    store_identity_sync: u32,
     /// Operations of the failing target to let through first.
     skip: u32,
 }
@@ -5751,6 +5759,7 @@ impl FilesystemWalFaultPlan {
                 publish_manifest: 0,
                 deferred_commit_sync: 0,
                 recovered_segment_sync: 0,
+                store_identity_sync: 0,
                 skip: 0,
             },
             FilesystemWalFaultTarget::FlushCommit => Self {
@@ -5761,6 +5770,7 @@ impl FilesystemWalFaultPlan {
                 publish_manifest: 0,
                 deferred_commit_sync: 0,
                 recovered_segment_sync: 0,
+                store_identity_sync: 0,
                 skip: 0,
             },
             FilesystemWalFaultTarget::CommitMarkerSynced => Self {
@@ -5771,6 +5781,7 @@ impl FilesystemWalFaultPlan {
                 publish_manifest: 0,
                 deferred_commit_sync: 0,
                 recovered_segment_sync: 0,
+                store_identity_sync: 0,
                 skip: 0,
             },
             FilesystemWalFaultTarget::CommitMarkerSync => Self {
@@ -5781,6 +5792,7 @@ impl FilesystemWalFaultPlan {
                 publish_manifest: 0,
                 deferred_commit_sync: 0,
                 recovered_segment_sync: 0,
+                store_identity_sync: 0,
                 skip: 0,
             },
             FilesystemWalFaultTarget::PublishManifest => Self {
@@ -5791,6 +5803,7 @@ impl FilesystemWalFaultPlan {
                 publish_manifest: 1,
                 deferred_commit_sync: 0,
                 recovered_segment_sync: 0,
+                store_identity_sync: 0,
                 skip: 0,
             },
             FilesystemWalFaultTarget::DeferredCommitSync => Self {
@@ -5801,6 +5814,7 @@ impl FilesystemWalFaultPlan {
                 publish_manifest: 0,
                 deferred_commit_sync: 1,
                 recovered_segment_sync: 0,
+                store_identity_sync: 0,
                 skip: 0,
             },
             FilesystemWalFaultTarget::RecoveredSegmentSync => Self {
@@ -5811,6 +5825,18 @@ impl FilesystemWalFaultPlan {
                 publish_manifest: 0,
                 deferred_commit_sync: 0,
                 recovered_segment_sync: 1,
+                store_identity_sync: 0,
+                skip: 0,
+            },
+            FilesystemWalFaultTarget::StoreIdentitySync => Self {
+                append_frame: 0,
+                flush_commit: 0,
+                commit_marker_synced: 0,
+                commit_marker_sync: 0,
+                publish_manifest: 0,
+                deferred_commit_sync: 0,
+                recovered_segment_sync: 0,
+                store_identity_sync: 1,
                 skip: 0,
             },
         }
@@ -5825,6 +5851,7 @@ impl FilesystemWalFaultPlan {
             FilesystemWalFaultTarget::PublishManifest => &mut self.publish_manifest,
             FilesystemWalFaultTarget::DeferredCommitSync => &mut self.deferred_commit_sync,
             FilesystemWalFaultTarget::RecoveredSegmentSync => &mut self.recovered_segment_sync,
+            FilesystemWalFaultTarget::StoreIdentitySync => &mut self.store_identity_sync,
         };
         if *remaining == 0 {
             return false;
@@ -5852,6 +5879,9 @@ pub struct FilesystemWalStore {
     /// The lease is held and no writer epoch has been admitted under it yet.
     /// A store in this state may recover the log; it may not append.
     lease_awaits_epoch: bool,
+    /// A write of the store's name failed, so a name that is read now may not
+    /// be durable.
+    naming_failed: bool,
     manifests: Vec<WalManifest>,
     sync_evidence: Vec<FilesystemSyncEvidence>,
     /// Transactions whose commit records are appended and not yet synced.
@@ -5914,6 +5944,7 @@ impl FilesystemWalStore {
             epoch_closures: writer_epoch_ledger.epoch_closures,
             writer_lock: None,
             lease_awaits_epoch: false,
+            naming_failed: false,
             manifests: Vec::new(),
             sync_evidence,
             deferred_commits: Vec::new(),
@@ -5953,6 +5984,52 @@ impl FilesystemWalStore {
     /// that cannot be read is in the report.
     pub fn removed_files(&self) -> Result<WalRemovedFiles, WalStoreError> {
         unfinished_pieces::read_removed_files(&self.log)
+    }
+
+    /// Reads the name of this log. The host gives it, see
+    /// [`Self::name_store`].
+    pub fn store_identity(&self) -> StorageObservation<WalStoreIdentity> {
+        store_identity::read(&self.log)
+    }
+
+    /// Gives the log its name, once and for good. A log that has this name
+    /// already keeps its file.
+    ///
+    /// Call it after everything that can refuse the log. A name given to the
+    /// log of somebody else keeps that one from opening it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WalStoreError::StoreIdentityMismatch`] if the log has another
+    /// name, [`WalStoreError::StoreIdentityNotEstablished`] if nobody can tell,
+    /// and [`WalStoreError::WriterEpochLeaseUnavailable`] if this store does
+    /// not hold the lease any more. None of these changes the log. After an
+    /// error of the write itself the log can have the name.
+    pub fn name_store(&mut self, identity: WalStoreIdentity) -> Result<(), WalStoreError> {
+        let lease = self.writer_lease()?;
+        lease.ensure_exclusive()?;
+        let found = established_store_identity(self.store_identity(), Some(identity))?;
+        // A file whose sync failed is written again as a new one.
+        if found.is_some() && !self.naming_failed {
+            return Ok(());
+        }
+        let written = replace_file(
+            lease,
+            Path::new(store_identity::FILE),
+            Path::new(store_identity::TEMPORARY),
+            &store_identity::file_bytes(identity),
+        );
+        #[cfg(any(test, feature = "host_test"))]
+        let written = written.and_then(|()| {
+            let target = FilesystemWalFaultTarget::StoreIdentitySync;
+            if self.fault_plan.should_fail(target) {
+                let injected = "injected filesystem WAL store_identity_sync failure";
+                return Err(WalStoreError::Io(injected.to_owned()));
+            }
+            Ok(())
+        });
+        self.naming_failed = written.is_err();
+        written
     }
 
     /// The writer lease this store holds, to recover the log writably with it.
@@ -7042,6 +7119,20 @@ impl HeldWriterLease<'_> {
     /// Returns a store error if the log is damaged or cannot be written.
     pub fn recover_writable(&mut self) -> Result<RecoveryScanReport, WalRecoveryError> {
         self.store.recover_segments(Some(self.lease))
+    }
+}
+
+/// Reads the name of the log at `root`, and changes nothing. No log there has
+/// none.
+pub fn read_filesystem_store_identity(
+    root: impl AsRef<Path>,
+) -> StorageObservation<WalStoreIdentity> {
+    match LogDirectory::open(root.as_ref()) {
+        Ok(Some(log)) => store_identity::read(&log),
+        Ok(None) => StorageObservation::Absent,
+        Err(error) => {
+            StorageObservation::Indeterminate(StorageObservationFailure::NotRead(error.to_string()))
+        }
     }
 }
 
@@ -9711,6 +9802,8 @@ fn reconcile_writer_epoch_closures(
 fn acquire_writer_epoch_lock(
     log: &Arc<LogDirectory>,
 ) -> Result<FilesystemWriterLease, WalStoreError> {
+    // A log whose name nobody can read takes no writer, and is left as it is.
+    established_store_identity(store_identity::read(log), None)?;
     let file = log.open_lock(Path::new(WAL_LOCK_FILE))?;
     if let Err(error) = file.try_lock() {
         return match error {
@@ -9727,7 +9820,11 @@ fn acquire_writer_epoch_lock(
     // file was moved away can be about to change a file. Its change needs the
     // scratch entry that goes here.
     remove_stale_rewrite_scratch_files(log)?;
-    for temporary in [WAL_MANIFEST_TEMPORARY, WAL_WRITER_EPOCH_LEDGER_TEMPORARY] {
+    for temporary in [
+        WAL_MANIFEST_TEMPORARY,
+        WAL_WRITER_EPOCH_LEDGER_TEMPORARY,
+        store_identity::TEMPORARY,
+    ] {
         let temporary = Path::new(temporary);
         if log.exists(temporary)? {
             log.remove_file(temporary)?;
@@ -11369,6 +11466,18 @@ pub enum WalStoreError {
         expected: WalSegmentId,
         /// Actual segment id.
         actual: WalSegmentId,
+    },
+    /// Nobody can tell which log this is: its name could not be read, or the
+    /// file with it is damaged. Nothing was changed, and no new name is given.
+    #[error("the name of this WAL is not established: {0}")]
+    StoreIdentityNotEstablished(StorageObservationFailure),
+    /// The log has another name than the one the host expects or gives.
+    #[error("this WAL is named {found}, and not {expected}")]
+    StoreIdentityMismatch {
+        /// The name the host expects or gives.
+        expected: WalStoreIdentity,
+        /// The name of the log.
+        found: WalStoreIdentity,
     },
     /// The segment of an open store is not in the log. It was moved or deleted,
     /// with whatever it held. Or the store has no lease, and somebody recovered

@@ -60,7 +60,7 @@ pub enum OpenError {
     #[error("the log of this file aperture is missing")]
     LogMissing,
     /// The log was not written for this genesis by this version, or its start
-    /// is gone.
+    /// is gone, or it has the name of another store.
     #[error("the log does not match the genesis record beside it, or lost its start")]
     LogMismatch,
     /// Another live aperture owns the log.

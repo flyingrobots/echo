@@ -4,6 +4,7 @@
 #![cfg(all(feature = "native_rule_bootstrap", feature = "trusted_runtime"))]
 #![allow(clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -15,12 +16,12 @@ use echo_registry_api::{
 };
 use warp_core::{
     causal_wal::{
-        canonical_segment_path, recover_in_memory_store, recover_receipt_index,
-        recover_submission_index, FilesystemWalFaultPlan, FilesystemWalFaultTarget,
-        FilesystemWalStore, Lsn, RecoveredSubmissionPosture, RecoveryAccessMode,
-        RecoveryTailPosture, WalBuildError, WalDurabilityMode, WalManifest, WalRecoveryError,
-        WalSegmentId, WalStoreError, WalStorePort, WalTransactionKind, WalUnfinishedPiece,
-        WriterEpochId, WriterEpochRequest,
+        canonical_segment_path, read_filesystem_store_identity, recover_in_memory_store,
+        recover_receipt_index, recover_submission_index, FilesystemWalFaultPlan,
+        FilesystemWalFaultTarget, FilesystemWalStore, Lsn, RecoveredSubmissionPosture,
+        RecoveryAccessMode, RecoveryTailPosture, WalBuildError, WalDurabilityMode, WalManifest,
+        WalRecoveryError, WalSegmentId, WalStoreError, WalStoreIdentity, WalStorePort,
+        WalTransactionKind, WalUnfinishedPiece, WriterEpochId, WriterEpochRequest,
     },
     make_head_id, make_intent_kind, make_node_id, make_type_id, AuthoredObserverPlan,
     CausalAnchorAdmissionRequest, CausalAnchorAppRootRole, CausalAnchorCasRole,
@@ -5257,4 +5258,113 @@ fn an_unreadable_log_after_a_failed_tick_fails_the_storage() {
     );
     drop(host);
     fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
+/// Every file below `directory`, with its bytes.
+fn files_in(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(directory).expect("the directory is listed") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            found.extend(files_in(&path));
+        } else {
+            let bytes = fs::read(&path).expect("the file is readable");
+            found.insert(path, bytes);
+        }
+    }
+    found
+}
+
+/// Opens the log at `wal_root` in a new host that expects the name `expected`.
+fn host_expecting(
+    wal_root: &Path,
+    expected: WalStoreIdentity,
+) -> Result<TrustedRuntimeHost, TrustedRuntimeHostError> {
+    let (runtime, _) = runtime();
+    let mut host =
+        TrustedRuntimeHost::new(runtime, empty_engine()).expect("trusted host should initialize");
+    let config = TrustedRuntimeWalConfig::filesystem(wal_root).expecting_store_identity(expected);
+    host.enable_runtime_wal(config).map(|()| host)
+}
+
+const STORE_NAME: WalStoreIdentity = WalStoreIdentity::from_bytes([0xa1; 16]);
+const OTHER_STORE_NAME: WalStoreIdentity = WalStoreIdentity::from_bytes([0xb2; 16]);
+
+#[test]
+fn a_host_names_its_log_once_and_a_host_that_gives_no_name_opens_it() {
+    let wal_root = temp_runtime_wal_dir("store-name");
+    let name = || read_filesystem_store_identity(&wal_root);
+    drop(host_on(&wal_root));
+    let mut host = host_expecting(&wal_root, STORE_NAME).expect("a log without a name opens");
+    assert_eq!(name(), StorageObservation::Absent, "opening names nothing");
+    host.name_runtime_wal(STORE_NAME).expect("it gets its name");
+    let refused = host.name_runtime_wal(OTHER_STORE_NAME);
+    assert!(
+        matches!(
+            refused,
+            Err(TrustedRuntimeHostError::Wal(TrustedRuntimeWalError::Store(
+                WalStoreError::StoreIdentityMismatch { .. }
+            )))
+        ),
+        "{refused:?}"
+    );
+    drop(host);
+    drop(host_expecting(&wal_root, STORE_NAME).expect("this is the store"));
+    drop(host_on(&wal_root));
+    assert_eq!(name(), StorageObservation::Present(STORE_NAME));
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
+/// A host that expects another name, and one that cannot tell the name, leave
+/// the log as it is, also its ledger.
+#[test]
+fn a_host_that_is_refused_for_the_name_changes_nothing() {
+    let wal_root = temp_runtime_wal_dir("store-name-refused");
+    let (mut host, worldline_id) = host_on(&wal_root);
+    host.app()
+        .submit_intent_with_runtime_wal_ack(eint_envelope(worldline_id))
+        .expect("acknowledged");
+    host.name_runtime_wal(STORE_NAME).expect("it gets its name");
+    drop(host);
+    let refused = |expected| {
+        let before = files_in(&wal_root);
+        let refused = host_expecting(&wal_root, expected).map(drop);
+        assert_eq!(files_in(&wal_root), before);
+        match refused {
+            Err(TrustedRuntimeHostError::Wal(TrustedRuntimeWalError::Store(error))) => error,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        refused(OTHER_STORE_NAME),
+        WalStoreError::StoreIdentityMismatch {
+            expected: OTHER_STORE_NAME,
+            found: STORE_NAME
+        }
+    );
+    let file = wal_root.join("store-identity.ecwal");
+    let whole = fs::read(&file).expect("the name");
+    fs::write(&file, &whole[..20]).expect("damaged");
+    let damaged = refused(STORE_NAME);
+    assert!(
+        matches!(damaged, WalStoreError::StoreIdentityNotEstablished(_)),
+        "{damaged:?}"
+    );
+    fs::write(&file, whole).expect("whole again");
+    drop(host_expecting(&wal_root, STORE_NAME).expect("this is the store"));
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
+#[test]
+fn a_log_in_memory_has_no_name() {
+    let (runtime, _) = runtime();
+    let mut host =
+        TrustedRuntimeHost::new(runtime, empty_engine()).expect("trusted host should initialize");
+    let config = TrustedRuntimeWalConfig::in_memory().expecting_store_identity(STORE_NAME);
+    host.enable_runtime_wal(config).expect("the log opens");
+    let refused = host.name_runtime_wal(STORE_NAME);
+    assert!(
+        matches!(refused, Err(TrustedRuntimeHostError::RuntimeWalUnavailable)),
+        "{refused:?}"
+    );
 }

@@ -8,7 +8,7 @@ use anyhow::{bail, Result};
 use serde::Serialize;
 use warp_core::causal_wal::{
     doctor_filesystem_store, recover_filesystem_store, recover_receipt_index,
-    recover_submission_index, RecoveredSubmissionPosture, RecoveryAccessMode, RecoveryTailPosture,
+    recover_submission_index, RecoveredSubmissionPosture, RecoveryTailPosture,
     SubmissionRetryPosture,
 };
 use warp_core::CausalTickReceiptRef;
@@ -99,7 +99,7 @@ pub(crate) fn submission_posture(
 ) -> Result<()> {
     let submission_id = parse_hash_hex(submission_id)?;
     let canonical_envelope_digest = parse_hash_hex(canonical_envelope_digest)?;
-    let recovery = recover_filesystem_store(root, RecoveryAccessMode::ReadOnly)?;
+    let recovery = recover_filesystem_store(root)?;
     let submissions = recover_submission_index(&recovery)?;
     let receipts = recover_receipt_index(&recovery)?;
     let matching_entry = submissions

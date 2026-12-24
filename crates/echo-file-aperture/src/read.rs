@@ -86,6 +86,10 @@ pub enum FileReadError {
     Unresolved(FileBindingFailure),
     /// Storage failed before the aperture had the answer this caller may have.
     ///
+    /// It can have the content in memory. After an operation whose outcome is
+    /// not known, storage can hold a later one, so it does not give that
+    /// content as what the file holds now.
+    ///
     /// A caller without authority is told [`FileReadError::Denied`] and never
     /// this. So is one that may read content and not discover, when the
     /// aperture knows that the site is absent. That caller can therefore tell

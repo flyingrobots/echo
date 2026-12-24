@@ -17,7 +17,7 @@
   marked where it appears. The merge accepts this as architecture; the detailed
   bridge contract stays provisional until executable evidence, per
   [What merging accepts](../architecture/authored-operation-effects.md#what-merging-accepts)
-- **Superseded in part by:** [Scheduler time and causal time, section 13](../architecture/scheduler-and-causal-time.md#13-the-owners-decisions), decided by the owner on 2026-12-23, for the choice between the two categories and for when the global coordinate advances, marked where it appears, and by [WAL v2, decision 17](../architecture/wal-v2-rfc.md#11-the-owners-decisions) for what a restart does with a pending Action. The code still follows the text below until [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206), [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831) and [flyingrobots/echo#1837](https://github.com/flyingrobots/echo/issues/1837) are merged
+- **Superseded in part by:** [Scheduler time and causal time, section 13](../architecture/scheduler-and-causal-time.md#13-the-owners-decisions), decided by the owner on 2026-12-23, for the choice between the two categories and for when the global coordinate advances, marked where it appears, and by [WAL v2, decisions 17 and 18](../architecture/wal-v2-rfc.md#11-the-owners-decisions) for what a restart does with a pending Action, marked in the decision and in the acceptance. The code still follows the text below until [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206), [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831) and [flyingrobots/echo#1837](https://github.com/flyingrobots/echo/issues/1837) are merged
 
 ## Context
 
@@ -72,7 +72,11 @@ places the Action in the normal target head inbox. A restart reconstructs the
 accepted pending Action from retained submission material; admission and
 staging are deterministic and repeatable.
 
-> **Superseded in part (2026-12-23), not implemented yet:** by [WAL v2, decision 17](../architecture/wal-v2-rfc.md#11-the-owners-decisions). A restart can still reconstruct such an Action. It does not decide it, unless it is established that the Action was never settled. The ruling names WAL v2, and is read as covering the log of today as well, where the code changes with [flyingrobots/echo#1837](https://github.com/flyingrobots/echo/issues/1837). Until then a restarted host decides it as described here.
+> **Superseded in part (2026-12-23), not implemented yet:** by [WAL v2, decisions 17 and 18](../architecture/wal-v2-rfc.md#11-the-owners-decisions). The owner's amendment:
+>
+> > Accepted pre-Tick Actions survive restart as pending work whenever their unsettled status can be established. Otherwise, their identity and evidence survive as unresolved work.
+>
+> It holds for the log of today as well. What can establish the unsettled status after a restart is [the certificate of a normal shutdown](../architecture/shutdown-certificate.md), [flyingrobots/echo#1844](https://github.com/flyingrobots/echo/issues/1844). The code changes with [flyingrobots/echo#1837](https://github.com/flyingrobots/echo/issues/1837). Until then a restarted host decides every such Action as described here.
 
 ### The scheduler owns evaluation
 
@@ -263,6 +267,9 @@ The implementation is accepted only with executable witnesses that prove:
 
 1. Action acknowledgement follows WAL commit.
 2. Accepted pre-Tick Actions survive restart as pending work.
+
+    _Amended by the owner on 2026-12-23: "Accepted pre-Tick Actions survive restart as pending work whenever their unsettled status can be established. Otherwise, their identity and evidence survive as unresolved work." Not implemented until [flyingrobots/echo#1837](https://github.com/flyingrobots/echo/issues/1837)._
+
 3. Submission and runtime admission do not evaluate or mutate state.
 4. Only scheduler Tick construction invokes private evaluation.
 5. Two independent Actions produce one Tick and one atomic state consequence.

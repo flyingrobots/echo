@@ -28,6 +28,7 @@ causal history. Git history is the archive; GitHub owns live work and status.
 - [How the file-aperture contract names files](architecture/file-names.md) (accepted design, not implemented)
 - [Continuum transport](architecture/continuum-transport.md)
 - [Echo WAL v2 RFC](architecture/wal-v2-rfc.md) and its [failure model](architecture/wal-v2-model/README.md) (design accepted, format not frozen, not implemented)
+- [A certificate for a normal shutdown](architecture/shutdown-certificate.md) (proposed design, direction approved, not implemented)
 - [Witnessed commitments RFC](architecture/witnessed-commitments-rfc.md) and [Causal reconstruction RFC](architecture/causal-reconstruction-rfc.md), with their [lab](architecture/causal-reconstruction-lab/README.md) (direction adopted, in part provisional, not implemented)
 - [Promotion waiting room RFC](architecture/promotion-waiting-room-rfc.md) and [decision record, ADR 0027](adr/0027-promotion-waiting-room.md) (accepted design, not implemented; the per-PR promotion workflow stays in force)
 - [Echo optics adapter notes](architecture/echo-optics-adapter-notes.md)

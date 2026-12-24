@@ -3,7 +3,7 @@
 
 # RFC: Witnessed commitments
 
-- **Status:** Proposed, for the owner's review. Nothing here is implemented. Echo issues no signed statement today.
+- **Status:** Direction adopted by the owner on 2026-12-23, the rules on keeping statements as a **provisional** design (section 9). Nothing is built, and the owner decides again before anything is. Echo issues no signed statement today.
 - **Describes:** `flyingrobots/echo` at `b8468ab7b`, as audited in [RFC: Echo WAL v2](wal-v2-rfc.md)
 - **Depends on:** [RFC: Echo WAL v2](wal-v2-rfc.md), whose design is accepted and whose format is not frozen, for a commit that is durable before it is acknowledged
 - **Related:** [RFC: Causal reconstruction](causal-reconstruction-rfc.md), [the lab](causal-reconstruction-lab/README.md), [File aperture](../topics/FileAperture.md), [flyingrobots/echo#1789](https://github.com/flyingrobots/echo/issues/1789)
@@ -14,7 +14,7 @@
 
 Echo tells a caller that a save was committed. Then its whole store is rolled back, the log and its frontier together. Echo reopens and finds nothing wrong, because nothing inside the store can show the loss ([WAL v2, section 9](wal-v2-rfc.md#9-storage-profiles-and-the-limits-of-detecting-a-rollback)). The caller still remembers. The same section names a narrower case, in which only the frontier goes back and the last acknowledged save is damaged. Echo then sets that save aside as if it had never been acknowledged, and opens. A caller that kept a statement can contradict that too, and the copy that was set aside is part of the evidence.
 
-This RFC asks for approval of a read-only way to present such a memory to Echo, and of three rules for it:
+This RFC describes a read-only way to present such a memory to Echo, and three rules for it:
 
 1. **Presenting evidence gives no authority to rewrite history.** It can show that something is missing. A repair needs an approval of its own.
 2. **A finding of missing history holds dependent writes, preserves the evidence, and never replays the intent.**
@@ -69,11 +69,11 @@ A statement grants nothing and holds no content. It leaves out raw authority ref
 
 ## 5. Presenting it
 
-1. **Authorize the presenter** for the scope it asks about, before comparing anything. Limit the input. A caller without authority gets one uniform denial, whether or not there is something to find.
+1. **Authorize the presenter** for the scope it asks about, before comparing anything. Presenting is a permission of its own, see below. Limit the input. A caller without authority gets one uniform denial, whether or not there is something to find.
 2. **Verify the statement** against the known keys of the issuer, the period each was valid in, and **the one lineage each speaks for**. A key of one lineage proves nothing about another. An unknown key or a bad signature gives a statement no force. "Could not verify" and "is false" are kept apart internally.
 3. **Settle the lineage.** A higher tick proves nothing. In a graph, compare ancestry. Never invent an order for concurrent branches. If an authorized fork left the statement's lineage before the position it names, the statement is superseded. After several forks, the earliest common position along the ancestry counts, since a later fork at an earlier place gives up more of every older lineage. A replica that may be behind is no authority on what is missing.
 4. **Inspect one fixed generation** of the store, with its checkpoints. If continuity cannot be decided, say so. A commitment whose segment was reclaimed under a verified checkpoint is still confirmed.
-5. **Record a contradiction** under the writer lease, after checking that neither the store nor the authority has changed. If one has, inspect again from step 3. The evidence and the affected scope go to a journal outside the suspect history. If that write fails, the scope stays unavailable. The journal is read before the store opens for writing, so a restart clears no hold.
+5. **Record a verified contradiction** under the writer lease, after checking that neither the store nor the authority has changed. If one has, inspect again from step 3. The evidence and the affected scope go to a journal outside the suspect history. If that write fails, the scope stays unavailable. The journal is read before the store opens for writing, so a restart clears no hold.
 6. **Answer** with what the caller may know. The same statement presented again adds no hold, submits no work and moves no worldline.
 
 | Finding              | Meaning                                                                                                                                                                                                       | Hold on dependent writes                              |
@@ -94,13 +94,30 @@ The lab adds NoWitness for silence, which shows nothing.
 
 A finding of missing history is stronger than an unknown outcome. The operation is known to have been settled, so it must never be evaluated as new.
 
+### Four separate permissions
+
+The owner decided that these are granted independently. None of them includes another.
+
+| Permission       | What it allows, in the owner's words     |
+| ---------------- | ---------------------------------------- |
+| `PresentWitness` | "Present historical evidence"            |
+| `Discover`       | "Discover resources within scope"        |
+| `ReadHistory`    | "Observe authorized historical material" |
+| `ApproveRepair`  | "Authorize a specific recovery plan"     |
+
+- **Presenting needs no write authority.** "A witness shouldn't need write authority merely to establish that Echo has forgotten something."
+- **A writer does not learn the finding by being a writer.** "Likewise, a writer doesn't automatically need to know whether a presented historical claim is valid." If a hold refuses its write, the answer says that writes are held, and not which claim was presented or what was found.
+- **Presenting does not allow repair.** A verified statement can hold the store. It approves no plan.
+
+Echo has a permission to discover in its read grants today. The other three do not exist. How each is granted ([flyingrobots/echo#1814](https://github.com/flyingrobots/echo/issues/1814) asks it for reading the past), and how much of the finding someone with `PresentWitness` alone is told, are open.
+
 ### How a hold ends
 
-A hold names the lineage, the position and the commit. The same statement presented again adds none. It ends in one of three ways, each recorded and none by a restart:
+A hold names the lineage, the position and the commit. The same statement presented again adds none. **A known hold that is not resolved is never dismissed automatically,** neither by a restart nor by a recovery. It ends in one of three ways, each recorded:
 
 1. **The history was repaired,** and a new inspection confirms the commitment. A repair that puts something else there leaves the hold.
 2. **Someone with the authority recorded a fork** that leaves the old lineage before the contradiction. The old statement is then superseded, now and whenever it is replayed. A rollback is never quietly renamed a fork: the record says who decided it, what was given up, and **the last position that was known** then. A statement beyond that position does not vanish as superseded. It is reported as unknown to the fork, which is no claim that something was lost: the old lineage may have gone on elsewhere. **One loss stays hidden.** If lost commits were overwritten by others before the fork, their positions were known, and the statement is only superseded. It is proposed that the fork record also holds the digest of the last known commit, which would show a statement about that position to be different.
-3. **Someone with the authority revoked the key** for the period of the statement. It no longer verifies. That also silences the honest statements of the same period, and with them the evidence of a real loss. So the holds and statements of that key are reviewed first, and the record names those that were given up.
+3. **Someone with the authority revoked the key** for the period of the statement. It no longer verifies. That also silences the honest statements of the same period, and with them the evidence of a real loss. So the holds and statements of that key are reviewed first, and the record names those that were given up. A hold that the record does not name stays.
 
 **A hold must not be a way to stop a store.** It takes a caller who may present for this scope and a genuine statement of the issuer for this very lineage. An old statement about a position after the fork cannot hold a store once the fork is recorded. One about the common history before it still can, and should. **A stolen key can.** With it, and with a caller who may present, someone can name any position and hold the whole store until a person has reviewed and revoked the key. What remains is a store that somebody restored on purpose without recording it. It is held until they do, and that is the intention.
 
@@ -114,7 +131,7 @@ The chain of WAL commits is one for the whole store. If only the affected worldl
 | The worldline   | The others go on. The lost content can come back as a new lineage or as new saves | Exact repair in place is lost with the next commit                       |
 | The file        | The same, for more writers                                                        | The same, and later saves of the worldline may depend on what is missing |
 
-The recommendation is to hold the whole store first, and to let someone with the authority narrow it to the worldline when they accept that cost.
+The owner decided for "initially fencing the whole store when authenticated evidence establishes a contradiction in its shared chain". Someone with the authority may then narrow the hold to the worldline when they accept that cost.
 
 ## 6. Keeping statements
 
@@ -129,6 +146,8 @@ A product that promises outside coverage has to wait until the witness has store
 - **With what WARP DRIVE receives today, no level by itself.** It is unsigned testimony. It helps to find a loss, and with the proposed bytes it lets a person restore a file by a new save, which is a new operation and not a recovery.
 - **With signed statements, existence.** With the proposed bytes and a signed reading it also gives the content of the files it saved itself, and no more.
 - **State and exact transactions are beyond a single mount,** since other clients write to the same worldline. They need Echo to hand out its records, or a replica of the log.
+
+The owner wants an interface for it before Echo signs anything: "WARP DRIVE should have an interface for retaining successful settlement evidence even before signed statements arrive. Unsigned evidence can be diagnostically useful, provided we don't promote it into independently authoritative proof." So such an entry helps a person to notice a loss and to look for it. It is Unverifiable when it is presented: it holds no store, establishes no settlement, and does not make an unknown outcome known. The interface is not designed here and is work of WARP DRIVE.
 
 ### Proposed roles of other systems
 
@@ -153,21 +172,21 @@ The issuer is synthetic, the store and its journal are objects in memory, and a 
 - **Continuum** shows that a denial looks the same whether or not the history exists.
 - **Axio** judges a campaign that was fixed outside the tested program, with its own decoder.
 
-**Open for later design:** whether a statement about another worldline, which is Foreign today, should reveal a loss that concerns the whole store. The chain of WAL commits is shared, so it could. It would also tell a caller something about a worldline outside its scope.
+**Open for later design:** how the four permissions are granted, and how much a presenter is told (section 5). Also whether a statement about another worldline, which is Foreign today, should reveal a loss that concerns the whole store. The chain of WAL commits is shared, so it could. It would also tell a caller something about a worldline outside its scope.
 
 The first milestone is to detect a loss and preserve the evidence. Repair comes later.
 
-## 9. Decisions for the owner
+## 9. The owner's decisions
 
-Each has a recommendation.
+Made on 2026-12-23. **Decided** means the direction: "Adopt the architectural direction." **Provisional** means "Adopt as provisional design." Nothing is built on either, and both are decided again before anything is.
 
-1. **Signing.** May Echo hold a signing key? Who issues, rotates and revokes it? _Recommended:_ yes, a key for each store lineage, issued and revoked by the host, with a validity period in every statement.
-2. **Presenting.** Who may present a statement, when a genuine one can hold the store? _Recommended:_ callers who may write to that worldline, and whoever holds recovery authority.
-3. **Forks.** Who may record one, so that a rollback can be told apart from it? [WAL v2](wal-v2-rfc.md#still-open) leaves open which lineage a restored or copied store has. _Recommended:_ whoever holds recovery authority for the store, and a restored or copied store gets a new lineage unless its history is shown to be complete.
-4. **How far a hold reaches:** the store, the worldline or the file (section 5). _Recommended:_ the store first, narrowed to the worldline by an authorized decision that accepts the loss of exact repair in place. The price is that a stolen key can stop every writer until it is revoked, and not only those of one worldline.
-5. **The journal of holds** can be lost in a second rollback. _Recommended:_ accept that the witness presents again, and keep the journal outside the store's snapshot where that is possible.
-6. **Coverage.** Does any product promise it, and so wait for a witness before it answers? _Recommended:_ none for now.
-7. **A journal in WARP DRIVE** (section 6). Should it exist before Echo signs statements? _Recommended:_ wait for signed statements, since before them it proves nothing by itself.
+1. **Signing: decided.** "Per-store signing authority." A key for each store lineage, issued and revoked by the host, with a validity period in every statement. How keys are kept and rotated is open.
+2. **Presenting: decided, as amended.** This page had proposed that those who may write to the worldline may present. The owner replaced that: "Define witness presentation as independently grantable authority. Presentation, discovery, historical reading and repair approval are separate permissions." (Section 5)
+3. **Forks: decided.** The person who runs the store records one, one plan at a time. Which lineage a moved, copied or restored store has is decided in [WAL v2, decision 13](wal-v2-rfc.md#11-the-owners-decisions).
+4. **How far a hold reaches: decided.** The whole store first, for a verified contradiction in its shared chain. An authorized person may narrow it to the worldline and accepts the loss of exact repair in place. The price is that a stolen key can stop every writer until it is revoked.
+5. **The journal of holds: provisional, as amended.** "Losing a recovery hold during another rollback is a documented limitation of the initial implementation. A known unresolved hold must never be automatically dismissed during normal recovery." If the store and the journal go back together, the hold is gone and nothing says so. The witness has to present again, and may no longer exist. The journal is kept outside the store's snapshot where that is possible.
+6. **Coverage: provisional.** No product promises it for now, so none waits for a witness before it answers.
+7. **A journal in WARP DRIVE: provisional, as amended.** This page had proposed to wait for signed statements. The owner wants an interface before that, for diagnosis and never as authoritative proof. (Section 6)
 
 ## 10. What the draft had wrong
 

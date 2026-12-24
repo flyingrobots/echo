@@ -3,14 +3,14 @@
 
 # RFC: Causal reconstruction from several witnesses
 
-- **Status:** Proposed, for the owner's review. Nothing here is implemented.
+- **Status:** Adopted by the owner on 2026-12-23 as a **provisional** design; who approves and which lineage results are decided (section 9). Nothing here is implemented.
 - **Describes:** `flyingrobots/echo` at `b8468ab7b`, as audited in [RFC: Echo WAL v2](wal-v2-rfc.md)
-- **Depends on:** [RFC: Witnessed commitments](witnessed-commitments-rfc.md), also proposed, for the signed statement that names what was lost
+- **Depends on:** [RFC: Witnessed commitments](witnessed-commitments-rfc.md), whose direction is adopted and which is not implemented, for the signed statement that names what was lost
 - **Related:** [the lab](causal-reconstruction-lab/README.md), the RFC on observer-relative equivalence and the experiment "The Missing Middle", both proposed for Continuum, and [flyingrobots/echo#1789](https://github.com/flyingrobots/echo/issues/1789)
 
 ## 1. What is asked
 
-A signed statement shows that history is missing. It does not bring the history back. This RFC asks for approval of a way to collect what several witnesses kept, build a candidate apart from the store, and report the strongest claim the evidence supports. Four rules hold throughout:
+A signed statement shows that history is missing. It does not bring the history back. This RFC describes a way to collect what several witnesses kept, build a candidate apart from the store, and report the strongest claim the evidence supports. Four rules hold throughout:
 
 1. **We don't vote on what happened.** Ten equal copies are one copy, and a majority decides nothing. A record is accepted because it matches what the issuer signed.
 2. **Recovery declares which equivalence it establishes.** "We recovered the history" is not an answer.
@@ -51,7 +51,7 @@ A level is claimed for a stated interval of a stated history. Exact transactions
 
 **From causes.** Nobody kept the transaction, but witnesses kept the inputs, the order, the law and outside observations. The law is run again, apart from the store. The model for this is the experiment **The Missing Middle** in Continuum: a ball rolls for five seconds, no witness holds any part of the lost ticks, and each knows one fact. Start and end position are enough to fix where the ball was at every whole second. They do not fix how many ticks that took. That is a semantic recovery, and a further fact makes it exact.
 
-What a run of the law establishes is decided by comparison with the authenticated commitment. If the bytes match the signed digest, the transaction is exact, however it was found. If only the state root agrees, the claim is state. If several candidates remain, all of them are reported and none is picked. A run of Echo's law needs the order in which work was admitted, as evidence and not as a guess. How Echo will keep that order apart from the count of scheduler passes is investigated separately ([WAL v2, decision 7](wal-v2-rfc.md#decision-7-amended-the-format-is-not-frozen-before-the-scheduler-is-understood)), and this RFC relies on no particular answer.
+What a run of the law establishes is decided by comparison with the authenticated commitment. If the bytes match the signed digest, the transaction is exact, however it was found. If only the state root agrees, the claim is state. If several candidates remain, all of them are reported and none is picked. A run of Echo's law needs the order in which work was admitted, as evidence and not as a guess. With WAL v2 no causal record holds a count of scheduler passes any more, and each round serves Actions first, by a policy that has a version ([WAL v2, decision 7](wal-v2-rfc.md#decision-7-amended-the-format-is-not-frozen-before-the-scheduler-is-understood)). A run has to use the version that the lost history was made under. It still needs the order as evidence, because the policy does not say which work was there in which round.
 
 A run in recovery is never a submission: it uses no admission path, issues no receipt and causes no outside effect.
 
@@ -89,6 +89,10 @@ The owner's ruling of 2026-12-23:
 
 > Invalid packets should be quarantined without blocking a valid reconstruction. Two authenticated, incompatible commitments are a genuine dispute.
 
+And later the same day, for packets whose sender may not take part as well:
+
+> Invalid or unauthorized packets cannot veto valid reconstruction. Authenticated contradictions remain disputes.
+
 | What arrives                                                                     | What happens                                                               |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | The sender may not take part                                                     | The packet is set aside and **not opened**                                 |
@@ -99,15 +103,15 @@ The owner's ruling of 2026-12-23:
 | Two authentic statements name different records **at any place that both cover** | A dispute                                                                  |
 | An authentic statement excludes the verified local basis                         | A dispute                                                                  |
 
-**A wrong record in a signed packet** needs a rule of its own. The proposal rests on who vouches for what. The issuer's signature covers the history. The witness's signature covers only the packet it sent. So a record that does not match is no second version of history, and there is no dispute. The other records are safe to use, because each is checked against the issuer's digest and none is believed because of its sender. Setting the whole packet aside would lose the only copy of a good record for no gain in safety. The mismatch is reported with the name of the sender, whose signature proves that it sent it. What that means for trust in the sender is a decision for a person.
+**A wrong record in a signed packet** needs a rule of its own. The rule rests on who vouches for what. The issuer's signature covers the history. The witness's signature covers only the packet it sent. So a record that does not match is no second version of history, and there is no dispute. The other records are safe to use, because each is checked against the issuer's digest and none is believed because of its sender. Setting the whole packet aside would lose the only copy of a good record for no gain in safety. The mismatch is reported with the name of the sender, whose signature proves that it sent it. What that means for trust in the sender is a decision for a person.
 
 Setting aside is not deleting. What was set aside is kept with its reason, and a report says how much there was, to those who may know. Arrival order changes neither the result nor what is set aside.
 
 **The issuer's statement is judged apart from the packet around it.** Its own signature vouches for it, whoever carries it and however badly it was wrapped. Otherwise a broken wrapper would hide a genuine contradiction behind a reason like "unverifiable". Two statements are compared at every place they share, so a statement about a shorter or a longer interval can contradict too. If they agree, they are used together, and fields that say nothing about the history make no dispute. If the issuer attests to more than was asked for, the answer says so. If it attests only to a part, nothing is established about the target, not even that it existed, and the answer says how far the statements reach.
 
-**A denied sender.** Its packet is kept unopened. The sender gets the uniform denial, and the asker's answer says only that a number of packets were not examined. So "reconstructed" means: from the evidence that was admitted. A contradiction in a denied packet stays unseen at this point, which is the price of the denial. **Before a candidate is put in place,** someone who decides about participation has to deal with them. Since anyone can send packets, a decision about each one would let strangers block every repair. So the proposal is a cutoff: packets that arrive later do not count for this repair. Those before it may be admitted one by one, and the rest dismissed together. The record names who did it, when, how many, and their digests. The packets are kept, so a contradiction can still be found afterwards. How to limit what is kept is open.
+**A denied sender.** Its packet is kept unopened. The sender gets the uniform denial, and the asker's answer says only that a number of packets were not examined. So "reconstructed" means: from the evidence that was admitted. A contradiction in a denied packet stays unseen at this point, which is the price of the denial. **They cannot veto a repair,** however many there are. Anyone can send packets, so a repair that waited for a decision about each one could be blocked by strangers. Before a candidate is put in place, whoever decides about participation sets a cutoff: packets that arrive later do not count for this repair. Those before it may be admitted one by one, and the rest dismissed together in one act. The plan says how many were not examined, and that number is no reason to refuse it. The program that reconstructs dismisses none. The record names who did it, when, how many, and their digests. The packets are kept, so a contradiction can still be found afterwards. How to limit what is kept is open.
 
-**A dispute stops the reconstruction**, even if one of the candidates is complete, and preserves both statements. It takes two genuine signatures of the issuer, or one against the local basis. A dispute ends when a person with the authority settles it. The usual ways are a recorded fork, which makes one statement superseded, and a revoked key.
+**A dispute stops the reconstruction**, even if one of the candidates is complete, and preserves both statements. It takes two genuine signatures of the issuer, or one against the local basis. A dispute ends when the person who runs the store settles it. The usual ways are a recorded fork, which makes one statement superseded, and a revoked key.
 
 ## 7. The experiment
 
@@ -149,17 +153,17 @@ Quarantine was tested with 27 pairings of a sufficient set and one packet from o
 
 The pilot publishes no recovered history. Keeping copies stays voluntary unless a product promises recovery from outside.
 
-## 9. Decisions for the owner
+## 9. The owner's decisions
 
-Each has a recommendation.
+Made on 2026-12-23. **Provisional** means "Adopt as provisional design": later work starts from it, nothing is built, and it is decided again before anything is.
 
-1. **A wrong record in a signed packet.** Is only the record set aside, or the whole packet? _Recommended:_ only the record.
-2. **Denied packets.** Is it enough that they are counted, and dealt with before anything is put in place? Who may set the cutoff and dismiss them together? _Recommended:_ yes, and whoever decides about participation, but not the program that reconstructs.
-3. **The level Echo aims at.** Exact transactions need Echo to hand out its records. Is that wanted, and to whom? _Recommended:_ existence first, and an export of durable records to authorized witnesses after WAL v2.
-4. **Authority.** Every repair needs authority bound to the store, the damage, the plan and the basis ([WAL v2, decision 5](wal-v2-rfc.md#11-the-owners-decisions)). Who holds it for putting a reconstructed history in place, and who may settle a dispute? _Recommended:_ the same person for both, who is neither the program that reconstructs nor a witness.
-5. **Lineage.** Does a store that was restored from witnesses keep its storage lineage? _Recommended:_ only if every restored transaction is exact. Anything less starts a new lineage that names the old one.
+1. **A wrong record in a signed packet: provisional.** Only the record is set aside, not the packet.
+2. **Denied packets: provisional.** They stay unopened and are counted. Whoever decides about participation sets the cutoff and may dismiss them together, and never the program that reconstructs. They cannot veto a valid reconstruction. (Section 6)
+3. **The level Echo aims at: provisional.** Existence first. After WAL v2, an export of complete records, only of durable ones and only to witnesses with explicit permission.
+4. **Authority: decided.** The person who runs the store approves putting a reconstructed history in place, one plan at a time, and settles a dispute. Neither the program that reconstructs nor a witness does ([WAL v2, decisions 5 and 12](wal-v2-rfc.md#11-the-owners-decisions)).
+5. **Lineage: decided.** A store that was restored from witnesses keeps its storage lineage only if every restored record is exactly the original. Anything less starts a new lineage that names the old one ([WAL v2, decision 13](wal-v2-rfc.md#11-the-owners-decisions)).
 
-The scope of a hold, forks, signing and a journal in WARP DRIVE are among the decisions of [Witnessed commitments](witnessed-commitments-rfc.md#9-decisions-for-the-owner).
+The scope of a hold, forks, signing and a journal in WARP DRIVE are among the decisions of [Witnessed commitments](witnessed-commitments-rfc.md#9-the-owners-decisions).
 
 ## 10. What the draft had wrong
 

@@ -3,7 +3,7 @@
 
 # RFC: Echo WAL v2, or what recovery may safely forget
 
-- **Status:** Design accepted by the owner on 2026-12-23. **The format is not frozen**, and section 11 says what that waits for. Nothing here is implemented, and this page changes neither the format nor the behavior of Echo.
+- **Status:** Design accepted by the owner on 2026-12-23, and its open points answered the same day. **The format is not frozen**, and section 11 says what that waits for. Nothing here is implemented, and this page changes neither the format nor the behavior of Echo.
 - **Describes:** `flyingrobots/echo` at `b8468ab7b`. Every line number below refers to that commit.
 - **Tracking issue:** [flyingrobots/echo#1789](https://github.com/flyingrobots/echo/issues/1789)
 - **Related:** [WAL](../topics/WAL.md), [Batched strict submission](batched-strict-submission.md), [the failure model](wal-v2-model/README.md), and the repair of today's recovery, [flyingrobots/echo#1788](https://github.com/flyingrobots/echo/issues/1788)
@@ -173,7 +173,7 @@ All of it happens under the exclusive writer lease. One publication covers a gro
 **A crash may leave unsynced writes in any order.** The model finds two consequences:
 
 - When a group crosses into a new segment, the first segment has to be synced before anything is written to the second. Otherwise a crash alone can leave the second commit without the first. The diagram shows this order.
-- Within one segment, later bytes can survive while earlier ones do not. That holds for two commits of a group and also for the frames and the commit record of a single one. Such a log is not merely unfinished, so recovery refuses it, although nothing was damaged and nothing acknowledged was lost. Whether this can happen is a property of the storage. The proposal, which is still open (section 11), is that a storage profile has to show that of the bytes appended to a file, a crash keeps a first part and nothing behind it. Where that holds, one sync covers a group in one segment. Where it does not hold, a sync between commits makes the case rarer and does not remove it.
+- Within one segment, later bytes can survive while earlier ones do not. That holds for two commits of a group and also for the frames and the commit record of a single one. Such a log is not merely unfinished, so recovery refuses it, although nothing was damaged and nothing acknowledged was lost. Whether this can happen is a property of the storage. A storage profile has to establish, for the failures it names, that of the bytes appended to a file a crash keeps a first part and nothing behind it (decision 15). Where that holds, one sync covers a group in one segment. Where it does not hold, a sync between commits makes the case rarer and does not remove it.
 
 **A failed write or sync freezes the writer.** The result is reported as uncertain, and the operations stay pending. The store takes no new work until it has been opened again.
 
@@ -194,7 +194,7 @@ This costs a recovery that finds something beyond the frontier one copy of each 
 A save makes two commits today, the submission and its tick. They can share one publication where every guarantee stays:
 
 - **Nobody was told of the submission alone.** A caller that waits for the settlement gets one answer, after the frontier covers both. A caller that asks only for the acceptance of a submission gets that answer only after a frontier covers it, so its submission is published at once and the tick later.
-- **A crash between the two leaves nothing half known.** If only the submission survived beyond the frontier, it is reconciled as pending and decided once. No decision of it was ever shown.
+- **A crash between the two leaves nothing half known.** If only the submission survived beyond the frontier, and nothing of its tick, it is reconciled as pending and decided once. If a part of its tick was set aside, the submission is still reconciled, but its outcome is **unknown, and it is not decided** (section 7).
 - **Nothing outside Echo happens before the publication** of what caused it.
 
 ### What it costs
@@ -241,7 +241,7 @@ flowchart TD
 1. **Inspect.** Take the writer lease, read the frontier, the ledger and every segment, and write nothing. Read-only inspection gives the same answer. Nothing is reconciled before it was compared.
 2. **Classify.** The table below gives the decision, with separate reasons for evidence that contradicts and evidence that is missing.
 3. **Plan.** A repair is a value that names the exact inputs by digest, what would be removed and where the copy goes. Making a plan changes nothing.
-4. **Authorize.** Opening and reconciling remove nothing and need no authority. Setting an unfinished transaction aside is authorized by decision 4, under the conditions below. **Every other repair needs explicit authority**, given for one plan. It names the store by its lineage, the damage that was observed, the plan, and the basis the plan expects, each by digest. It is good for that and nothing else, and it is spent when it was used.
+4. **Authorize.** Opening and reconciling remove nothing and need no authority. Setting an unfinished transaction aside is authorized by decision 4, under the conditions below. **Every other repair needs explicit authority**, given for one plan by the person who runs the store (decision 12). A program may prepare a plan and does not approve it. The authority names the store by its lineage, the damage that was observed, the plan, and the basis the plan expects, each by digest. It is good for that and nothing else, and it is spent when it was used.
 5. **Execute.** Compare the store, the damage and the basis with the authority under the same lease. If anything differs, the authority is void. Keep the original bytes durably before removing any.
 6. **Verify.** Inspect again, from the start.
 
@@ -261,13 +261,31 @@ flowchart TD
 **The one automatic repair.** All of these have to hold, and if one cannot be decided, recovery refuses:
 
 - The frontier passed its own check, names this store, and was reached by a chain that was verified from its start.
-- Every byte that is removed lies beyond the frontier. So nothing in it was ever acknowledged, unless the frontier itself went back unseen, which is a limit in section 9.
+- Every byte that is removed lies beyond the frontier. So nothing in it was ever acknowledged, unless the frontier itself went back unseen, which is a limit in section 9. Because of that limit, the operations in it stay uncertain, as described below.
 - The bytes are **the beginning of the next transaction, without its commit**: no whole record or several, each valid, in order and of that one transaction, and after them at most one record that ends too early. **Each field of that last record is judged as soon as it is there:** magic, kind, lineage, position, the mark, the header's own check, the predecessor, the number of the transaction, the number of the frame or the count in a commit, and what is there of the closing digest once the body is whole. One wrong field, and the tail is refused. The repair of today's recovery in [flyingrobots/echo#1788](https://github.com/flyingrobots/echo/issues/1788) has the same rule. Zeros, noise, a damaged start, a frame that is missing or a frame of another transaction do not qualify.
 - They are the last bytes of the last segment.
 
-The tail is first written to a temporary file beside the log and synced. The file is renamed to a name made from the digest of its content, and the directory is synced. A copy that is already there is written again in the same way, since a failed sync may have left it in the cache only. Only then is the segment written again without the tail and renamed over the old one, as in section 6. If the tail was on the disk, a crash at any point leaves it in the log or in a durable copy, and the next recovery finishes the same repair. The copy is evidence and is never read as history. Recovery reports what it set aside.
+The tail is first written to a temporary file beside the log and synced. The file is renamed to a name made from the digest of its content, and the directory is synced. A copy that is already there is written again in the same way, since a failed sync may have left it in the cache only. Only then is the segment written again without the tail and renamed over the old one, as in section 6. If the tail was on the disk, a crash at any point leaves it in the log or in a durable copy, and the next recovery finishes the same repair. The copy is evidence and is never read as history. Recovery reports what it set aside. The copy is kept until a person deletes it, and Echo lists the copies with their date and size (decision 14).
 
-The frontier is a lower bound. A crash can come after the publication and before the answer, so an unanswered operation may well be settled. Asking again with the same operation returns the original settlement. When evidence is missing after damage, the answer is that the outcome is unknown, and never that the operation is new.
+### An operation in a tail that was set aside
+
+The frontier is a lower bound. A crash can come after the publication and before the answer, so an unanswered operation may well be settled. If the log holds its settlement, asking again with the same operation returns that settlement.
+
+If the operation is found only in a tail that was set aside, **its outcome is unknown, and it stays unknown.** That the tail lies beyond the frontier is enough to set it aside with a copy, since nothing is lost by that. It is not enough to decide the operation, because the frontier may have gone back unseen (section 9). The owner decided this against the proposal of this RFC (decision 16):
+
+> An operation discovered in preserved unfinished evidence remains uncertain unless its original settlement or absence of settlement can be independently established. Never silently reconsider an uncertain operation as new.
+
+What follows from it for the design:
+
+- **Nothing decides it by itself,** neither a retry nor a scheduler pass. That includes a submission that was reconciled as pending while a part of its tick was set aside.
+- **The way to ask is a lookup that never decides,** [flyingrobots/echo#1820](https://github.com/flyingrobots/echo/issues/1820). For such an operation it answers `OutcomeUnknown`. A proposal under the same identity has to answer the same.
+- **It becomes known when that is established independently.** If the original settlement is established, that settlement is the answer. If it is established that there never was one, the operation can be resumed. The frontier is no such evidence, and neither is the silence of a witness. What is, and the protocol for resuming, are open (section 11).
+- **A person may go on with a new operation,** under a new identity. That is not a retry. The first one may have been settled, so the same effect can happen twice, and whoever asks for it has to be told so before.
+- **Deleting the copy does not make the operation new.** Otherwise releasing a file would change what Echo answers. So the store has to remember the identities by itself. How it does is not designed.
+
+The price is that an ordinary crash in the middle of a save can leave that save without an answer until somebody acts.
+
+**What this does not cover.** An operation that left no trace cannot be told from one that was never sent. The same holds if the part that survived does not yet name the operation. After the loss described in section 9, Echo can still take those as new.
 
 ### Every step and every failure
 
@@ -317,13 +335,15 @@ If a history has to be kept, a separate tool converts it into a new store. The t
 
 ## 9. Storage profiles, and the limits of detecting a rollback
 
-**Profiles.** Everything above rests on what a filesystem does with a sync, a rename and a crash. A named profile states that for one filesystem with its mount options and platform, with evidence. The first two are **journaled ext4 on Linux** and **local, writable APFS on macOS**. Echo with v2 refuses to open a store for writing on anything else. Each profile has to show at least that a synced file and a synced directory entry survive, that a replaced file is the old or the new one and never a mixture, that a failed sync is reported, that a new rename and its sync hold after an earlier one failed, and what a read and a second sync do after a failure (section 6). Whether it also has to show that a crash keeps only a first part of appended bytes is still open. None of this has been shown yet.
+**Profiles.** Everything above rests on what a filesystem does with a sync, a rename and a crash. A named profile states that for one filesystem with its mount options and platform, with evidence. The first two are **journaled ext4 on Linux** and **local, writable APFS on macOS**. Echo with v2 refuses to open a store for writing on anything else. Each profile has to show at least that a synced file and a synced directory entry survive, that a replaced file is the old or the new one and never a mixture, that a failed sync is reported, that a new rename and its sync hold after an earlier one failed, and what a read and a second sync do after a failure (section 6). It also has to establish that a crash keeps only a first part of appended bytes (decision 15). None of this has been shown yet.
 
-Keep already has this architecture: shared laws, a profile for each filesystem, crash campaigns, and Axio as the offline judge ([flyingrobots/keep#490](https://github.com/flyingrobots/keep/issues/490)). Echo reuses it where its laws are the same and adds the last two laws if Keep has no need for them.
+**What a profile claims, and what it does not.** In the owner's words: "A finite test campaign cannot prove that a filesystem will never produce a hole under every conceivable failure." So a profile names its **failure model**: the failures it is qualified against, such as a process that dies, a sync that reports an error or a loss of power. For those it establishes the properties above, by documentation of the filesystem and by evidence that can be run again. It claims nothing about other failures. **If recovery observes what the profile excludes, it refuses,** for example a gap on storage that is qualified to leave none. The profile is never a reason to explain the observation away.
+
+This qualification belongs to the conformance work of Keep and Axio, which has the architecture for it: shared laws, a profile for each filesystem, crash campaigns, and Axio as the offline judge ([flyingrobots/keep#490](https://github.com/flyingrobots/keep/issues/490)). Echo reuses the laws that are the same, and the laws that only Echo needs are added there. That workstream has no task for Echo's profiles yet.
 
 **Rollback.** This is a known limit of v2. The frontier lies in the same store as the log. A restored backup, a restored machine image or a storage device that forgets both leaves a consistent older store, and recovery opens it. No check inside the store can see that. "Open" means that the local evidence agrees with itself, not that nothing is missing.
 
-**The frontier alone can go back too.** In plain words: **if the frontier goes back to an older version and the end of the log is lost as well, Echo can lose saves that it had acknowledged, open as if nothing had happened, and take the same operations as new.** It does not matter how many saves were made after the older frontier. What matters is what is left of them. A restored file or a device that forgets a confirmed rename can move the frontier. The log has to be cut short too, by the same or by another fault.
+**The frontier alone can go back too.** In plain words: **if the frontier goes back to an older version and the end of the log is lost as well, Echo can lose saves that it had acknowledged, open as if nothing had happened, and take operations that left no trace as new.** One that can still be read in what was set aside is not decided again (section 7). It does not matter how many saves were made after the older frontier. What matters is what is left of them. A restored file or a device that forgets a confirmed rename can move the frontier. The log has to be cut short too, by the same or by another fault.
 
 The mark shows this only if a record survives that was written after a later publication, at least as far as its mark. An example: A, B and C were acknowledged one after the other, and the frontier is back at A.
 
@@ -335,7 +355,7 @@ The mark shows this only if a record survives that was written after a later pub
 | B, and C up to before its mark | Reconciles B, sets the part of C aside, opens | C, and any later ones       | Both reports, as after an ordinary crash                           |
 | B, and C including its mark    | Refuses                                       | None without notice         | The refusal, with both positions                                   |
 
-The operator never sees that a report is about acknowledged work, and never how many saves are missing. This breaks both rules of section 1. A second copy of the frontier would narrow it and cost further syncs for every save. This RFC does not propose one. A witness outside the store can show it.
+In the second and the fourth row, the operation in the part that was set aside stays uncertain if it can be read there. The operator never sees that a report is about acknowledged work, and never how many saves are missing. This breaks both rules of section 1. A second copy of the frontier would narrow it and cost further syncs for every save. This RFC does not propose one. A witness outside the store can show it.
 
 **What receipts as witnesses need from this format.** [Witnessed commitments](witnessed-commitments-rfc.md) and [reconstruction from several witnesses](causal-reconstruction-rfc.md) are independent follow-up work, and v2 waits for neither. From this format it needs four things: a commit digest that names its store and pins all earlier history, that digest and its LSN handed to the caller, a statement made only after the frontier is durable, and records that can be checked against the digest whoever supplies them.
 
@@ -357,10 +377,11 @@ These hold for [flyingrobots/echo#1789](https://github.com/flyingrobots/echo/iss
 2. Tests cover repeated interruptions of the same recovery, a full disk at every step that writes, and several processes that compete for the lease, creators among them.
 3. Each storage profile brings evidence that a new rename and its sync hold after an earlier sync failed. This matters most for APFS, about which nothing is known here.
 4. After a segment was rewritten, the writer appends only through the new file. A handle that was opened before the rename still writes to the old one, which no name leads to.
+5. Tests show for an operation in a tail that was set aside that neither a retry, a scheduler pass nor a restart decides it, also after the copy was deleted, and that the lookup answers `OutcomeUnknown`. The model knows no operations and does not cover this.
 
 ## 11. The owner's decisions
 
-Decided on 2026-12-23, in the owner's words. The section that follows each is in brackets.
+All of them were made on 2026-12-23. The section that belongs to each is in brackets. The first ten are in the owner's words. Decisions 11 to 16 came later the same day and answer the points that this page had left open.
 
 1. **Frontier.** "Separate frontier file." (Section 5)
 2. **Cost.** "Accept the preliminary storage cost. Group submission and Tick publication where doing so preserves every durability and acknowledgement guarantee. Benchmark real end-to-end saves." And: "Don't weaken durability based on that measurement." (Section 6)
@@ -372,27 +393,41 @@ Decided on 2026-12-23, in the owner's words. The section that follows each is in
 8. **Existing logs.** "Preserve the one-current-version rule. Inventory existing persistent histories before replacing the format. Never silently destroy or initialize over an old log." (Section 8)
 9. **Storage.** "Qualify named storage profiles with explicit evidence, starting with journaled ext4 and local writable APFS. Reuse the filesystem conformance architecture where applicable." (Section 9)
 10. **Whole-store rollback.** "Document whole-store rollback as a v2 limitation. Witnessed commitments and collective reconstruction remain independent follow-up work." (Section 9)
+11. **Scheduler time: decided.** It completes decision 7 and is described [below](#decision-7-amended-the-format-is-not-frozen-before-the-scheduler-is-understood).
+12. **Who gives recovery authority: decided.** "Explicit operator approval, one plan at a time." The person who runs the store approves, after seeing the damage and the plan. The same holds for recording a deliberate fork, for putting a history in place that was rebuilt from witnesses, and for settling a dispute. Neither a witness nor the program that rebuilds a history approves the result. (Section 7)
+13. **Identity of a copy: decided.** "Preserve continuity and distinguish independent copies." A moved store keeps its lineage. A copy that goes on by itself gets a new one, which names the old one and the place where they part. A restored backup gets a new one unless it is shown that nothing is missing. A store rebuilt from witnesses keeps the old one only if every record is exactly the original. Echo cannot see that somebody copied a directory with ordinary tools, so whoever copies has to say so or use a command of Echo. (Section 5)
+14. **What was set aside: decided.** "Preserve until explicitly released." Echo never deletes a copy by itself. It lists them with date and size, and a person deletes them by a command. (Section 7)
+15. **Storage that can leave a gap: decided, as amended.** The proposal was that storage does not qualify unless a test shows that it leaves none. The owner's amendment: "Define the supported failure model, establish the required storage properties through documentation and executable evidence, and refuse recovery when observations contradict those properties." And: "This belongs directly in the Keep/Axio conformance workstream." No profile is qualified yet. (Section 9)
+16. **Operations in a tail that was set aside: decided, against the proposal.** This page had proposed to decide them as new when they are sent again. The owner disagreed, because an acknowledged operation could then be decided twice: "We already established the invariant that an operation's settlement cannot change because somebody forgot it. The fact that the failure requires two storage anomalies doesn't change that invariant." And: "If we can independently establish that the operation was never settled, we can resume it under the appropriate protocol. Otherwise, `OutcomeUnknown`." And: "An explicit new operation must remain distinct from a retry, and the user should understand the risk of duplicated effects." (Section 7)
 
 ### Decision 7, amended: the format is not frozen before the scheduler is understood
 
 The global tick is more than a number in a record. It also chooses which work runs next (section 3.5). The owner amended the decision the same day: before the format is frozen, this behavior is investigated and reproduced. Scheduler passes, the progress of the admission policy, worldline ticks and the time of an application are to be told apart, and not by recording every empty pass. "Empty scheduler invocations that perform no consequential work must be observationally transparent to causal execution." Semantic, execution and storage commitments are to be distinguished. Today's tick semantics stay for now: "Do not remove GlobalTick from hashing in isolation or change existing Tick semantics before the implications are understood."
 
-That investigation is separate work and is not designed here. These parts of the format wait for it:
+That investigation is done and written down in [Scheduler time and causal time](scheduler-and-causal-time.md). The owner then decided (decision 11):
 
-- the scheduling fields in the payload of a tick and of an action attempt, which hold the global tick today;
-- whatever durable state the admission policy needs, and whether a commit or the frontier carries it;
+- **Before v2,** the global tick stops counting passes that record nothing ([flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206)). This changes its meaning openly and for a time. The instruction above to keep today's tick semantics has ended with the investigation.
+- **With v2,** no causal record holds a runtime tick ([flyingrobots/echo#1830](https://github.com/flyingrobots/echo/issues/1830), [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831)). "WAL v2 serves both categories in bounded rounds, Actions first. Treat that priority as explicit, versioned execution policy. Preserve fairness, durable readiness evidence and atomic publication of consequential round results."
+
+For the format this means that one transaction holds all consequential results of a round, for every writer head in it. A record says which accepted work was staged ([flyingrobots/echo#1833](https://github.com/flyingrobots/echo/issues/1833)). The log needs no turn of the admission policy, but the execution semantics it states have to include the version of the priority policy.
+
+**The direction is decided, and the format is still not frozen.** These parts have no layout yet:
+
+- the payloads of a submission, a tick and an action attempt without the global tick, and the record of staging;
+- where the version of the execution policy stands, and which digests cover it;
 - what the commit digest covers, if semantic, execution and storage commitments become separate digests;
 - which of those digests a statement for a witness names.
 
-The envelope, the frontier's place in the acknowledgement, and the recovery of section 7 do not depend on it.
+The envelope, the frontier's place in the acknowledgement, and the recovery of section 7 do not depend on them. Exact offsets and test vectors still wait for a prototype that has been reviewed (section 5).
 
 ### Still open
 
-1. **Who gives recovery authority** for decision 5, and in what form. The decision says what it is bound to and not who holds it.
-2. **Lineage of a copy.** Whether a restored backup, a moved store and a deliberate fork keep their lineage or get a new one.
-3. **How long a set-aside tail is kept**, and who may delete it.
-4. **A crash that leaves a gap.** If a storage profile cannot show that only a first part of appended bytes survives, an ordinary crash while appending can end in a refusal, since decision 4 covers incomplete tails and not gaps. Recovery itself leaves no gap, because it writes new files. The proposal is that such storage does not qualify.
-5. **Operations in a tail that was set aside.** Their identities can often be read there. May they be decided as new when they are sent again? The proposal is yes. **This is safe exactly as long as the frontier has not gone back.** Then they were never acknowledged. If it has gone back unseen (section 9), an acknowledged operation can be decided twice. Answering "unknown" instead would prevent that for a tail that can be read, not for saves that are gone altogether, and would leave callers without an answer after ordinary crashes.
+The five points that stood here are decisions 12 to 16. These follow from the answers and are not decided:
+
+1. **What establishes independently** that an uncertain operation was settled, or that it never was, and the protocol for resuming it. A verified statement of a witness could show the first. Nothing is known yet that shows the second.
+2. **How the store remembers** the identities of uncertain operations after a copy was deleted, and what it does with a copy in which no identity can be read.
+3. **How a copy with a new lineage keeps its older records,** which carry the old lineage. Section 7 refuses a record whose lineage differs.
+4. **How an approval is written down and checked.** Decision 12 says who gives it and that it covers one plan. A signed form was considered and not chosen.
 
 ## 12. Where the first draft was wrong
 

@@ -540,6 +540,17 @@ The report decides nothing. An operation that only a piece names is still taken 
 
 A store appends only to the last segment of a log and refuses the writer lease for an earlier one. Opening a store judges the log before it writes anything. It creates a segment only as the next one, only behind a segment without an uncommitted tail, and only while no other writer holds the lease. An empty log starts at LSN 0. A writer epoch of the runtime, or a first frame, that starts it later is refused with `WalStoreError::EmptyLogStartsAtFirstLsn`, because recovery would take such a log for one that lost its beginning. When a live store recovers, or cuts its uncommitted tail with `truncate_tail_after`, its own segment stays, also when nothing is left in it. So a segment that is missing was lost, and neither an append nor a truncation makes it again.
 
+### Commits on a false application basis
+
+A fixed operation says twice what it read. A write carries the digest of the value it expects, a creation needs its node to be absent, and both carry an application basis that says the same again. The Tick compares both statements with the parent. A request that would commit and whose application basis is false is refused with `PreconditionMismatch`. So this reason now has two meanings: the expected value or the stated one is wrong. The comparison comes after the evaluation, so a request that is wrong in another way as well keeps that reason.
+
+Until [issue #1859](https://github.com/flyingrobots/echo/issues/1859) the Tick compared only the first statement. A request with a false application basis could commit, and then no host opened the log. Recovery opens such a log now. It derives the commit again as it does every other, with the expected value or the absence, the patch, the receipt, the state and all other coordinates of the basis. Only the application basis may be false, only for a fixed operation, and only if the commit rests on its exact parent. The loser of a conflict and a request that an aborted unit held pending are derived the same way.
+
+**What a host reports.** `TrustedRuntimeHost::commits_on_false_basis` has each commit that the opening let in this way: the submission, the decision, the operation, the node, the application basis it stated and the one its parent held. The records stay as they are, so every opening reports them again. A request that lost its conflict changed nothing and is not in the report.
+
+- **The log has no mark for the version that wrote a commit.** So the report does not say that an old version made it, and recovery would also open a later one.
+- **An older Echo does not open a log that holds the new refusal.** It derives the request again, finds that it would commit, and sees a disagreement.
+
 ## Evidence
 
 Damage, torn writes, kept bytes and what a piece names are witnessed in `crates/warp-core/src/causal_wal_tests/damaged_log_tests.rs`. The report of a running host and of the next ones, and the log that cannot be read after a failed write, are with the runtime witnesses below. The report on a Tick, an attempt and a refusal, and the marked refusals, are in `crates/warp-core/tests/executable_operation_pipeline/unfinished_pieces.rs`. The log in which a damaged length first lost history is the fixture `crates/warp-core/tests/fixtures/causal-wal/three-saves.ecwal`.

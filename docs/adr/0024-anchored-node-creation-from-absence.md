@@ -124,7 +124,9 @@ program precondition. A caller can name the honest current occupancy
 proposition; Echo independently corroborates it during admission; the creation
 program then refuses every occupied state uniformly during private evaluation.
 A dishonest claim of total absence against a bare node or orphan attachment is
-rejected at admission with `BasisMismatch`.
+rejected at admission with `BasisMismatch`. An Action has no parent at
+admission, so its Tick makes the comparison, and refuses a dishonest claim with
+`PreconditionMismatch`.
 
 The evaluator checks node and attachment storage independently. It does not
 infer attachment absence from node absence, because `GraphStore` can represent

@@ -122,8 +122,8 @@ use faults::injected_effect_arm;
 #[cfg(all(test, feature = "trusted_runtime"))]
 pub(crate) use faults::{
     inject_effect_arm_for_test, inject_fixed_cause_for_test, inject_fixed_invariant_for_test,
-    inject_uncovered_read_for_test, injected_fixed_cause, injected_fixed_invariant,
-    injected_uncovered_read,
+    inject_mislabel_for_test, inject_uncovered_read_for_test, injected_fixed_cause,
+    injected_fixed_invariant, injected_mislabel, injected_uncovered_read,
 };
 
 /// No effect arm fault outside the fault witness's tests.
@@ -143,6 +143,14 @@ pub(crate) const fn injected_fixed_invariant(_invocation: Hash) -> bool {
 pub(crate) const fn injected_fixed_cause(
     _invocation: Hash,
 ) -> Option<super::admitted_evaluator::FixedOperationCause> {
+    None
+}
+
+/// No mislabelled member outside the fault witness's tests.
+#[cfg(not(all(test, feature = "trusted_runtime")))]
+pub(crate) const fn injected_mislabel(
+    _invocation: Hash,
+) -> Option<super::EchoOperationObstructionKindV1> {
     None
 }
 

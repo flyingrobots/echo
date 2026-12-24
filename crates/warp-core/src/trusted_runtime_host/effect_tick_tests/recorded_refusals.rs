@@ -1445,3 +1445,6 @@ fn known_defect_a_commit_with_an_invented_value_keeps_the_log_closed() {
         );
     }
 }
+
+#[path = "mislabelled_refusals.rs"]
+mod mislabelled;

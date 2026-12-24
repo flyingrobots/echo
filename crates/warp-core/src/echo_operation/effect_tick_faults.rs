@@ -166,3 +166,31 @@ pub(crate) fn inject_uncovered_read_for_test(invocation: Hash, injected: bool) {
 pub(crate) fn injected_uncovered_read(invocation: Hash) -> bool {
     UNCOVERED_READ_FAULTS.with(|faults| faults.borrow().contains(&invocation))
 }
+
+thread_local! {
+    /// Invocations that the writer records as a fixed operation's refusal of
+    /// a given kind, whatever they are and however they were decided
+    /// (flyingrobots/echo#1829: a log written by a host that labels a
+    /// bounded read or an effect wrongly).
+    static MISLABEL_FAULTS: core::cell::RefCell<
+        std::collections::BTreeMap<Hash, super::super::EchoOperationObstructionKindV1>,
+    > = const { core::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Makes the writer record `invocation` as an obstruction of `kind` on this
+/// thread; `None` clears it.
+pub(crate) fn inject_mislabel_for_test(
+    invocation: Hash,
+    kind: Option<super::super::EchoOperationObstructionKindV1>,
+) {
+    MISLABEL_FAULTS.with(|faults| match kind {
+        Some(kind) => faults.borrow_mut().insert(invocation, kind),
+        None => faults.borrow_mut().remove(&invocation),
+    });
+}
+
+pub(crate) fn injected_mislabel(
+    invocation: Hash,
+) -> Option<super::super::EchoOperationObstructionKindV1> {
+    MISLABEL_FAULTS.with(|faults| faults.borrow().get(&invocation).copied())
+}

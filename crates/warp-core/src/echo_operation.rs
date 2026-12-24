@@ -71,8 +71,8 @@ pub(crate) use effect_tick::EffectTickResultV1;
 pub(crate) use effect_tick::{
     clear_settlement_faults_for_test, inject_effect_arm_for_test, inject_fixed_cause_for_test,
     inject_fixed_invariant_for_test, inject_footprint_mismatch_for_test,
-    inject_host_allocation_failure_for_test, inject_outside_keys_for_test,
-    inject_oversized_patch_for_test, inject_uncovered_read_for_test,
+    inject_host_allocation_failure_for_test, inject_mislabel_for_test,
+    inject_outside_keys_for_test, inject_oversized_patch_for_test, inject_uncovered_read_for_test,
 };
 #[cfg(test)]
 mod effect_settlement_tests;
@@ -5289,16 +5289,19 @@ pub(crate) fn effect_pass_v1<'i>(
         .into_iter()
         .zip(results)
         .filter_map(|(effect, result)| {
+            let result = result?;
             Some(SchedulerEchoOperationCandidateV1 {
                 submission_id: effect.submission_id,
                 ingress_id: effect.ingress_id,
                 scope: effect.scope,
                 rule_id: effect.admitted.installed_operation_id().as_hash(),
-                preparation: EchoOperationPreparationV1::Effect(Box::new(effect_preparation_v1(
-                    effect.admitted,
-                    effect.keys.unwrap_or_default(),
-                    result?,
-                ))),
+                preparation: mislabelled(effect.admitted).unwrap_or_else(|| {
+                    EchoOperationPreparationV1::Effect(Box::new(effect_preparation_v1(
+                        effect.admitted,
+                        effect.keys.unwrap_or_default(),
+                        result,
+                    )))
+                }),
             })
         })
         .collect())
@@ -6824,6 +6827,13 @@ pub(crate) fn direct_seam_preparation_refused(
     })
 }
 
+/// The fault witness's wrong label for `admitted` (test builds only;
+/// flyingrobots/echo#1829).
+fn mislabelled(admitted: &AdmittedEchoOperationInvocation) -> Option<EchoOperationPreparationV1> {
+    effect_tick::injected_mislabel(admitted.invocation_id.as_hash())
+        .map(|kind| admitted_obstruction(admitted, kind))
+}
+
 fn admitted_obstruction(
     admitted: &AdmittedEchoOperationInvocation,
     kind: EchoOperationObstructionKindV1,
@@ -7882,6 +7892,9 @@ pub(crate) fn project_typed_preparation_v1(
     admitted: AdmittedEchoOperationInvocation,
     typed: TypedPreparationV1,
 ) -> EchoOperationPreparationV1 {
+    if let Some(wrong) = mislabelled(&admitted) {
+        return wrong;
+    }
     let package_id = admitted.invocation.package_id;
     let invocation_id = admitted.invocation_id;
     let refusal = |kind, cause| EchoOperationObstructionV1 {

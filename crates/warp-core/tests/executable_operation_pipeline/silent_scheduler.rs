@@ -1513,6 +1513,26 @@ fn one_second_turn_records_per_pass() {
     );
 }
 
+/// An attempt is a record like a commit: a void turn of one head adds nothing
+/// to a pass in which another head recorded an attempt.
+#[test]
+fn an_attempt_of_another_head_holds_a_second_turn_back() {
+    let mut rig = Rig::new(Shape::ReadsOnTwoHeads, Schedule::at(0, 0, false), true);
+    read_at(&mut rig, 0, "A");
+    rig.mix(0, 0, "N0");
+    read_at(&mut rig, 1, "B");
+    let ids = rig.waiting.clone();
+    let mut decided = || {
+        rig.void_once();
+        rig.host_mut().tick_once().expect("the pass runs");
+        ids.iter()
+            .map(|(_, id, action)| rig.decision(id, *action).is_some())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(decided(), [false, false, true], "B leaves an attempt");
+    assert_eq!(decided(), [false, true, true], "N0 commits");
+}
+
 /// Void work and nothing else: no pass records anything, however often it is
 /// tried, and nothing that a later decision can see changes. The first pass
 /// writes the read's grant, which is durable before the read is admitted.

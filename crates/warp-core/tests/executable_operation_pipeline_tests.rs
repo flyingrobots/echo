@@ -580,12 +580,12 @@ fn install_fixture_operation_at(
         .expect("the admitted fixture package installs")
 }
 
-fn admit_fixture_operation(host: &mut TrustedRuntimeHost) -> AdmittedExecutableOperationPackage {
+fn admit_fixture_operation(host: &TrustedRuntimeHost) -> AdmittedExecutableOperationPackage {
     admit_fixture_operation_at(host, OPERATION_COORDINATE)
 }
 
 fn admit_fixture_operation_at(
-    host: &mut TrustedRuntimeHost,
+    host: &TrustedRuntimeHost,
     operation_coordinate: &str,
 ) -> AdmittedExecutableOperationPackage {
     let package_bytes = operation_package_at(

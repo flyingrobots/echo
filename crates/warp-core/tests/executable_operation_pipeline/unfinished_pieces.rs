@@ -287,13 +287,13 @@ fn an_unreadable_log_after_a_failed_installation_fails_the_storage() {
         owner
     };
     let mut owner = host();
-    let admitted = admit_fixture_operation(&mut owner);
+    let admitted = admit_fixture_operation(&owner);
     fail_unreadably(&mut owner, &wal_dir, 0, |owner| {
         owner
             .install_admitted_echo_operation_package(admitted)
             .expect_err("the installation is not published");
     });
-    let admitted = admit_fixture_operation(&mut owner);
+    let admitted = admit_fixture_operation(&owner);
     let next = owner
         .install_admitted_echo_operation_package(admitted)
         .expect_err("no further installation");

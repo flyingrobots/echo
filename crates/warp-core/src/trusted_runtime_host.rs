@@ -238,6 +238,11 @@ pub enum TrustedRuntimeWalError {
     /// storage actually holds.
     #[error("trusted runtime WAL storage failed; reopen the WAL to recover")]
     StorageFailed,
+    /// The log was read, and does not hold the last commit this host knows to
+    /// be in it. It was moved away, cut or replaced. What was read is not the
+    /// log, so it shows nothing about a record that is missing there.
+    #[error("the trusted runtime WAL lacks the last commit this host knows")]
+    KnownEndMissing,
     /// WAL transaction construction failed before storage append.
     #[error("trusted runtime WAL transaction build error: {0}")]
     Build(#[from] WalBuildError),
@@ -3542,6 +3547,8 @@ pub struct TrustedRuntimeWal {
     refuse_append_before_storage_after: Option<u32>,
     #[cfg(any(test, feature = "host_test"))]
     recover_read_only_call_count: std::cell::Cell<usize>,
+    #[cfg(any(test, feature = "host_test"))]
+    fail_next_read_only_recovery: std::cell::Cell<bool>,
     writer_epoch: WriterEpochId,
     segment_id: WalSegmentId,
     next_lsn: Lsn,
@@ -3666,6 +3673,8 @@ impl TrustedRuntimeWal {
             refuse_append_before_storage_after: None,
             #[cfg(any(test, feature = "host_test"))]
             recover_read_only_call_count: std::cell::Cell::new(0),
+            #[cfg(any(test, feature = "host_test"))]
+            fail_next_read_only_recovery: std::cell::Cell::new(false),
         })
     }
 
@@ -3896,6 +3905,8 @@ impl TrustedRuntimeWal {
             recover_read_only_call_count: std::cell::Cell::new(
                 self.recover_read_only_call_count.get(),
             ),
+            #[cfg(any(test, feature = "host_test"))]
+            fail_next_read_only_recovery: self.fail_next_read_only_recovery.clone(),
             writer_epoch: self.writer_epoch,
             segment_id: self.segment_id,
             next_lsn: self.next_lsn,
@@ -3955,13 +3966,17 @@ impl TrustedRuntimeWal {
     pub fn recover_read_only(&self) -> Result<TrustedRuntimeWalRecovery, TrustedRuntimeWalError> {
         // After a storage failure the log may hold records that are readable
         // and not durable. This adapter does not report them as recovered.
-        if self.storage_failed {
+        if self.storage_failed() {
             return Err(TrustedRuntimeWalError::StorageFailed);
         }
         #[cfg(any(test, feature = "host_test"))]
         self.recover_read_only_call_count
             .set(self.recover_read_only_call_count.get() + 1);
-        let report = self.store.recover_read_only()?;
+        #[cfg(any(test, feature = "host_test"))]
+        if self.fail_next_read_only_recovery.take() {
+            return Err(WalStoreError::Io("injected read failure".to_owned()).into());
+        }
+        let report = self.read_log()?;
         let bounded_read_grants =
             observed_context::Contexts::from_recovery(&report)?.bounded_read_grants();
         let echo_operation_action_positions = recover_echo_operation_action_positions(&report)?;
@@ -4042,6 +4057,44 @@ impl TrustedRuntimeWal {
         })
     }
 
+    /// Reads the committed log, and refuses one that is not this host's.
+    fn read_log(&self) -> Result<RecoveryScanReport, TrustedRuntimeWalError> {
+        let report = self.store.recover_read_only()?;
+        self.ensure_holds_known_end(&report)?;
+        Ok(report)
+    }
+
+    /// Refuses a filesystem log without the last commit this host knows: the
+    /// one it found when it opened the log, appended, or read again after a
+    /// failed write. The log only grows, so without that commit it was moved,
+    /// cut or replaced, and an absence in it shows nothing.
+    ///
+    /// A host that knows no commit relies on the store, which refuses a log
+    /// without its segment. An in-memory log is rewound on purpose.
+    fn ensure_holds_known_end(
+        &self,
+        report: &RecoveryScanReport,
+    ) -> Result<(), TrustedRuntimeWalError> {
+        let known = self.previous_committed_transaction_digest;
+        let genesis = TrustedRuntimeWalCursor::genesis().previous_committed_transaction_digest;
+        let holds_it = || {
+            let mut commits = report.transactions.iter().rev();
+            commits.any(|transaction| transaction.commit.commit_digest == known)
+        };
+        if !self.uses_filesystem_store() || known == genesis || holds_it() {
+            Ok(())
+        } else {
+            Err(TrustedRuntimeWalError::KnownEndMissing)
+        }
+    }
+
+    /// Fails the next full read-only WAL recovery, as a log that can be read
+    /// once and not a second time.
+    #[cfg(any(test, feature = "host_test"))]
+    pub fn fail_next_read_only_recovery_for_test(&self) {
+        self.fail_next_read_only_recovery.set(true);
+    }
+
     /// Resets test instrumentation for full read-only WAL recovery.
     #[cfg(any(test, feature = "host_test"))]
     pub fn reset_recover_read_only_call_count_for_test(&self) {
@@ -4060,10 +4113,10 @@ impl TrustedRuntimeWal {
     pub fn recover_evidence_catalog_read_only(
         &self,
     ) -> Result<crate::evidence::CausalSegmentCatalog, TrustedRuntimeWalError> {
-        if self.storage_failed {
+        if self.storage_failed() {
             return Err(TrustedRuntimeWalError::StorageFailed);
         }
-        let report = self.store.recover_read_only()?;
+        let report = self.read_log()?;
         crate::evidence::CausalSegmentCatalog::from_recovery_scan(&report)
             .map_err(TrustedRuntimeWalError::EvidenceCatalog)
     }
@@ -4200,8 +4253,11 @@ impl TrustedRuntimeWal {
         };
     }
 
+    /// Whether the log can hold what this host does not know to be durable.
+    /// Some writes do not ask the log after a failure, so the store can be the
+    /// only one to know that a sync failed.
     fn storage_failed(&self) -> bool {
-        self.storage_failed
+        self.storage_failed || self.store.commit_sync_failed()
     }
 
     /// Rebuilds the writer cursor after an append that was refused before it
@@ -4262,6 +4318,7 @@ impl TrustedRuntimeWal {
         }
         self.operation_context_index = None;
         let report = self.store.recover_for_writer()?;
+        self.ensure_holds_known_end(&report)?;
         let contexts = observed_context::Contexts::from_recovery(&report)?;
         let cursor = TrustedRuntimeWalCursor::from_recovery(&report)?;
         let durable_submission_acceptances = recover_submission_index(&report)
@@ -4308,8 +4365,8 @@ impl TrustedRuntimeWal {
     }
 
     /// Reads the filesystem log again after a failed write. If that fails too,
-    /// nobody knows whether the record is there, and the storage counts as
-    /// failed.
+    /// or finds a log without the last commit this host knows, nobody knows
+    /// whether the record is there, and the storage counts as failed.
     fn reread_after_failed_write(&mut self) -> Result<(), TrustedRuntimeWalError> {
         let read = self.refresh_cursor_from_store_for_writer();
         if read.is_err() {
@@ -10324,7 +10381,9 @@ impl TrustedRuntimeApp<'_> {
     ///
     /// # Errors
     ///
-    /// Returns a runtime error if the target cannot accept the submission.
+    /// Returns a runtime error if the target cannot accept the submission, and
+    /// [`RuntimeError::RuntimeWalStorageFailed`] after a storage failure: the
+    /// log can hold another submission of the same occurrence.
     pub fn submit_intent(
         &mut self,
         envelope: IngressEnvelope,
@@ -10333,6 +10392,9 @@ impl TrustedRuntimeApp<'_> {
             echo_operation_action_invocation_bytes_v1(&envelope).is_some();
         if is_echo_operation_action && self.host.runtime_wal.is_some() {
             return Err(RuntimeError::EchoOperationActionRequiresRuntimeWalAck);
+        }
+        if self.storage_failed() {
+            return Err(RuntimeError::RuntimeWalStorageFailed);
         }
         let handle = self.host.runtime.submit_app_intent(envelope)?;
         if self.host.runtime_wal.is_none() && handle.inherited_through.is_none() {

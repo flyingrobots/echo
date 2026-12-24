@@ -9,17 +9,19 @@
 use super::bounded_read_attempt_faults::{host as read_host, submit_violator};
 use super::bounded_read_observation::{install_admission_only, refusable_read, reopen};
 use super::{
-    action_invocation, digest, fixture_host, install_fixture_operation, invocation_policy,
+    action_invocation, admit_fixture_operation, digest, fixture_host, install_fixture_operation,
+    invocation_policy,
 };
 use super::{TempWalDir, TrustedRuntimeHost};
 use warp_core::causal_wal::{
-    FilesystemWalFaultPlan, FilesystemWalFaultTarget, WalPieceContents, WalRecordKind,
-    WalTransactionKind,
+    canonical_segment_path, FilesystemWalFaultPlan, FilesystemWalFaultTarget, WalPieceContents,
+    WalRecordKind, WalSegmentId, WalTransactionKind,
 };
 use warp_core::{
-    EchoOperationBudgetV1, EchoOperationInvocationAdmissionPolicy, IngressTarget,
-    InstalledEchoOperation, LateGrantRefusal, NodeKey, StorageObservation, TrustedRuntimeWalConfig,
-    UnfinishedWork, WriterHeadKey,
+    EchoOperationBudgetV1, EchoOperationInvocationAdmissionPolicy, EchoOperationPreparationV1,
+    IngressTarget, InstalledEchoOperation, LateGrantRefusal, NodeKey, StorageObservation,
+    TrustedRuntimeHostError, TrustedRuntimeWalConfig, TrustedRuntimeWalError, UnfinishedWork,
+    WriterHeadKey,
 };
 
 /// The one piece of the pass whose commit after `skipped` others fails.
@@ -206,4 +208,156 @@ fn a_refusal_without_a_commit_names_its_submission() {
         Some(WalTransactionKind::SubmissionIntake)
     );
     assert_eq!(Vec::from_iter(piece.submissions), [submission]);
+}
+
+/// Lets `skipped` commits through and fails the next one after its record is
+/// durable, while nobody can read the log.
+#[cfg(unix)]
+fn fail_unreadably<T>(
+    owner: &mut TrustedRuntimeHost,
+    wal_dir: &TempWalDir,
+    skipped: u32,
+    write: impl FnOnce(&mut TrustedRuntimeHost) -> T,
+) -> T {
+    use std::fs::{read, set_permissions, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+    owner
+        .inject_runtime_wal_filesystem_fault_for_test(
+            FilesystemWalFaultPlan::fail_next(FilesystemWalFaultTarget::CommitMarkerSynced)
+                .after(skipped),
+        )
+        .expect("the fault plan installs");
+    let segment = canonical_segment_path(wal_dir.path(), WalSegmentId::from_raw(1));
+    set_permissions(&segment, Permissions::from_mode(0o200)).expect("the mode is set");
+    assert!(
+        read(&segment).is_err(),
+        "this test needs a user whom file modes bind"
+    );
+    let result = write(owner);
+    set_permissions(&segment, Permissions::from_mode(0o600)).expect("the mode is set");
+    result
+}
+
+/// The storage failed: the host has no report, and `next` says so too.
+#[cfg(unix)]
+fn assert_storage_failed(owner: &TrustedRuntimeHost, next: &TrustedRuntimeHostError) {
+    let report = unfinished(owner);
+    assert!(
+        matches!(report, StorageObservation::Indeterminate(_)),
+        "{report:?}"
+    );
+    let expected = TrustedRuntimeWalError::StorageFailed.to_string();
+    assert!(next.to_string().contains(&expected), "{next:?}");
+}
+
+fn count(owner: &TrustedRuntimeHost, kind: WalTransactionKind) -> usize {
+    let commits = owner.runtime_wal().expect("the log is open").commits();
+    let of_kind = commits.iter().filter(|it| it.transaction_kind == kind);
+    of_kind.count()
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_log_after_a_failed_refusal_fails_the_storage() {
+    let wal_dir = TempWalDir::new();
+    let (mut owner, submission) = refusable_read(wal_dir.path());
+    fail_unreadably(&mut owner, &wal_dir, 0, |owner| owner.tick_once().is_err());
+    let next = owner.tick_once().expect_err("no further pass");
+    assert_storage_failed(&owner, &next);
+    drop(owner);
+    let (owner, _) = reopen(wal_dir.path());
+    assert!(owner.echo_operation_action_admission_refusal_is_terminal_v1(&submission));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_log_after_a_failed_attempt_fails_the_storage() {
+    let wal_dir = TempWalDir::new();
+    let (mut owner, head_key) = read_host(wal_dir.path(), false, true);
+    submit_violator(&mut owner, head_key, b"hello");
+    // The pass commits its runtime posture first.
+    let failed = fail_unreadably(&mut owner, &wal_dir, 1, |owner| owner.tick_once().is_err());
+    assert!(failed);
+    let next = owner.tick_once().expect_err("no further pass");
+    assert_storage_failed(&owner, &next);
+    drop(owner);
+    let (owner, _) = read_host(wal_dir.path(), false, true);
+    assert_eq!(count(&owner, WalTransactionKind::SchedulerTick), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_log_after_a_failed_installation_fails_the_storage() {
+    let wal_dir = TempWalDir::new();
+    let host = || {
+        let (mut owner, _, _) = fixture_host();
+        owner
+            .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+            .expect("the filesystem WAL opens");
+        owner
+    };
+    let mut owner = host();
+    let admitted = admit_fixture_operation(&mut owner);
+    fail_unreadably(&mut owner, &wal_dir, 0, |owner| {
+        owner
+            .install_admitted_echo_operation_package(admitted)
+            .expect_err("the installation is not published");
+    });
+    let admitted = admit_fixture_operation(&mut owner);
+    let next = owner
+        .install_admitted_echo_operation_package(admitted)
+        .expect_err("no further installation");
+    let expected = TrustedRuntimeWalError::StorageFailed.to_string();
+    assert!(next.to_string().contains(&expected), "{next:?}");
+    assert!(matches!(
+        unfinished(&owner),
+        StorageObservation::Indeterminate(_)
+    ));
+    drop(owner);
+    let mut owner = host();
+    let installed = owner.runtime_wal().expect("the log is open").commits();
+    assert_eq!(installed.len(), 1, "it was on storage once");
+    install_fixture_operation(&mut owner);
+    let installed = owner.runtime_wal().expect("the log is open").commits();
+    assert_eq!(installed.len(), 1, "and is not written again");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_log_after_a_failed_operation_tick_fails_the_storage() {
+    let wal_dir = TempWalDir::new();
+    let (mut owner, head_key, node) = fixture_host();
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("the filesystem WAL opens");
+    let installed = install_fixture_operation(&mut owner);
+    let bytes = action_invocation(&owner, &installed, head_key, node, b"before", b"after");
+    let commit = |owner: &mut TrustedRuntimeHost| {
+        let admitted = owner
+            .admit_echo_operation_invocation(&invocation_policy(), &bytes)
+            .expect("the invocation is admitted");
+        let EchoOperationPreparationV1::Prepared(prepared) =
+            owner.prepare_echo_operation_v1(admitted)
+        else {
+            panic!("the operation prepares");
+        };
+        owner
+            .commit_prepared_echo_operation_v1(prepared)
+            .expect_err("the operation is not published")
+    };
+    fail_unreadably(&mut owner, &wal_dir, 0, commit);
+    let next = commit(&mut owner);
+    let expected = TrustedRuntimeWalError::StorageFailed.to_string();
+    assert!(next.to_string().contains(&expected), "{next:?}");
+    assert!(matches!(
+        unfinished(&owner),
+        StorageObservation::Indeterminate(_)
+    ));
+    drop(owner);
+    let (mut owner, _, _) = fixture_host();
+    owner
+        .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_dir.path()))
+        .expect("the filesystem WAL opens again");
+    let commits = owner.runtime_wal().expect("the log is open").commits();
+    assert_eq!(commits.len(), 2, "the installation, and the operation once");
 }

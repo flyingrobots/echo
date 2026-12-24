@@ -62,7 +62,8 @@ impl TrustedRuntimeWal {
     ///
     /// [`StorageObservation::Absent`] says that the log was read and holds
     /// nothing of the kind. It cannot say that a file deleted from the log's `removed`
-    /// directory was never there. After a storage failure the answer is
+    /// directory was never there. After a storage failure, or if the log lacks
+    /// the last commit this host knows, the answer is
     /// [`StorageObservation::Indeterminate`].
     pub fn unfinished_work(&self) -> StorageObservation<UnfinishedWork> {
         match self.read_unfinished_work() {
@@ -73,7 +74,7 @@ impl TrustedRuntimeWal {
     }
 
     fn read_unfinished_work(&self) -> Result<UnfinishedWork, TrustedRuntimeWalError> {
-        if self.storage_failed || self.store.commit_sync_failed() {
+        if self.storage_failed() {
             return Err(TrustedRuntimeWalError::StorageFailed);
         }
         let files = match &self.store {
@@ -83,7 +84,7 @@ impl TrustedRuntimeWal {
         Ok(UnfinishedWork {
             pieces: files.pieces,
             other_files: files.other_files,
-            late_grant_refusals: late_grant_refusals(&self.store.recover_read_only()?)?,
+            late_grant_refusals: late_grant_refusals(&self.read_log()?)?,
         })
     }
 }
@@ -92,10 +93,11 @@ impl TrustedRuntimeWal {
 pub(super) fn not_established(error: &TrustedRuntimeWalError) -> StorageObservationFailure {
     match error {
         TrustedRuntimeWalError::StorageFailed
+        | TrustedRuntimeWalError::KnownEndMissing
         | TrustedRuntimeWalError::Store(WalStoreError::Io(_))
-        | TrustedRuntimeWalError::Recovery(WalRecoveryError::Store(WalStoreError::Io(_))) => {
-            StorageObservationFailure::NotRead(error.to_string())
-        }
+        | TrustedRuntimeWalError::Recovery(WalRecoveryError::Store(
+            WalStoreError::Io(_) | WalStoreError::SegmentMissing(_),
+        )) => StorageObservationFailure::NotRead(error.to_string()),
         _ => StorageObservationFailure::NotUnderstood(error.to_string()),
     }
 }

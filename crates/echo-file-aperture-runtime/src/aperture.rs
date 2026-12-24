@@ -443,7 +443,8 @@ impl RuntimeFileAperture {
             // submitted before that one is decided.
             // If that fails, this host has sent nothing for this one: its log
             // was in order and did not hold it. An earlier host may have, and
-            // left an unfinished piece that nobody reports.
+            // left an unfinished piece. The report of the log names it, and
+            // is not asked here.
             self.runtime.settle_undecided().map_err(infrastructure)?;
             self.submit(proposal, occurrence).map_err(indeterminate)?
         };

@@ -4832,7 +4832,7 @@ fn fail_unreadably<T>(
 }
 
 /// The host cannot say that the log holds nothing unfinished, and says so.
-#[cfg(all(unix, feature = "host_test"))]
+#[cfg(feature = "host_test")]
 fn assert_the_report_is_indeterminate(host: &TrustedRuntimeHost) {
     let report = host.runtime_wal().expect("the log").unfinished_work();
     assert!(
@@ -4844,7 +4844,7 @@ fn assert_the_report_is_indeterminate(host: &TrustedRuntimeHost) {
     );
 }
 
-#[cfg(all(unix, feature = "host_test"))]
+#[cfg(feature = "host_test")]
 fn assert_storage_failed<T: std::fmt::Debug>(result: Result<T, TrustedRuntimeHostError>) {
     assert!(
         matches!(
@@ -4889,6 +4889,289 @@ fn an_unreadable_log_after_a_failed_submission_fails_the_storage() {
         .witnessed_submission(&submission)
         .expect("a witnessed submission");
     assert_eq!(recovered.ingress_id, first);
+    drop(host);
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
+/// Without a statement of the log nobody knows whether another input already
+/// has the occurrence, so a submission without an acknowledgement is refused
+/// too. A host that took it told the original that it was the conflicting one.
+#[cfg(all(unix, feature = "host_test"))]
+#[test]
+fn a_submission_without_an_acknowledgement_is_refused_after_a_storage_failure() {
+    let wal_root = temp_runtime_wal_dir("unacknowledged-after-failure");
+    let (mut host, worldline_id) = host_on(&wal_root);
+    let sent = |input: u8| occurred_eint_envelope(worldline_id, 7, [input; 32], &[input]);
+    host.app()
+        .submit_intent(occurred_eint_envelope(worldline_id, 9, [9; 32], &[9]))
+        .expect("a healthy host takes it");
+    fail_unreadably(&mut host, &wal_root, |host| {
+        host.app()
+            .submit_intent_with_runtime_wal_ack(sent(1))
+            .expect_err("the submission is not acknowledged");
+    });
+    for input in [2, 1] {
+        let refused = host.app().submit_intent(sent(input));
+        assert!(
+            matches!(refused, Err(RuntimeError::RuntimeWalStorageFailed)),
+            "{refused:?}"
+        );
+    }
+    assert_storage_failed(host.app().submit_intent_with_runtime_wal_ack(sent(1)));
+    drop(host);
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
+/// Moves a part of the log away while a submission fails, and back again. The
+/// host knows that the log held more than nothing, or at least its segment, so
+/// what it reads then is not the log.
+#[cfg(feature = "host_test")]
+fn assert_a_log_that_is_gone_is_not_an_empty_one(
+    label: &str,
+    whole_directory: bool,
+    host: impl FnOnce(&Path) -> TrustedRuntimeHost,
+) {
+    let wal_root = temp_runtime_wal_dir(label);
+    let mut host = host(&wal_root);
+    let worldline_id = host_worldline(&host);
+    let segment = canonical_segment_path(&wal_root, WalSegmentId::from_raw(1));
+    let gone = if whole_directory {
+        segment.parent().expect("a directory").to_path_buf()
+    } else {
+        segment
+    };
+    let aside = wal_root.join("aside");
+    let commits = host.runtime_wal().expect("the log").commits().len();
+    let sent = |input: u8| occurred_eint_envelope(worldline_id, 7, [input; 32], &[input]);
+
+    fs::rename(&gone, &aside).expect("moved away");
+    assert_the_report_is_indeterminate(&host);
+    host.app()
+        .submit_intent_with_runtime_wal_ack(sent(1))
+        .expect_err("there is no segment to write to");
+    assert_storage_failed(host.app().submit_intent_with_runtime_wal_ack(sent(1)));
+    assert!(!gone.exists(), "nothing makes it again");
+    fs::rename(&aside, &gone).expect("moved back");
+    assert_storage_failed(host.app().submit_intent_with_runtime_wal_ack(sent(2)));
+    assert_the_report_is_indeterminate(&host);
+    drop(host);
+
+    let (mut host, _) = host_on(&wal_root);
+    let kept = host.runtime_wal().expect("the log").commits().len();
+    assert_eq!(kept, commits, "everything acknowledged is there");
+    host.app()
+        .submit_intent_with_runtime_wal_ack(sent(2))
+        .expect("the next host goes on behind it");
+    drop(host);
+    host_on(&wal_root);
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
+#[cfg(feature = "host_test")]
+fn host_worldline(host: &TrustedRuntimeHost) -> WorldlineId {
+    let (head, _) = host.runtime().heads().iter().next().expect("a head");
+    head.worldline_id
+}
+
+/// A host on a log in which it committed one submission itself.
+#[cfg(feature = "host_test")]
+fn host_with_a_commit(wal_root: &Path) -> TrustedRuntimeHost {
+    let (mut host, worldline_id) = host_on(wal_root);
+    host.app()
+        .submit_intent_with_runtime_wal_ack(occurred_eint_envelope(worldline_id, 9, [9; 32], &[9]))
+        .expect("acknowledged");
+    host
+}
+
+/// A host that took a missing segment for an empty log went back to the first
+/// position. Its next write made a log that no host opens, with every
+/// acknowledged submission in it.
+#[cfg(feature = "host_test")]
+#[test]
+fn a_missing_segment_is_not_an_empty_log() {
+    assert_a_log_that_is_gone_is_not_an_empty_one("gone-segment", false, host_with_a_commit);
+}
+
+#[cfg(feature = "host_test")]
+#[test]
+fn a_missing_segments_directory_is_not_an_empty_log() {
+    assert_a_log_that_is_gone_is_not_an_empty_one("gone-directory", true, host_with_a_commit);
+}
+
+/// The host has synced nothing itself. It knows the end it found.
+#[cfg(feature = "host_test")]
+#[test]
+fn a_missing_segment_is_not_empty_for_the_host_that_only_opened_it() {
+    assert_a_log_that_is_gone_is_not_an_empty_one("gone-found", false, |wal_root| {
+        drop(host_with_a_commit(wal_root));
+        host_on(wal_root).0
+    });
+}
+
+/// Nothing was committed, so there is no end to know. There was a segment.
+#[cfg(feature = "host_test")]
+#[test]
+fn a_missing_segment_of_a_log_without_commits_is_not_an_empty_log() {
+    assert_a_log_that_is_gone_is_not_an_empty_one("gone-new", false, |wal_root| {
+        host_on(wal_root).0
+    });
+}
+
+/// A segment that is there and lacks the last commit is not the log either.
+/// The end is one that the host learned by reading again after a failed write,
+/// and not by a sync of its own.
+#[cfg(feature = "host_test")]
+#[test]
+fn an_older_copy_of_the_segment_is_not_the_log() {
+    let wal_root = temp_runtime_wal_dir("older-copy");
+    let mut host = host_with_a_commit(&wal_root);
+    let worldline_id = host_worldline(&host);
+    let sent = |input: u8| occurred_eint_envelope(worldline_id, 7, [input; 32], &[input]);
+    let segment = canonical_segment_path(&wal_root, WalSegmentId::from_raw(1));
+    let older = fs::read(&segment).expect("the segment");
+    host.inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
+        FilesystemWalFaultTarget::CommitMarkerSynced,
+    ))
+    .expect("the fault plan installs");
+    host.app()
+        .submit_intent_with_runtime_wal_ack(sent(1))
+        .expect("the host reads that the record is there");
+    let newer = fs::read(&segment).expect("the segment");
+    assert!(newer.len() > older.len());
+
+    fs::write(&segment, older).expect("the older copy is put there");
+    assert_the_report_is_indeterminate(&host);
+    let read = host.runtime_wal().expect("the log").recover_read_only();
+    assert!(
+        matches!(read, Err(TrustedRuntimeWalError::KnownEndMissing)),
+        "{read:?}"
+    );
+    // Nothing is written behind the older copy, so nothing else shows a gap.
+    host.inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
+        FilesystemWalFaultTarget::AppendFrame,
+    ))
+    .expect("the fault plan installs");
+    let request = || occurred_eint_envelope(worldline_id, 8, [8; 32], &[8]);
+    host.app()
+        .submit_intent_with_runtime_wal_ack(request())
+        .expect_err("nothing is written");
+    assert_storage_failed(host.app().submit_intent_with_runtime_wal_ack(request()));
+    drop(host);
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
+/// The write of a fork does not ask the log afterwards, so only the store
+/// knows that its sync failed. The host does not answer from memory then.
+#[cfg(feature = "host_test")]
+#[test]
+fn a_failed_sync_of_a_strand_fork_is_a_storage_failure() {
+    let wal_root = temp_runtime_wal_dir("fork-sync");
+    let (mut host, worldline_id) = host_on(&wal_root);
+    let (source, _) = host.runtime().heads().iter().next().expect("a head");
+    let source = *source;
+    host.register_contract_package(package())
+        .expect("host should install package");
+    let first = host
+        .app()
+        .submit_intent_with_runtime_wal_ack(eint_envelope(worldline_id))
+        .expect("acknowledged");
+    host.stage_installed_contract_submission(first.submission_id, &admission_ticket(17))
+        .expect("staged");
+    host.run_until_idle(4).expect("a fork needs history");
+    let waiting = host
+        .app()
+        .submit_intent_with_runtime_wal_ack(occurred_eint_envelope(worldline_id, 7, [7; 32], &[7]))
+        .expect("acknowledged");
+    host.inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
+        FilesystemWalFaultTarget::CommitMarkerSync,
+    ))
+    .expect("the fault plan installs");
+    host.fork_local_operation_strand_v1(source, "never-synced")
+        .expect_err("the fork is not durable");
+
+    let outcome = host.app().observe_intent_outcome(&waiting.submission_id);
+    assert!(
+        matches!(outcome, IntentOutcome::Obstructed { .. }),
+        "{outcome:?}"
+    );
+    let latest = host.app().observe(query_request(worldline_id));
+    assert!(
+        matches!(latest, Err(ObservationError::ObservationUnavailable { .. })),
+        "{latest:?}"
+    );
+    let refused = host.app().submit_intent(eint_envelope(worldline_id));
+    assert!(
+        matches!(refused, Err(RuntimeError::RuntimeWalStorageFailed)),
+        "{refused:?}"
+    );
+    let read = host.runtime_wal().expect("the log").recover_read_only();
+    assert!(
+        matches!(read, Err(TrustedRuntimeWalError::StorageFailed)),
+        "a readable fork is not a durable one: {read:?}"
+    );
+    drop(host);
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
+/// The host reads the log twice after a failed Tick. If only the first read
+/// succeeds, it still does not know whether the Tick is there.
+#[cfg(feature = "host_test")]
+#[test]
+fn a_log_that_can_be_read_once_after_a_failed_tick_fails_the_storage() {
+    let wal_root = temp_runtime_wal_dir("readable-once");
+    let (mut host, worldline_id) = host_on(&wal_root);
+    host.register_contract_package(package())
+        .expect("host should install package");
+    let submission = host
+        .app()
+        .submit_intent_with_runtime_wal_ack(eint_envelope(worldline_id))
+        .expect("acknowledged");
+    host.stage_installed_contract_submission(submission.submission_id, &admission_ticket(107))
+        .expect("staged");
+    host.inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
+        FilesystemWalFaultTarget::CommitMarkerSynced,
+    ))
+    .expect("the fault plan installs");
+    host.runtime_wal()
+        .expect("the log")
+        .fail_next_read_only_recovery_for_test();
+    host.run_until_idle(4)
+        .expect_err("the tick is not published");
+    assert_storage_failed(host.run_until_idle(4));
+    assert_the_report_is_indeterminate(&host);
+    drop(host);
+
+    let (mut host, _) = host_on(&wal_root);
+    let outcome = host.app().observe_intent_outcome(&submission.submission_id);
+    assert!(
+        matches!(outcome, IntentOutcome::Applied { .. }),
+        "{outcome:?}"
+    );
+    drop(host);
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
+#[cfg(all(unix, feature = "host_test"))]
+#[test]
+fn an_unreadable_log_after_a_failed_anchor_fails_the_storage() {
+    let wal_root = temp_runtime_wal_dir("unreadable-anchor");
+    let (mut host, _) = host_on(&wal_root);
+    let basis = host.app().current_causal_anchor_basis().expect("a basis");
+    let request = causal_anchor_request(basis, "unreadable");
+    host.install_causal_anchor_root_support_policy(causal_anchor_support_policy(
+        std::slice::from_ref(&request),
+    ));
+    fail_unreadably(&mut host, &wal_root, |host| {
+        host.app()
+            .admit_causal_anchor(request.clone())
+            .expect_err("the anchor is not admitted");
+    });
+    assert_storage_failed(host.app().admit_causal_anchor(request));
+    assert_the_report_is_indeterminate(&host);
+    drop(host);
+    let (host, _) = host_on(&wal_root);
+    let commits = host.runtime_wal().expect("the log").commits();
+    assert_eq!(commits.len(), 1, "the anchor was on storage once");
     drop(host);
     fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
 }

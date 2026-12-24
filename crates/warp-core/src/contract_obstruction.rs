@@ -257,7 +257,8 @@ impl ContractObstruction {
             #[cfg(feature = "trusted_runtime")]
             RuntimeError::EchoOperationCommit(_)
             | RuntimeError::EchoOperationActionAdmissionMissing(_)
-            | RuntimeError::EchoOperationActionRequiresRuntimeWalAck => {
+            | RuntimeError::EchoOperationActionRequiresRuntimeWalAck
+            | RuntimeError::RuntimeWalStorageFailed => {
                 Self::runtime_fault(ContractObstructionSubject::Unspecified)
             }
             RuntimeError::SchedulerFaultGenerationOverflow

@@ -67,8 +67,8 @@ back the in-memory intake mutation before returning the error.
 
 A commit record can reach the log and then fail its storage sync. The record
 is readable and is not durable, and a readable record is not a durable one.
-When that happens for any transaction, whether a submission, a scheduler tick,
-a causal anchor, an operation installation or an operation tick, Echo takes
+When that happens for a submission, a scheduler tick, an attempt, an admission
+refusal, a causal anchor, an operation installation or an operation tick, Echo takes
 back the in-memory effect, acknowledges nothing, and refuses further WAL work
 with `StorageFailed` until the host reopens the WAL. It does not re-read the
 log to see whether the record is there. A host that reopens the log syncs it
@@ -78,9 +78,13 @@ An error that arrives after a commit record was written and synced is a
 different case: the record is durable, so the host re-reads the log and
 acknowledges what it finds.
 
-If the log cannot be read then, nobody knows whether the record is there. The inability to establish a fact is not evidence of its absence. So Echo takes back the in-memory effect, returns the error of the write, and refuses further WAL work with `StorageFailed` as after a failed sync. This holds after a failed write of any of those transactions. A host has to be opened again after such an error, also when the log can be read a moment later.
+If the log cannot be read then, nobody knows whether the record is there. The inability to establish a fact is not evidence of its absence. So Echo takes back the in-memory effect, returns the error of the write, and refuses further WAL work with `StorageFailed` as after a failed sync. This holds after a failed write of each of the seven kinds above. After a failed attempt or refusal, a later pass can return `StorageFailed` as the text of an `OperationContext` error. A host has to be opened again after such an error, also when the log can be read a moment later.
 
-After a storage failure the application does not get an answer that the log may contradict. `observe_intent_outcome` answers `Obstructed` by a runtime fault where it would say `Unknown` or `Pending`, and an observation of the latest state is `ObservationUnavailable`. The lookups on the runtime and on the host itself, such as `WorldlineRuntime::occurrence_submission`, still show what is in memory. They do not know the state of the log.
+**A log that lacks its known end was not read.** A host knows the last commit that it found when it opened the log, appended, or read again after a failed write. It also knows that its segment was there. A log without that commit or without that segment was moved, cut or replaced. It is not an empty log, and it does not show that a record is missing. The host treats it as one it cannot read, also when it is complete again a moment later.
+
+Other writes do not ask the log afterwards: the grant of a bounded read, an observation and the fork of a strand. A change to a host session asks, and reports `MayBeRecorded` if it gets no answer. An unreadable log does not fail the storage after one of these. But the host appends nothing more until it has read the log again. If the sync of such a write failed, that is a storage failure like any other.
+
+After a storage failure the application does not get an answer that the log may contradict. Every submission is refused, also one without an acknowledgement, because the log can hold another one of the same occurrence. `observe_intent_outcome` answers `Obstructed` by a runtime fault where it would say `Unknown` or `Pending`, and an observation of the latest state is `ObservationUnavailable`. The lookups on the runtime and on the host itself, such as `WorldlineRuntime::occurrence_submission`, still show what is in memory. They do not know the state of the log.
 
 Third, tick receipts are published only after scheduler-tick WAL evidence is
 committed. Recovery can rebuild both the submission posture and the receipt
@@ -504,7 +508,7 @@ What a deleted file takes with it depends on what was cut:
 
 This log has no record outside those files of what they name. That is a limit of its format, accepted for it by its owner. In a later format the identity of an unresolved operation has to survive without the raw bytes.
 
-**What a host reports.** `TrustedRuntimeWal::unfinished_work` reads the directory and the log when it is called. So every opening reports the pieces of all earlier ones, and a running host reports what it cut off after a failed write. The answer is a `StorageObservation`. `Present` holds the report. `Absent` means that the log and the directory were read and hold nothing of the kind, which a deleted file does not contradict. `Indeterminate` means that they could not be read or understood, or that storage failed before. It is not an absence.
+**What a host reports.** `TrustedRuntimeWal::unfinished_work` reads the directory and the log when it is called. So every opening reports the pieces of all earlier ones, and a running host reports what it cut off after a failed write. The answer is a `StorageObservation`. `Present` holds the report. `Absent` means that the log and the directory were read and hold nothing of the kind, which a deleted file does not contradict. `Indeterminate` means that they could not be read or understood, that the log lacks its known end, or that storage failed before. It is not an absence.
 
 - **Each piece** has the segment and offset its bytes were cut from, the kinds of its whole records, the kind of the transaction if its first record shows it, and the submissions and occurrence keys they name. A record that was cut names nothing. So a piece that ends inside its first record is reported with no name, and that does not show that no operation was cut off.
 - **A piece whose content is not established** is in the report with its place, and names nothing. Its content is `Indeterminate`, with the reason: `NotRead` if the file could not be read, and `NotUnderstood` if its bytes do not have the digest in its name or cannot be decoded. It is `Absent` only if the file was gone when it was read after its name had been listed, and then nobody knows what it named.

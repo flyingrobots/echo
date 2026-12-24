@@ -5904,7 +5904,8 @@ impl FilesystemWalStore {
     ///
     /// # Errors
     ///
-    /// Returns a store error if the log is damaged.
+    /// Returns a store error if the log is damaged, or lacks this store's
+    /// segment.
     pub fn recover(&self) -> Result<RecoveryScanReport, WalRecoveryError> {
         self.recover_segments(None)
     }
@@ -7003,6 +7004,16 @@ fn recover_filesystem_segments(
         RecoveryAccessMode::ReadOnly
     };
     let (frames, commits, torn_tail) = read_filesystem_segments(log)?;
+    // Opening a store makes its segment, and no recovery removes it. Without
+    // it, what was read is not the whole log and may look like an empty one.
+    if let Some(active) = active {
+        if !log
+            .exists(&canonical_segment_relative_path(active))
+            .map_err(WalStoreError::from)?
+        {
+            return Err(WalStoreError::SegmentMissing(active).into());
+        }
+    }
     decoded(frames.len() as u64);
     let mut report = recover_from_frames_and_commits(&frames, &commits, mode)?;
     if torn_tail && matches!(report.tail_posture, RecoveryTailPosture::Clean) {
@@ -11064,6 +11075,10 @@ pub enum WalStoreError {
         /// Actual segment id.
         actual: WalSegmentId,
     },
+    /// The segment a live store writes to is not in the log. It was moved or
+    /// deleted, with whatever it held.
+    #[error("WAL segment {} is missing", .0.as_u64())]
+    SegmentMissing(WalSegmentId),
     /// Multiple segment files claim the same segment id.
     #[error("duplicate WAL segment id {0:?}")]
     DuplicateSegment(WalSegmentId),

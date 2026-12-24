@@ -347,7 +347,7 @@ impl TrustedRuntimeWal {
     fn host_sessions(&self) -> Result<Cow<'_, HostSessions>, HostSessionError> {
         // After a failed sync the log can hold an entry that is readable and
         // not durable, so it is not read.
-        if self.storage_failed || self.store.commit_sync_failed() {
+        if self.storage_failed() {
             return Err(unavailable(TrustedRuntimeWalError::StorageFailed));
         }
         match self.operation_contexts() {

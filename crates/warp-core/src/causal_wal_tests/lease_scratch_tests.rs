@@ -195,6 +195,8 @@ fn the_next_lease_deletes_nothing_that_is_no_scratch_of_echo() {
         ("writer-scratch", ""),
         ("segment-1.ecwal.rewrite-tmp", "segments"),
         ("other.rewrite-tmp", ""),
+        (".manifest.ecwal.tmp", ""),
+        (".writer-epochs.ecwal.tmp", ""),
     ] {
         let up = if at.is_empty() { "" } else { "../" };
         for case in ["segments", "removed", "outside", "nothing", "directory"] {

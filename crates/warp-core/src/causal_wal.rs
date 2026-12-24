@@ -9219,9 +9219,11 @@ fn remove_earlier_scratch_files(log: &LogDirectory) -> Result<(), WalStoreError>
     }
     for temporary in WAL_EARLIER_TEMPORARIES {
         let temporary = Path::new(temporary);
-        if log.exists(temporary)? {
-            log.remove_file(temporary)?;
+        // It was always a file. A directory is not Echo's.
+        if log.entry_kind(temporary)? == Some(EntryKind::Directory) {
+            return Err(foreign_scratch(temporary, "it is a directory"));
         }
+        remove_scratch(log, temporary)?;
     }
     Ok(())
 }
@@ -9272,7 +9274,10 @@ fn remove_scratch_directory_in_steps(
     let probe = Path::new("moved");
     if directory.create_new(probe).is_ok() {
         directory.remove_file(probe).map_err(failed)?;
-        return Err(foreign_scratch(path, "it was moved while it was removed"));
+        return Err(WalStoreError::Io(format!(
+            "the scratch `{}` in the WAL directory was moved while this writer removed it; the files in it are deleted and it is still there under another name, so move it out of the WAL directory",
+            path.display()
+        )));
     }
     Ok(())
 }
@@ -9853,13 +9858,16 @@ fn replace_lease_scratch_in_steps(
         }
     };
     before_open();
-    let scratch = log.open_directory(&made).map_err(failed)?;
-    if let Err(error) = log.rename_to(&made, log, path) {
-        // Another lease was taken meanwhile. This name is still this one's.
-        log.remove_directory(&made).map_err(failed)?;
-        return Err(failed(error));
-    }
-    Ok(scratch)
+    let ready = log.open_directory(&made).and_then(|scratch| {
+        log.rename_to(&made, log, path)?;
+        Ok(scratch)
+    });
+    ready.map_err(|error| {
+        // The name is still this lease's, also if another was taken meanwhile.
+        // The first error says what is wrong.
+        let _ = log.remove_directory(&made);
+        failed(error)
+    })
 }
 
 #[cfg(test)]
@@ -10006,6 +10014,29 @@ mod writer_lease_tests {
         fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");
     }
 
+    /// The new directory cannot be opened. It does not stay, so that a lease
+    /// that is tried again and again leaves nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_scratch_directory_that_cannot_be_opened_is_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch_root();
+        let log = LogDirectory::open(&root).expect("open").expect("present");
+        for _ in 0..2 {
+            let answer = replace_lease_scratch_in_steps(&log, || {
+                let made = root.join(format!("{WAL_LEASE_SCRATCH_DIR}-0"));
+                fs::set_permissions(made, fs::Permissions::from_mode(0)).expect("close it");
+            });
+            // Root opens it nevertheless, and then it has its final name.
+            if let Err(error) = answer {
+                assert!(error.to_string().contains(WAL_LEASE_SCRATCH_DIR), "{error}");
+                let left = log.entries(Path::new("")).expect("entries");
+                assert_eq!(left, Vec::<PathBuf>::new());
+            }
+        }
+        fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");
+    }
+
     /// The entry changes between its opening and its removal. The files of
     /// what has its name by then stay, and the change does not go unnoticed.
     #[test]
@@ -10026,6 +10057,7 @@ mod writer_lease_tests {
             });
             let error = answer.expect_err("exchanged").to_string();
             assert!(error.contains(WAL_LEASE_SCRATCH_DIR), "{error}");
+            assert!(!error.contains("left as it is"), "{error}");
             assert_eq!(log.exists(&file).expect("look"), with_file);
             fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");
         }

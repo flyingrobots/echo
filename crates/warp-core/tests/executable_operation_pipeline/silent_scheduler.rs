@@ -1368,6 +1368,26 @@ fn a_void_turn_passes_to_the_other_category_in_the_same_pass() {
     }
 }
 
+/// Only a turn that records nothing passes on. A turn that ends in an attempt
+/// moves the tick, so the other category goes first in the next pass, and
+/// this pass makes no second record.
+#[test]
+fn a_turn_that_records_an_attempt_does_not_pass_on() {
+    let mut rig = Rig::new(Shape::Reads, Schedule::at(0, 0, false), true);
+    rig.read(b"not this", true, "A");
+    let action = rig.waiting[0].1;
+    rig.mix(0, 0, "N0");
+    let native = rig.waiting[1].1;
+    let steps = rig.host_mut().tick_once().expect("the pass runs");
+    assert!(steps.is_empty(), "the failed read makes no commit");
+    assert_eq!(rig.decision(&action, true).as_deref(), Some("BoundedRead"));
+    assert_eq!(rig.decision(&native, false), None, "it has the next pass");
+    assert_eq!(rig.global_tick(), 1);
+    rig.host_mut().tick_once().expect("the next pass runs");
+    assert_eq!(rig.decision(&native, false).as_deref(), Some("Applied"));
+    assert_eq!(rig.global_tick(), 2);
+}
+
 /// Void work and nothing else: no pass records anything, however often it is
 /// tried, and nothing that a later decision can see changes. The first pass
 /// writes the read's grant, which is durable before the read is admitted.

@@ -5048,25 +5048,17 @@ impl TrustedRuntimeWalStore {
         }
     }
 
-    fn recover_for_writer(&self) -> Result<RecoveryScanReport, WalRecoveryError> {
+    fn recover_for_writer(&mut self) -> Result<RecoveryScanReport, WalRecoveryError> {
         match self {
             Self::InMemory(store) => recover_runtime_wal_store_read_only(store),
-            Self::Filesystem(store) => {
-                // Writable recovery is a write. Refuse it without the lease.
-                if !store.holds_writer_lease() {
-                    return Err(WalRecoveryError::Store(
-                        WalStoreError::WriterEpochLeaseUnavailable,
-                    ));
-                }
-                store.recover(RecoveryAccessMode::Writable)
-            }
+            Self::Filesystem(store) => store.held_writer_lease()?.recover_writable(),
         }
     }
 
     fn recover_read_only(&self) -> Result<RecoveryScanReport, WalRecoveryError> {
         match self {
             Self::InMemory(store) => recover_runtime_wal_store_read_only(store),
-            Self::Filesystem(store) => store.recover(RecoveryAccessMode::ReadOnly),
+            Self::Filesystem(store) => store.recover(),
         }
     }
 

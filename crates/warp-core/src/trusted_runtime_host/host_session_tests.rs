@@ -435,7 +435,7 @@ fn a_log_cut_at_every_byte_of_the_entry_holds_the_change_or_not() {
 /// The sessions in the log, read the way recovery reads them.
 fn read_only(log: &LogDir) -> HostSessions {
     let store = FilesystemWalStore::open(&log.0, WalSegmentId::from_raw(1)).unwrap();
-    let report = store.recover(RecoveryAccessMode::ReadOnly).unwrap();
+    let report = store.recover().unwrap();
     observed_context::Contexts::from_recovery(&report)
         .unwrap()
         .sessions

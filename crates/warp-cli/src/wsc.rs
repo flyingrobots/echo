@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use warp_core::causal_wal::{
     canonical_segment_path, observe_causal_anchor_admissions, project_filesystem_wal_recovery,
     recover_filesystem_store, recover_retention_index, Lsn, ObservedCausalAnchorAdmission,
-    ReadingRefRecord, RecoveryAccessMode, RecoveryCertificateRef, RecoveryTailPosture,
-    RetainedMaterialRecord, SubmissionAcceptanceRecord, TickReceiptRecord, WalCommitAnchor,
+    ReadingRefRecord, RecoveryCertificateRef, RecoveryTailPosture, RetainedMaterialRecord,
+    SubmissionAcceptanceRecord, TickReceiptRecord, WalCommitAnchor,
     WalProjectionGraphObservationPosture, WalReceiptCorrelationRecord, WalRecordKind,
     WalRecoveryProjectionPosture, WalRoot, WalSegmentId, WalSegmentSealPosture,
     WalSegmentStorageLocator, WalTransactionId, WalWriterEpoch, WriterEpochId,
@@ -147,13 +147,12 @@ impl ProjectedWal {
 
 fn project_wal_root(wal_root: &Path, writer_epochs: &Path) -> Result<ProjectedWal> {
     let writer_epochs = read_writer_epochs(writer_epochs)?;
-    let report =
-        recover_filesystem_store(wal_root, RecoveryAccessMode::ReadOnly).with_context(|| {
-            format!(
-                "failed to recover filesystem WAL root {}",
-                wal_root.display()
-            )
-        })?;
+    let report = recover_filesystem_store(wal_root).with_context(|| {
+        format!(
+            "failed to recover filesystem WAL root {}",
+            wal_root.display()
+        )
+    })?;
     let projection = project_filesystem_wal_recovery(wal_root, &report, &writer_epochs, None);
     if projection.posture != WalRecoveryProjectionPosture::Present {
         bail!(

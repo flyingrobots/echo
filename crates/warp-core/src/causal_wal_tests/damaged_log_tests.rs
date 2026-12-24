@@ -105,12 +105,14 @@ fn segment_bytes(root: &Path, segment: WalSegmentId) -> Vec<u8> {
 fn refusal(root: &Path, context: &str) -> (WalSegmentId, u64, WalSegmentDamage) {
     let before = contents(root);
     let mut answers = Vec::new();
-    for mode in [RecoveryAccessMode::ReadOnly, RecoveryAccessMode::Writable].repeat(2) {
-        match recover_filesystem_store(root, mode) {
+    let read_only: fn(&Path) -> _ = |root| recover_filesystem_store(root);
+    let writable: fn(&Path) -> _ = |root| recover_writable(root);
+    for (mode, recover) in [("read-only", read_only), ("writable", writable)].repeat(2) {
+        match recover(root) {
             Err(WalRecoveryError::Store(error)) => answers.push(error),
-            other => panic!("{context}: {mode:?} recovery answered {other:?}"),
+            other => panic!("{context}: {mode} recovery answered {other:?}"),
         }
-        assert_eq!(contents(root), before, "{context}: {mode:?} changed it");
+        assert_eq!(contents(root), before, "{context}: {mode} changed it");
     }
     match FilesystemWalStore::open(root, FIRST) {
         Err(error) => answers.push(error),
@@ -135,7 +137,7 @@ fn at(offset: usize) -> u64 {
 
 /// Writable recovery of a log with a torn last write.
 fn recovered(root: &Path, context: &str) -> RecoveryScanReport {
-    match recover_filesystem_store(root, RecoveryAccessMode::Writable) {
+    match recover_writable(root) {
         Ok(report) => report,
         Err(error) => panic!("{context}: {error}"),
     }
@@ -249,10 +251,7 @@ fn transaction_with_envelope(
 fn the_observed_damage_is_refused() {
     assert_eq!(THREE_SAVES.len(), 27_944);
     let root = log_of("damage-observed", &[THREE_SAVES]);
-    let whole = must_ok(recover_filesystem_store(
-        &root,
-        RecoveryAccessMode::ReadOnly,
-    ));
+    let whole = must_ok(recover_filesystem_store(&root));
     assert_eq!(whole.tail_posture, RecoveryTailPosture::Clean);
     assert_eq!(
         whole.transactions.len(),
@@ -276,11 +275,7 @@ fn the_observed_damage_is_refused() {
             stored: 311 + (1 << 16)
         }
     );
-    let text = must_err(
-        recover_filesystem_store(&root, RecoveryAccessMode::Writable),
-        "refused above",
-    )
-    .to_string();
+    let text = must_err(recover_writable(&root), "refused above").to_string();
     assert!(
         text.contains(&format!("WAL segment 1 is damaged at byte {offset}")),
         "{text}"
@@ -432,10 +427,7 @@ fn a_write_torn_at_any_byte_is_recovered_and_its_bytes_are_kept() {
         let context = format!("cut at {cut}");
         let root = log_of("damage-torn", &[&whole[..cut]]);
         let before = contents(&root);
-        let read_only = must_ok(recover_filesystem_store(
-            &root,
-            RecoveryAccessMode::ReadOnly,
-        ));
+        let read_only = must_ok(recover_filesystem_store(&root));
         assert_eq!(read_only.transactions.len(), 1, "{context}");
         assert_eq!(contents(&root), before, "{context}: a reader changed it");
 
@@ -613,10 +605,7 @@ fn a_torn_frame_that_does_not_follow_the_segment_before_it_is_refused() {
             );
         }
         put_segment(&root, FIRST, &first);
-        let report = must_ok(recover_filesystem_store(
-            &root,
-            RecoveryAccessMode::ReadOnly,
-        ));
+        let report = must_ok(recover_filesystem_store(&root));
         assert_eq!(report.transactions.len(), 2, "frame cut at {cut}");
     }
     // A part of the LSN is enough to see that it is another one.
@@ -847,10 +836,7 @@ fn a_cut_before_an_empty_last_segment_is_refused_except_between_transactions() {
     for cut in 0..first.len() {
         put_segment(&root, FIRST, &first[..cut]);
         if cut == 0 || ends.contains(&cut) {
-            let report = must_ok(recover_filesystem_store(
-                &root,
-                RecoveryAccessMode::ReadOnly,
-            ));
+            let report = must_ok(recover_filesystem_store(&root));
             assert_eq!(report.tail_posture, RecoveryTailPosture::Clean, "{cut}");
         } else {
             assert_eq!(refusal(&root, &format!("cut at {cut}")).0, FIRST);
@@ -1249,6 +1235,7 @@ fn a_writer_starts_an_empty_log_at_its_first_position() {
         "damage-first",
         Lsn::from_raw(0),
     )));
+    drop(store);
     assert_eq!(recovered(&root, "from the start").transactions.len(), 1);
 }
 
@@ -1298,7 +1285,7 @@ fn a_store_goes_on_after_its_recovery_emptied_its_segment() {
         must_ok(store.append_transaction(next));
     };
     let recover: Step = |store| {
-        must_ok(store.recover(RecoveryAccessMode::Writable));
+        must_ok(must_ok(store.held_writer_lease()).recover_writable());
     };
     let ways: [(&str, &[Step], WalSegmentId, usize); 5] = [
         ("append", &[append], SECOND, 2),
@@ -1318,12 +1305,12 @@ fn a_store_goes_on_after_its_recovery_emptied_its_segment() {
             )));
             must_ok(store.rotate_segment(epoch_id()));
             for _ in 0..before_rotation {
-                must_ok(store.recover(RecoveryAccessMode::Writable));
+                must_ok(must_ok(store.held_writer_lease()).recover_writable());
             }
             append_frame(&mut store);
             let first = segment_bytes(&root, FIRST);
             let tail = segment_bytes(&root, SECOND);
-            must_ok(store.recover(RecoveryAccessMode::Writable));
+            must_ok(must_ok(store.held_writer_lease()).recover_writable());
             assert_eq!(segment_bytes(&root, FIRST), first, "{label}");
             assert_eq!(segment_bytes(&root, SECOND), b"", "{label}");
             assert_eq!(
@@ -1401,5 +1388,328 @@ fn a_store_truncates_only_its_uncommitted_tail() {
     let before = contents(&root);
     assert!(store.truncate_tail_after(Lsn::from_raw(1)).is_err());
     assert_eq!(contents(&root), before);
+    drop(store);
     assert_eq!(recovered(&root, "by position").transactions.len(), 2);
+}
+
+/// A live writer with one save in the log, in the middle of the next one.
+fn in_the_middle_of_a_save(label: &str) -> (PathBuf, FilesystemWalStore, WalCommittedTransaction) {
+    let root = temp_wal_dir(label);
+    let mut live = must_ok(FilesystemWalStore::open(&root, FIRST));
+    must_ok(live.acquire_writer_epoch(writer_epoch_request()));
+    must_ok(live.append_transaction(durable_submission_transaction(
+        "damage-first",
+        Lsn::from_raw(0),
+    )));
+    let next = durable_submission_transaction("damage-second", Lsn::from_raw(2));
+    must_ok(live.append_frame(epoch_id(), next.frames[0].clone()));
+    (root, live, next)
+}
+
+/// The rest of the save, up to its acknowledgement.
+fn finish_the_save(live: &mut FilesystemWalStore, save: &WalCommittedTransaction) {
+    for frame in &save.frames[1..] {
+        must_ok(live.append_frame(epoch_id(), frame.clone()));
+    }
+    must_ok(live.flush_commit(epoch_id(), save.commit.clone()));
+}
+
+fn is_refused_without_the_lease<T: std::fmt::Debug>(answer: Result<T, WalRecoveryError>) {
+    assert!(
+        matches!(
+            answer,
+            Err(WalRecoveryError::Store(
+                WalStoreError::WriterEpochLeaseUnavailable
+            ))
+        ),
+        "{answer:?}"
+    );
+}
+
+/// The frames of a save under way look like the tail of a stopped one. Only
+/// the lease tells the two apart. A recovery that cut them left a log that
+/// every opening refused, behind an acknowledged save.
+#[test]
+fn a_recovery_does_not_cut_a_live_save() {
+    let (root, mut live, save) = in_the_middle_of_a_save("during-a-save");
+    let answer = recover_writable(&root);
+    finish_the_save(&mut live, &save);
+    drop(live);
+    assert_eq!(recovered(&root, "after the save").transactions.len(), 2);
+    is_refused_without_the_lease(answer);
+    assert!(!root.join("removed").exists());
+}
+
+/// The save is acknowledged after the tail was judged and before the segment
+/// is replaced. The replacement took the acknowledged save with it.
+#[test]
+fn a_recovery_does_not_replace_a_segment_a_save_was_acknowledged_in() {
+    let (root, mut live, save) = in_the_middle_of_a_save("before-the-cut");
+    let mut unfinished = true;
+    let answer = FilesystemWriterLease::acquire(&root).and_then(|lease| {
+        lease.recover_writable_with_steps_for_test(&mut |_| {
+            if std::mem::take(&mut unfinished) {
+                finish_the_save(&mut live, &save);
+            }
+        })
+    });
+    if unfinished {
+        finish_the_save(&mut live, &save);
+    }
+    drop(live);
+    assert_eq!(recovered(&root, "after the save").transactions.len(), 2);
+    is_refused_without_the_lease(answer);
+}
+
+/// Recovery holds the lease from its judgement to its last step, and gives it
+/// back.
+#[test]
+fn no_writer_starts_while_a_recovery_cuts() {
+    let (root, live, _) = in_the_middle_of_a_save("cut");
+    drop(live);
+    let mut writer = must_ok(FilesystemWalStore::open(&root, FIRST));
+    let lease = must_ok(FilesystemWriterLease::acquire(&root));
+    let mut steps = 0;
+    let report = must_ok(lease.recover_writable_with_steps_for_test(&mut |_| {
+        steps += 1;
+        assert_eq!(
+            writer.acquire_writer_lease(),
+            Err(WalStoreError::WriterEpochLeaseUnavailable),
+            "step {steps}"
+        );
+    }));
+    drop(lease);
+    assert_eq!(report.transactions.len(), 1);
+    assert!(steps > 4, "{steps} steps");
+    must_ok(writer.acquire_writer_lease());
+}
+
+/// The other ways to cut a log, by a store that does not hold the lease.
+#[test]
+fn no_store_cuts_a_log_without_the_lease() {
+    let (root, live, _) = in_the_middle_of_a_save("no-lease");
+    let mut bystander = must_ok(FilesystemWalStore::open(&root, FIRST));
+    let mut live = Some(live);
+    for writer in ["at work", "gone"] {
+        let before = contents(&root);
+        assert_eq!(
+            bystander.truncate_tail_after(Lsn::from_raw(1)),
+            Err(WalStoreError::WriterEpochLeaseUnavailable),
+            "{writer}"
+        );
+        assert_eq!(
+            bystander.held_writer_lease().map(drop),
+            Err(WalStoreError::WriterEpochLeaseUnavailable)
+        );
+        assert_eq!(contents(&root), before, "{writer}");
+        drop(live.take());
+    }
+    must_ok(bystander.acquire_writer_lease());
+    must_ok(bystander.truncate_tail_after(Lsn::from_raw(1)));
+    let report = must_ok(must_ok(bystander.held_writer_lease()).recover_writable());
+    assert_eq!(report.transactions.len(), 1);
+}
+
+/// The segment of a store is gone. A truncation does not make it again: an
+/// empty one would hide that history was lost.
+#[test]
+fn a_cut_does_not_replace_a_segment_that_is_gone() {
+    for segment in [FIRST, SECOND] {
+        let root = temp_wal_dir(&format!("gone-{}", segment.as_u64()));
+        let mut store = must_ok(FilesystemWalStore::open(&root, FIRST));
+        must_ok(store.acquire_writer_epoch(writer_epoch_request()));
+        must_ok(store.append_transaction(durable_submission_transaction(
+            "damage-first",
+            Lsn::from_raw(0),
+        )));
+        if segment == SECOND {
+            must_ok(store.rotate_segment(epoch_id()));
+        }
+        must_ok(fs::remove_file(canonical_segment_path(&root, segment)));
+        let before = contents(&root);
+        let refused = must_err(
+            store.truncate_tail_after(Lsn::from_raw(1)),
+            "a segment is gone",
+        );
+        assert_eq!(
+            refused,
+            WalStoreError::Io(format!("WAL segment {} is missing", segment.as_u64()))
+        );
+        assert_eq!(contents(&root), before);
+    }
+}
+
+/// With the lock file moved away another lease is granted beside a live
+/// writer. The writer then writes and acknowledges nothing more. That does not
+/// make it safe to move the lock file of a live log: a save that was acknowledged
+/// can still be lost, whether or not the file is put back.
+#[test]
+fn a_writer_whose_lock_file_is_gone_acknowledges_nothing() {
+    let unavailable = Err(WalStoreError::WriterEpochLeaseUnavailable);
+    for replaced in [false, true] {
+        let (root, mut live, save) = in_the_middle_of_a_save(&format!("lock-gone-{replaced}"));
+        let lock = root.join("writer-epoch.lock");
+        must_ok(fs::rename(&lock, root.join("moved.lock")));
+        if replaced {
+            assert_eq!(recovered(&root, "beside the writer").transactions.len(), 1);
+        }
+        let before = contents(&root);
+        assert_eq!(
+            live.append_frame(epoch_id(), save.frames[1].clone()),
+            unavailable
+        );
+        assert_eq!(live.flush_commit(epoch_id(), save.commit), unavailable);
+        assert_eq!(live.truncate_tail_after(Lsn::from_raw(1)), unavailable);
+        assert_eq!(live.rotate_segment(epoch_id()).map(drop), unavailable);
+        assert_eq!(live.close_epoch(epoch_id()), unavailable);
+        assert_eq!(contents(&root), before);
+        drop(live);
+        assert_eq!(recovered(&root, "after it").transactions.len(), 1);
+    }
+}
+
+/// The same between the commit record and its sync, and for a lease that no
+/// writer epoch was admitted under yet.
+#[test]
+fn a_lease_whose_lock_file_is_gone_admits_no_epoch_and_no_late_sync() {
+    let unavailable = Err(WalStoreError::WriterEpochLeaseUnavailable);
+    let (root, mut live, _) = in_the_middle_of_a_save("lock-gone-late");
+    must_ok(live.truncate_tail_after(Lsn::from_raw(1)));
+    must_ok(
+        live.append_transaction_deferring_commit_sync(durable_submission_transaction(
+            "damage-second",
+            Lsn::from_raw(2),
+        )),
+    );
+    let lock = root.join("writer-epoch.lock");
+    must_ok(fs::rename(&lock, root.join("moved.lock")));
+    assert_eq!(live.sync_deferred_commits(), unavailable);
+    assert!(live.commit_sync_failed());
+    drop(live);
+
+    let mut store = must_ok(FilesystemWalStore::open(&root, FIRST));
+    must_ok(store.acquire_writer_lease());
+    must_ok(fs::rename(&lock, root.join("moved-again.lock")));
+    let before = contents(&root);
+    let next = Lsn::from_raw(4);
+    assert_eq!(
+        store.acquire_fresh_writer_epoch(next).map(drop),
+        unavailable
+    );
+    assert_eq!(
+        store.acquire_writer_epoch(writer_epoch_request()).map(drop),
+        unavailable
+    );
+    assert_eq!(contents(&root), before);
+}
+
+/// The lock file can go at any step of a recovery. No segment changes after
+/// that.
+#[test]
+fn a_recovery_whose_lock_file_goes_changes_no_segment() {
+    let (root, live, _) = in_the_middle_of_a_save("lock-gone-in-recovery");
+    drop(live);
+    let segment = segment_bytes(&root, FIRST);
+    let lock = root.join("writer-epoch.lock");
+    let lease = must_ok(FilesystemWriterLease::acquire(&root));
+    is_refused_without_the_lease(lease.recover_writable_with_steps_for_test(&mut |_| {
+        if lock.exists() {
+            must_ok(fs::rename(&lock, root.join("moved.lock")));
+        }
+    }));
+    assert_eq!(segment_bytes(&root, FIRST), segment);
+}
+
+/// A `segments` that leads out of the log directory could lead to the segments
+/// of another log.
+#[cfg(unix)]
+#[test]
+fn segments_outside_the_log_directory_are_refused() {
+    let (root, live, _) = in_the_middle_of_a_save("segments-outside");
+    drop(live);
+    let other = temp_wal_dir("segments-outside-link");
+    must_ok(fs::create_dir_all(&other));
+    let target = must_ok(fs::canonicalize(root.join("segments")));
+    must_ok(std::os::unix::fs::symlink(target, other.join("segments")));
+    let segment = segment_bytes(&root, FIRST);
+    assert!(recover_filesystem_store(&other).is_err());
+    assert!(FilesystemWriterLease::acquire(&other).is_err());
+    assert!(FilesystemWalStore::open(&other, FIRST).is_err());
+    assert_eq!(segment_bytes(&root, FIRST), segment);
+}
+
+/// A save behind `Lsn` 1 by the writer of `epoch`.
+fn save_in_epoch(epoch: WriterEpochId, segment: WalSegmentId) -> WalCommittedTransaction {
+    let builder = WalTransactionBuilder::new(
+        epoch,
+        segment,
+        transaction_id("tx:submission:other"),
+        WalTransactionKind::SubmissionIntake,
+        WalAppendAuthority::SubmissionIntake,
+        Lsn::from_raw(2),
+        digest("previous-frame"),
+        digest("previous-commit"),
+        WalDurabilityMode::Buffered,
+        PayloadCodecId::from_hash(digest("codec")),
+        PayloadSchemaId::from_hash(digest("schema")),
+        1,
+        1,
+        digest("domain"),
+    );
+    must_ok(build_submission_acceptance_transaction(
+        builder,
+        submission_acceptance("other"),
+        vec![frontier(
+            AffectedFrontierKind::SubmissionQueue,
+            "queue:other:before",
+            "queue:other:after",
+        )],
+    ))
+}
+
+/// The lock file goes in the last moment, after the recovery checked it and
+/// before the recovery changes the segment. Another writer takes a lease and
+/// saves into that segment. The change then fails, and the save stays.
+#[test]
+fn a_recovery_does_not_change_a_segment_after_another_lease_was_taken() {
+    for last in [FIRST, SECOND] {
+        let root = temp_wal_dir(&format!("late-lease-{}", last.as_u64()));
+        let mut stopped = must_ok(FilesystemWalStore::open(&root, FIRST));
+        must_ok(stopped.acquire_writer_epoch(writer_epoch_request()));
+        must_ok(stopped.append_transaction(durable_submission_transaction(
+            "damage-first",
+            Lsn::from_raw(0),
+        )));
+        if last == SECOND {
+            must_ok(stopped.rotate_segment(epoch_id()));
+        }
+        let save = submission_transaction_in_segment(last, "damage-next", Lsn::from_raw(2));
+        must_ok(stopped.append_frame(epoch_id(), save.frames[0].clone()));
+        drop(stopped);
+
+        let lease = must_ok(FilesystemWriterLease::acquire(&root));
+        let mut saved = false;
+        let answer = lease.recover_writable_with_steps_for_test(&mut |lease_checked| {
+            if lease_checked && !std::mem::replace(&mut saved, true) {
+                must_ok(fs::rename(
+                    root.join("writer-epoch.lock"),
+                    root.join("moved.lock"),
+                ));
+                let mut other = must_ok(FilesystemWalStore::open(&root, last));
+                must_ok(other.acquire_writer_lease());
+                must_ok(must_ok(other.held_writer_lease()).recover_writable());
+                let epoch = must_ok(other.acquire_fresh_writer_epoch(Lsn::from_raw(2)));
+                let transaction = save_in_epoch(epoch.epoch_id, last);
+                must_ok(other.append_transaction(transaction));
+            }
+        });
+        assert!(saved, "the other writer saved");
+        assert_eq!(
+            recovered(&root, "after both").transactions.len(),
+            2,
+            "segment {}",
+            last.as_u64()
+        );
+        assert!(answer.is_err(), "{answer:?}");
+    }
 }

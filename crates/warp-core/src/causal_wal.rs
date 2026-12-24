@@ -9086,7 +9086,10 @@ fn truncate_filesystem_segments(
             found |= parse_segment_id(&plan.path)? == active;
         }
         if !found {
-            return Err(WalStoreError::SegmentMissing(active));
+            return Err(WalStoreError::Io(format!(
+                "WAL segment {} is missing",
+                active.as_u64()
+            )));
         }
     }
 

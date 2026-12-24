@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+//! A holder whose lease was taken over cannot replace what a later holder
+//! wrote (flyingrobots/echo#1853).
+//!
+//! Each test moves the lock file of a live log, which nobody may do. It is the
+//! only way to two holders at once.
+
+use std::sync::mpsc;
+
+use super::damaged_log_tests::{contents, save_in_epoch, segment_bytes, temp_wal_dir};
+use super::*;
+
+const FIRST: WalSegmentId = WalSegmentId::from_raw(1);
+const SECOND: WalSegmentId = WalSegmentId::from_raw(2);
+
+const fn lsn(raw: u64) -> Lsn {
+    Lsn::from_raw(raw)
+}
+
+fn move_lock_away(root: &Path) {
+    must_ok(fs::rename(
+        root.join("writer-epoch.lock"),
+        root.join("moved.lock"),
+    ));
+}
+
+fn put_lock_back(root: &Path) {
+    must_ok(fs::rename(
+        root.join("moved.lock"),
+        root.join("writer-epoch.lock"),
+    ));
+}
+
+fn saves(root: &Path) -> usize {
+    must_ok(recover_filesystem_store(root)).transactions.len()
+}
+
+/// One save in the first segment, and an unfinished one in `last`.
+fn unfinished(root: &Path, last: WalSegmentId) {
+    let mut store = must_ok(FilesystemWalStore::open(root, FIRST));
+    must_ok(store.acquire_writer_epoch(writer_epoch_request()));
+    must_ok(store.append_transaction(save_in_epoch(epoch_id(), FIRST, lsn(0), "one")));
+    if last == SECOND {
+        must_ok(store.rotate_segment(epoch_id()));
+    }
+    let save = save_in_epoch(epoch_id(), last, lsn(2), "lost");
+    must_ok(store.append_frame(epoch_id(), save.frames[0].clone()));
+}
+
+/// Another writer recovers the log, saves in `last` and stops. With
+/// `unfinished` it stops in the middle of one more save.
+fn save_beside(root: &Path, last: WalSegmentId, unfinished: bool) {
+    let mut other = must_ok(FilesystemWalStore::open(root, last));
+    must_ok(other.acquire_writer_lease());
+    must_ok(must_ok(other.held_writer_lease()).recover_writable());
+    let epoch = must_ok(other.acquire_fresh_writer_epoch(lsn(2))).epoch_id;
+    must_ok(other.append_transaction(save_in_epoch(epoch, last, lsn(2), "two")));
+    if unfinished {
+        let next = save_in_epoch(epoch, last, lsn(4), "three");
+        must_ok(other.append_frame(epoch, next.frames[0].clone()));
+    }
+}
+
+/// The review of flyingrobots/echo#1849 found this one. A recovery stalls
+/// before it writes its scratch file. Another writer saves and stops, and a
+/// third recovery has its scratch file ready. The first one goes on, and then
+/// the third.
+#[test]
+fn a_stalled_recovery_does_not_change_the_scratch_file_of_a_later_one() {
+    let root = temp_wal_dir("stalled");
+    unfinished(&root, FIRST);
+    let (stalled, first_stalled) = mpsc::channel();
+    let (go_on, first_goes_on) = mpsc::channel::<()>();
+    let path = root.as_path();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(move || {
+            let lease = must_ok(FilesystemWriterLease::acquire(path));
+            let mut step = 0;
+            lease.recover_writable_with_steps_for_test(&mut |_| {
+                // The removed bytes are written, named and synced. The scratch
+                // file of the segment comes next.
+                step += 1;
+                if step == 3 {
+                    must_ok(stalled.send(()));
+                    must_ok(first_goes_on.recv());
+                }
+            })
+        });
+        must_ok(first_stalled.recv());
+        move_lock_away(&root);
+        save_beside(&root, FIRST, true);
+        let mut first = Some(first);
+        let third = must_ok(FilesystemWriterLease::acquire(&root));
+        let report = third.recover_writable_with_steps_for_test(&mut |lease_checked| {
+            if lease_checked {
+                if let Some(first) = first.take() {
+                    must_ok(go_on.send(()));
+                    assert!(must_ok(first.join()).is_err());
+                }
+            }
+        });
+        assert!(first.is_none());
+        assert_eq!(must_ok(report).transactions.len(), 2);
+    });
+    assert_eq!(saves(&root), 2);
+}
+
+/// The first recovery has a scratch file of its own, and its lock file is back
+/// where it was. What it judged is old all the same.
+#[test]
+fn a_stalled_recovery_changes_nothing_after_its_lock_file_is_back() {
+    for last in [FIRST, SECOND] {
+        // At every step, up to the last one before the change.
+        for stall_at in 0..5 {
+            let root = temp_wal_dir(&format!("back-{}-{stall_at}", last.as_u64()));
+            unfinished(&root, last);
+            let lease = must_ok(FilesystemWriterLease::acquire(&root));
+            let mut step = 0;
+            let mut after = None;
+            let answer = lease.recover_writable_with_steps_for_test(&mut |_| {
+                if step == stall_at {
+                    move_lock_away(&root);
+                    save_beside(&root, last, false);
+                    put_lock_back(&root);
+                    after = Some(segment_bytes(&root, last));
+                }
+                step += 1;
+            });
+            let context = format!("segment {}, step {stall_at}", last.as_u64());
+            assert!(answer.is_err(), "{context}: {answer:?}");
+            assert_eq!(Some(segment_bytes(&root, last)), after, "{context}");
+            drop(lease);
+            assert_eq!(saves(&root), 2, "{context}");
+        }
+    }
+}
+
+/// A writer that was taken over tries every write of a store, with its lock
+/// file away and with it back.
+#[test]
+fn a_writer_that_was_taken_over_replaces_nothing() {
+    for back in [false, true] {
+        for write in ["manifest", "ledger", "segment", "append"] {
+            let root = temp_wal_dir(&format!("{write}-{back}"));
+            let mut old = must_ok(FilesystemWalStore::open(&root, FIRST));
+            must_ok(old.acquire_writer_epoch(writer_epoch_request()));
+            must_ok(old.append_transaction(save_in_epoch(epoch_id(), FIRST, lsn(0), "one")));
+            move_lock_away(&root);
+            save_beside(&root, FIRST, false);
+            if back {
+                put_lock_back(&root);
+            }
+            let newer = contents(&root);
+            let answer = match write {
+                "manifest" => {
+                    let manifest = WalManifest {
+                        manifest_digest: digest("late"),
+                        last_committed_lsn: Some(lsn(1)),
+                        last_commit_digest: None,
+                        sealed_segment_count: 1,
+                    };
+                    old.publish_manifest(epoch_id(), manifest)
+                }
+                "ledger" => old.close_epoch(epoch_id()),
+                "segment" => old.rotate_segment(epoch_id()).map(drop),
+                _ => old.append_transaction(save_in_epoch(epoch_id(), FIRST, lsn(2), "late")),
+            };
+            assert_eq!(
+                answer,
+                Err(WalStoreError::WriterEpochLeaseUnavailable),
+                "{write}, back: {back}"
+            );
+            assert_eq!(contents(&root), newer, "{write}, back: {back}");
+        }
+    }
+}
+
+/// Every file below `directory`, without following a link.
+fn files(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    contents(directory)
+        .into_iter()
+        .filter_map(|(path, bytes)| Some((path, bytes?)))
+        .collect()
+}
+
+/// Whoever takes a lease removes scratch, and removes only what a writer of
+/// Echo can have made. A link in its place led the removal to the segments
+/// and to the kept bytes.
+#[cfg(unix)]
+#[test]
+fn the_next_lease_deletes_nothing_that_is_no_scratch_of_echo() {
+    use std::os::unix::fs::symlink;
+    for (name, at) in [
+        ("writer-scratch", ""),
+        ("segment-1.ecwal.rewrite-tmp", "segments"),
+        ("other.rewrite-tmp", ""),
+        (".manifest.ecwal.tmp", ""),
+        (".writer-epochs.ecwal.tmp", ""),
+    ] {
+        let up = if at.is_empty() { "" } else { "../" };
+        for case in ["segments", "removed", "outside", "nothing", "directory"] {
+            let root = temp_wal_dir(&format!("{name}-{case}"));
+            let mut store = must_ok(FilesystemWalStore::open(&root, FIRST));
+            must_ok(store.acquire_writer_epoch(writer_epoch_request()));
+            must_ok(store.append_transaction(save_in_epoch(epoch_id(), FIRST, lsn(0), "one")));
+            drop(store);
+            must_ok(fs::create_dir_all(root.join("removed")));
+            must_ok(fs::write(root.join("removed/kept.bin"), b"kept"));
+            let outside = temp_wal_dir(&format!("{name}-{case}-outside"));
+            must_ok(fs::write(outside.join("other"), b"other"));
+
+            let entry = root.join(at).join(name);
+            if entry.exists() {
+                must_ok(fs::remove_dir(&entry));
+            }
+            match case {
+                "outside" => must_ok(symlink(&outside, &entry)),
+                "directory" => {
+                    must_ok(fs::create_dir_all(entry.join("sub")));
+                    must_ok(fs::write(entry.join("note"), b"note"));
+                }
+                target => must_ok(symlink(format!("{up}{target}"), &entry)),
+            }
+            let before = [
+                files(&root.join("removed")),
+                BTreeMap::from([(PathBuf::new(), segment_bytes(&root, FIRST))]),
+                files(&outside),
+            ];
+            for attempt in 0..2 {
+                let context = format!("{name}, {case}, attempt {attempt}");
+                let error = must_err(FilesystemWriterLease::acquire(&root), &context);
+                assert!(error.to_string().contains(name), "{context}: {error}");
+                let after = [
+                    files(&root.join("removed")),
+                    BTreeMap::from([(PathBuf::new(), segment_bytes(&root, FIRST))]),
+                    files(&outside),
+                ];
+                assert_eq!(after, before, "{context}");
+                assert!(entry.symlink_metadata().is_ok(), "{context}");
+                assert!(case != "directory" || entry.join("note").exists());
+            }
+            must_ok(fs::rename(&entry, outside.join("moved")));
+            must_ok(FilesystemWriterLease::acquire(&root));
+            assert_eq!(saves(&root), 1);
+        }
+    }
+    // A file is no scratch directory either.
+    let root = temp_wal_dir("file");
+    must_ok(fs::write(root.join("writer-scratch"), b"note"));
+    let error = must_err(FilesystemWriterLease::acquire(&root), "a file");
+    assert!(error.to_string().contains("writer-scratch"), "{error}");
+    assert_eq!(must_ok(fs::read(root.join("writer-scratch"))), b"note");
+}

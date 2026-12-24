@@ -1545,8 +1545,9 @@ fn a_cut_does_not_replace_a_segment_that_is_gone() {
 
 /// With the lock file moved away another lease is granted beside a live
 /// writer. The writer then writes and acknowledges nothing more. That does not
-/// make it safe to move the lock file of a live log: a save that was acknowledged
-/// can still be lost, whether or not the file is put back.
+/// make it safe to move the lock file of a live log. A writer that stalls
+/// between its check and its append can still leave a record behind the saves of
+/// the later one, and recovery can refuse that log.
 #[test]
 fn a_writer_whose_lock_file_is_gone_acknowledges_nothing() {
     let unavailable = Err(WalStoreError::WriterEpochLeaseUnavailable);

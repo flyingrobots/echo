@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 #[cfg(not(target_arch = "wasm32"))]
-use cap_fs_ext::MetadataExt;
+use cap_fs_ext::{DirExt, MetadataExt};
 #[cfg(not(target_arch = "wasm32"))]
 use cap_std::{
     ambient_authority,
@@ -27,6 +27,15 @@ pub(super) struct LogDirectory {
     dir: Dir,
     #[cfg(target_arch = "wasm32")]
     unsupported: std::convert::Infallible,
+}
+
+/// What an entry of a directory is itself. A link is not what it leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EntryKind {
+    File,
+    Directory,
+    /// A link, or something that is neither.
+    Other,
 }
 
 /// Answers `None` where the error says that there is no such entry.
@@ -56,8 +65,38 @@ impl LogDirectory {
         Ok(if_present(self.dir.metadata(path))?.is_some())
     }
 
-    pub(super) fn is_directory(&self, path: &Path) -> io::Result<bool> {
-        Ok(self.dir.metadata(path)?.is_dir())
+    /// What the entry at `path` is, if there is one. No link is followed.
+    pub(super) fn entry_kind(&self, path: &Path) -> io::Result<Option<EntryKind>> {
+        let found = if_present(self.dir.symlink_metadata(path))?;
+        Ok(found.map(|found| {
+            if found.is_dir() {
+                EntryKind::Directory
+            } else if found.is_file() {
+                EntryKind::File
+            } else {
+                EntryKind::Other
+            }
+        }))
+    }
+
+    /// Whether a file can be renamed between this directory and `directory` in
+    /// it. That is not so if `directory` is a mount of its own. Changes
+    /// nothing.
+    pub(super) fn is_one_file_system_with(&self, directory: &Path) -> io::Result<bool> {
+        let Some(found) = if_present(self.dir.metadata(directory))? else {
+            return Ok(true);
+        };
+        if found.dev() != self.dir.dir_metadata()?.dev() {
+            return Ok(false);
+        }
+        // Two mounts of one file system have one device number. Linux tells
+        // them apart in a rename, before it looks for the entry. No entry has
+        // a name of this length, so there is nothing to rename.
+        let no_entry = "x".repeat(300);
+        let renamed = self
+            .dir
+            .rename(&no_entry, &self.dir, directory.join(&no_entry));
+        Ok(!renamed.is_err_and(|error| error.kind() == io::ErrorKind::CrossesDevices))
     }
 
     pub(super) fn length(&self, path: &Path) -> io::Result<u64> {
@@ -111,12 +150,35 @@ impl LogDirectory {
         Ok((found.dev(), found.ino()) == (held.dev(), held.ino()))
     }
 
+    /// Whether the open `directory` still is the entry at `path`.
+    pub(super) fn leads_to_directory(&self, path: &Path, directory: &Self) -> io::Result<bool> {
+        let Some(found) = if_present(self.dir.symlink_metadata(path))? else {
+            return Ok(false);
+        };
+        let held = directory.dir.dir_metadata()?;
+        Ok((found.dev(), found.ino()) == (held.dev(), held.ino()))
+    }
+
+    /// Opens a directory in this one, and refuses a link to one. It stays open
+    /// under any other name, and after it was removed.
+    pub(super) fn open_directory(&self, path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            dir: self.dir.open_dir_nofollow(path)?,
+        })
+    }
+
+    /// Creates a directory, and refuses if there is one.
+    pub(super) fn create_new_directory(&self, path: &Path) -> io::Result<()> {
+        self.dir.create_dir(path)
+    }
+
     pub(super) fn create_directory(&self, path: &Path) -> io::Result<()> {
         self.dir.create_dir_all(path)
     }
 
-    pub(super) fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.dir.rename(from, &self.dir, to)
+    /// Renames `from` in this directory to `to` in `directory`.
+    pub(super) fn rename_to(&self, from: &Path, directory: &Self, to: &Path) -> io::Result<()> {
+        self.dir.rename(from, &directory.dir, to)
     }
 
     pub(super) fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -160,7 +222,10 @@ impl LogDirectory {
     pub(super) fn exists(&self, _path: &Path) -> io::Result<bool> {
         match self.unsupported {}
     }
-    pub(super) fn is_directory(&self, _path: &Path) -> io::Result<bool> {
+    pub(super) fn entry_kind(&self, _path: &Path) -> io::Result<Option<EntryKind>> {
+        match self.unsupported {}
+    }
+    pub(super) fn is_one_file_system_with(&self, _directory: &Path) -> io::Result<bool> {
         match self.unsupported {}
     }
     pub(super) fn remove_directory(&self, _path: &Path) -> io::Result<()> {
@@ -193,7 +258,16 @@ impl LogDirectory {
     pub(super) fn create_directory(&self, _path: &Path) -> io::Result<()> {
         match self.unsupported {}
     }
-    pub(super) fn rename(&self, _from: &Path, _to: &Path) -> io::Result<()> {
+    pub(super) fn leads_to_directory(&self, _path: &Path, _directory: &Self) -> io::Result<bool> {
+        match self.unsupported {}
+    }
+    pub(super) fn open_directory(&self, _path: &Path) -> io::Result<Self> {
+        match self.unsupported {}
+    }
+    pub(super) fn create_new_directory(&self, _path: &Path) -> io::Result<()> {
+        match self.unsupported {}
+    }
+    pub(super) fn rename_to(&self, _from: &Path, _directory: &Self, _to: &Path) -> io::Result<()> {
         match self.unsupported {}
     }
     pub(super) fn remove_file(&self, _path: &Path) -> io::Result<()> {

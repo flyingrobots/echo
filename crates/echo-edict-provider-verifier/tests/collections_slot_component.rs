@@ -351,3 +351,40 @@ fn extra_inputs_or_an_unbound_core_are_refused() {
         "echo.verifier.collections-slot.request-binding"
     );
 }
+
+#[test]
+fn an_oversize_input_is_refused_before_its_binding_is_checked() {
+    // The bytes neither decode nor match the digest, so a refusal for size
+    // shows that the binding was not computed first.
+    let oversize = vec![
+        0;
+        echo_edict_provider_verifier::collections_slot::MAX_COLLECTIONS_SLOT_ARTIFACT_BYTES
+            + 1
+    ];
+    for (input, code) in [(0, "artifact"), (1, "requirement-shape")] {
+        let mut bad = request(honest(), slot_requirement());
+        bad.semantic_inputs[input].artifact.artifact.bytes = oversize.clone();
+        assert_eq!(
+            refused(bad),
+            (
+                ProviderRefusalKind::InvalidSemanticArtifact,
+                format!("echo.verifier.collections-slot.{code}")
+            )
+        );
+    }
+}
+
+#[test]
+fn an_outcome_artifact_for_echo_is_judged_like_any_other_slot_artifact() {
+    let outcome = artifact(
+        "outcome",
+        &resource(ECHO_DPO_2_PROFILE_ID, &ECHO_DPO_2_PROFILE_DIGEST),
+    );
+    let none = requirement(&[], &COLLECTIONS_SEMANTICS_DIGEST);
+    let success = verify(request(outcome.clone(), none)).expect("accepted");
+    assert!(success.outputs.is_empty());
+    assert_eq!(
+        refused(request(outcome, slot_requirement())).1,
+        "echo.verifier.collections-slot.overdeclared-feature"
+    );
+}

@@ -88,7 +88,24 @@ fn a_failure_whose_category_disagrees_with_its_code_is_not_encoded() {
         code: "conflict",
         subject: Subject::Operation,
     }));
-    assert!(SlotArtifact::encode_outcome(*artifact.semantics_digest(), &outcome).is_err());
+    assert_eq!(
+        refusal_kind(&outcome),
+        SlotArtifactErrorKind::FailureCategoryMismatch
+    );
+}
+
+#[test]
+fn a_failure_code_outside_the_table_is_refused_as_the_decoder_refuses_it() {
+    let mut outcome = outcome_of(&golden());
+    outcome.status = OutcomeStatus::Refused(Box::new(Failure {
+        category: FailureCategory::Conflict,
+        code: "futureFailure",
+        subject: Subject::Operation,
+    }));
+    assert_eq!(
+        refusal_kind(&outcome),
+        SlotArtifactErrorKind::UnknownFailureCode
+    );
 }
 
 #[test]

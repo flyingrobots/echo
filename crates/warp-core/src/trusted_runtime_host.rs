@@ -7533,6 +7533,11 @@ fn validate_recovered_echo_operation_action_outcomes(
         if envelope.ingress_id() != *ingress_id {
             return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
         }
+        if !commit_can_hold_v1(invocation.kind, outcome) {
+            return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                detail: "an Action outcome is not one that its kind of member can have",
+            });
+        }
         let invocation_admission_id = match outcome {
             EchoOperationActionOutcomeV1::Committed(receipt) => {
                 Some(receipt.invocation_admission_id())
@@ -7634,9 +7639,7 @@ fn validate_recovered_echo_operation_action_outcomes(
             // invocation's, and it was decided in this commit. Its result is
             // re-derived at the commit's parent (parent-state validation).
             EchoOperationActionOutcomeV1::BoundedRead(result) => {
-                if invocation.kind
-                    != crate::echo_operation::EchoOperationInvocationKind::BoundedRead
-                    || !bounded_read_arm_binds_invocation_v1(result.arm(), &invocation)
+                if !bounded_read_arm_binds_invocation_v1(result.arm(), &invocation)
                     || !matches!(
                         result.coordinate(),
                         Some(crate::EchoOperationActionCoordinateV1::Commit(_))
@@ -7649,9 +7652,7 @@ fn validate_recovered_echo_operation_action_outcomes(
             // this commit; its arm is re-derived at the commit's parent
             // (parent-state validation, flyingrobots/echo#1227).
             EchoOperationActionOutcomeV1::Effect(result) => {
-                if invocation.kind
-                    != crate::echo_operation::EchoOperationInvocationKind::EdictEffect
-                    || result.invocation_id() != invocation.invocation_id.as_hash()
+                if result.invocation_id() != invocation.invocation_id.as_hash()
                     || !matches!(
                         result.coordinate(),
                         Some(crate::EchoOperationActionCoordinateV1::Commit(_))
@@ -9008,6 +9009,87 @@ fn action_decision_coordinate_matches_correlation_v1(
             && coordinate.tick_receipt_digest() == correlation.tick_receipt_digest
             && coordinate.member_index() == member_index
     })
+}
+
+/// Whether the writer can record `outcome` in a commit for a member of
+/// `kind` (flyingrobots/echo#1829). Each kind of member has its own way
+/// through preparation and settlement, so the label alone can show that the
+/// writer did not make a record. The matches name every variant: a new kind,
+/// outcome or obstruction kind does not compile until it has its place.
+///
+/// A record that passes is one of a lawful form, and no more than that. The
+/// parent decides whether it is right (parent-state validation).
+const fn commit_can_hold_v1(
+    kind: crate::echo_operation::EchoOperationInvocationKind,
+    outcome: &EchoOperationActionOutcomeV1,
+) -> bool {
+    use crate::echo_operation::EchoOperationInvocationKind as Member;
+    use crate::EchoOperationObstructionKindV1 as Obstruction;
+    use EchoOperationActionOutcomeV1 as Outcome;
+    match (kind, outcome) {
+        // A violation aborts its unit, or a unit of fixed operations settles
+        // it as an obstruction. No commit holds one.
+        (
+            Member::AnchoredNodeAttachmentCompareAndSet { .. }
+            | Member::AnchoredNodeAttachmentCreateIfAbsent
+            | Member::BoundedRead
+            | Member::EdictEffect,
+            Outcome::Violated(_),
+        )
+        // A fixed operation has no arms of its own.
+        | (
+            Member::AnchoredNodeAttachmentCompareAndSet { .. }
+            | Member::AnchoredNodeAttachmentCreateIfAbsent,
+            Outcome::BoundedRead(_) | Outcome::Effect(_),
+        )
+        | (Member::BoundedRead, Outcome::Effect(_))
+        // Everything an effect can come to, its commit included, is an arm
+        // of its own (flyingrobots/echo#1258).
+        | (
+            Member::EdictEffect,
+            Outcome::Committed(_)
+            | Outcome::RejectedFootprintConflict(_)
+            | Outcome::Obstructed(_)
+            | Outcome::BoundedRead(_),
+        ) => false,
+        (
+            Member::AnchoredNodeAttachmentCompareAndSet { .. }
+            | Member::AnchoredNodeAttachmentCreateIfAbsent,
+            Outcome::Committed(_)
+            | Outcome::RejectedFootprintConflict(_)
+            | Outcome::Obstructed(_),
+        )
+        | (
+            Member::BoundedRead,
+            Outcome::Committed(_)
+            | Outcome::RejectedFootprintConflict(_)
+            | Outcome::BoundedRead(_),
+        )
+        | (Member::EdictEffect, Outcome::Effect(_)) => true,
+        (Member::BoundedRead, Outcome::Obstructed(obstruction)) => match obstruction.kind() {
+            // A read that was prepared, in a Tick too large to compose.
+            Obstruction::BudgetExceeded => true,
+            // A read whose package left after admission. The log shows that
+            // the package is installed.
+            Obstruction::OperationUnavailable
+            // A stale read is `RefusedStale`, and one that its evaluation
+            // stops is `Failed` (ruling C016 N2).
+            | Obstruction::BasisChanged
+            | Obstruction::NodeMissing
+            | Obstruction::NodeTypeMismatch
+            | Obstruction::AttachmentMissing
+            | Obstruction::AttachmentNotAtom
+            | Obstruction::AttachmentTypeMismatch
+            | Obstruction::PreconditionMismatch
+            | Obstruction::ReplacementTooLarge
+            | Obstruction::ObservationChanged
+            | Obstruction::ObservationUnavailable
+            // A violator beside a read aborts the unit (O10).
+            | Obstruction::EvaluationAuthorityMismatch
+            | Obstruction::FootprintViolation
+            | Obstruction::ResultProjectionInvalid => false,
+        },
+    }
 }
 
 fn wal_tick_decision_for_action_outcome(outcome: &EchoOperationActionOutcomeV1) -> WalTickDecision {

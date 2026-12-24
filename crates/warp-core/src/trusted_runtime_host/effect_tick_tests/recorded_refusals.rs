@@ -386,9 +386,9 @@ fn report(host: &TrustedRuntimeHost, head: WriterHeadKey, ids: &[Hash]) -> Repor
     }
 }
 
-/// Decides `subject` in `unit` on `rig` and returns every submission of it,
-/// the subject first.
-fn decide(rig: &mut Rig, unit: Unit, subject: Vec<u8>) -> Vec<Hash> {
+/// Submits `subject` and what `unit` puts beside it, and returns every
+/// submission, the subject first.
+fn submit(rig: &mut Rig, unit: Unit, subject: Vec<u8>) -> Vec<Hash> {
     let head = rig.head;
     let mut ids = vec![durable(&mut rig.host, head, subject)];
     let companion = match unit {
@@ -397,6 +397,13 @@ fn decide(rig: &mut Rig, unit: Unit, subject: Vec<u8>) -> Vec<Hash> {
         Unit::Attempt => Some(read_expecting(&rig.host, head, b"not this either")),
     };
     ids.extend(companion.map(|bytes| durable(&mut rig.host, head, bytes)));
+    ids
+}
+
+/// Decides `subject` in `unit` on `rig` and returns every submission of it,
+/// the subject first.
+fn decide(rig: &mut Rig, unit: Unit, subject: Vec<u8>) -> Vec<Hash> {
+    let ids = submit(rig, unit, subject);
     let recorded = |rig: &Rig| {
         let recovery = rig
             .host

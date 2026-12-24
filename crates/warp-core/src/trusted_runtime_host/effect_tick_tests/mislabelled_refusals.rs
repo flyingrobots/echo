@@ -81,12 +81,18 @@ fn no_fixed_label_opens(member: Request) {
             let (bytes, label) = standing.request(&mut rig, member);
             let wrong = invocation_id(&bytes);
             inject_mislabel_for_test(wrong, Some(label));
-            let ids = decide(&mut rig, unit, bytes);
+            let ids = submit(&mut rig, unit, bytes);
+            rig.host.tick_once().expect("the Tick runs");
             inject_mislabel_for_test(wrong, None);
             assert_eq!(obstruction(&rig.outcome(&ids[0])).kind(), label);
             drop(rig);
-            if reopen(dir.path(), descending()).is_ok() {
-                opened.push((standing, unit, label));
+            match reopen(dir.path(), descending()) {
+                Ok(_) => opened.push((standing, unit, label)),
+                // An attempt is refused by the replay of its whole unit.
+                Err(error) => assert!(
+                    unit != Unit::BesideACommit || error.contains("its kind of member can have"),
+                    "{standing:?}: {error}"
+                ),
             }
         }
     }
@@ -103,41 +109,96 @@ fn an_effect_recorded_as_a_fixed_refusal_keeps_the_log_closed() {
     no_fixed_label_opens(Rig::effect);
 }
 
-/// Every obstruction kind on every kind of member, against the check that
-/// sees only the log. A fixed operation can have each of them. A bounded
-/// read can have one: a Tick too large to compose refuses what it prepared.
-/// An effect can have none.
+/// One outcome of each form, as a live host reports them.
+fn sample_outcomes() -> Vec<(&'static str, EchoOperationActionOutcomeV1)> {
+    let dir = wal_dir();
+    let mut rig = Rig::new(dir.path(), mixed_state());
+    let mut samples = Vec::new();
+    let mut sample = |rig: &Rig, name, id: &Hash| {
+        let outcome = rig.outcome(id);
+        let named = match &outcome {
+            EchoOperationActionOutcomeV1::Committed(_) => "committed",
+            EchoOperationActionOutcomeV1::RejectedFootprintConflict(_) => "conflict",
+            EchoOperationActionOutcomeV1::Obstructed(_) => "obstructed",
+            EchoOperationActionOutcomeV1::Violated(_) => "violated",
+            EchoOperationActionOutcomeV1::BoundedRead(_) => "read",
+            EchoOperationActionOutcomeV1::Effect(_) => "effect",
+        };
+        assert_eq!(named, name, "{outcome:?}");
+        samples.push((name, outcome));
+    };
+    let violator = rig.honest_write();
+    inject_fixed_invariant_for_test(invocation_id(&violator));
+    let ids = decide(&mut rig, Unit::Attempt, violator);
+    sample(&rig, "violated", &ids[0]);
+    let failing = failing_read(&rig.host, rig.head);
+    let ids = decide(&mut rig, Unit::BesideACommit, failing);
+    sample(&rig, "read", &ids[0]);
+    sample(&rig, "committed", &ids[1]);
+    let effect = rebased(&rig.effect(), forged_bases(rig.parent(holds(doc())))[6].1);
+    let ids = decide(&mut rig, Unit::Alone, effect);
+    sample(&rig, "effect", &ids[0]);
+    let refused = encoded(&rig.write(doc(), holds(doc()), b"not stored", b"world"));
+    let ids = decide(&mut rig, Unit::Alone, refused);
+    sample(&rig, "obstructed", &ids[0]);
+    let head = rig.head;
+    let mut rivals = [b"one", b"two"].map(|bytes| {
+        let bytes = encoded(&rig.write(doc(), holds(doc()), b"hello", bytes));
+        (ingress(head, &bytes), bytes)
+    });
+    rivals.sort_unstable();
+    let ids = rivals.map(|(_, bytes)| durable(&mut rig.host, head, bytes));
+    rig.host.tick_once().expect("the Tick runs");
+    sample(&rig, "conflict", &ids[1]);
+    samples
+}
+
+/// The whole table: every kind of member with every form of outcome, and
+/// with every kind of obstruction. A fixed operation can have each kind of
+/// obstruction. A bounded read can have one: a Tick too large to compose
+/// refuses what it prepared. An effect can have none.
 #[test]
-fn the_log_alone_shows_which_obstructions_a_member_can_have() {
-    let members: [(&str, Request, fn(Kind) -> bool); 4] = [
-        ("write", Rig::honest_write, |_| true),
-        (
-            "creation",
-            |rig| rig.create_fresh(in_root(NOWHERE)),
-            |_| true,
-        ),
-        ("read", read, |kind| kind == Kind::BudgetExceeded),
-        ("effect", Rig::effect, |_| false),
-    ];
+fn a_commit_holds_only_what_each_kind_of_member_can_come_to() {
+    use crate::echo_operation::EchoOperationInvocationKind as Member;
+    let write = Member::AnchoredNodeAttachmentCompareAndSet {
+        expected_value_digest: [0; 32],
+    };
+    let members = walk(write, |member| match member {
+        Member::AnchoredNodeAttachmentCompareAndSet { .. } => {
+            Some(Member::AnchoredNodeAttachmentCreateIfAbsent)
+        }
+        Member::AnchoredNodeAttachmentCreateIfAbsent => Some(Member::BoundedRead),
+        Member::BoundedRead => Some(Member::EdictEffect),
+        Member::EdictEffect => None,
+    });
+    let samples = sample_outcomes();
+    assert_eq!((members.len(), samples.len()), (4, 6));
     let kinds = obstruction_kinds();
     assert_eq!(kinds.len(), 15);
     let mut wrong = Vec::new();
-    for (name, member, lawful) in members {
-        let (_, recovery, id) = recovered_log(|rig| {
-            let (bytes, label) = Standing::Invented.request(rig, member);
-            inject_mislabel_for_test(invocation_id(&bytes), Some(label));
-            bytes
-        });
-        for kind in &kinds {
-            let mut relabelled = recovery.clone();
-            relabelled.replace_echo_operation_action_obstruction_kind_for_test(id, *kind);
-            let accepted = relabelled
-                .validate_echo_operation_action_outcomes_for_test()
-                .is_ok();
-            if accepted != lawful(*kind) {
-                wrong.push((name, *kind, accepted));
+    for member in members {
+        let (forms, obstructions): (&[&str], &[Kind]) = match member {
+            Member::BoundedRead => (&["committed", "conflict", "read"], &[Kind::BudgetExceeded]),
+            Member::EdictEffect => (&["effect"], &[]),
+            _ => (&["committed", "conflict"], &kinds),
+        };
+        for (name, outcome) in &samples {
+            if *name != "obstructed" {
+                let holds = commit_can_hold_v1(member, outcome);
+                if holds != forms.contains(name) {
+                    wrong.push(format!("{member:?}: {name}: {holds}"));
+                }
+                continue;
+            }
+            for kind in &kinds {
+                let mut outcome = outcome.clone();
+                outcome.replace_obstruction_kind_for_test(*kind);
+                let holds = commit_can_hold_v1(member, &outcome);
+                if holds != obstructions.contains(kind) {
+                    wrong.push(format!("{member:?}: {kind:?}: {holds}"));
+                }
             }
         }
     }
-    assert!(wrong.is_empty(), "accepted, or refused: {wrong:?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

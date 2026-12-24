@@ -676,6 +676,9 @@ The contract:
 1. The unit is per head. The contract claims no atomicity across heads, in process or durably. Today's in-process behaviour, which undoes every head in the pass on an error inside one head's attempt, is permitted and is not a claim.
 2. A per-head contract promises neither independent progress of heads nor that another head cannot change the parent of a head that shares its worldline. A unit's parent is the worldline's state when that head's turn in the pass begins.
 3. A pass that would write more than one `SchedulerTick` transaction to a filesystem WAL keeps failing with `FilesystemAtomicBatchUnsupported` before any Tick transaction write. Cross-head atomicity needs its own decision and a commit protocol that does not exist (flyingrobots/echo#819).
+
+    _Decision 3 of [Scheduler time and causal time, section 13](scheduler-and-causal-time.md#13-the-owners-decisions), made by the owner on 2026-12-23, supersedes this item for WAL v2, and the sentence of item 1 on durable atomicity: all consequential results of a round are published in one transaction, for every head, or not at all. That is the decision that this item asks for. Not implemented: until [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831) is merged, a filesystem WAL refuses such a pass as described here._
+
 4. The contract governs only the Action batch sink of the [Route census](#route-census). The native commit, the direct operation seam and strand settlement are outside it. When a pass also commits native work on another head, that commit is a separate unit, and this contract says nothing about its atomicity or durability.
 
 ### Order and commit point
@@ -3400,6 +3403,9 @@ _Table 64. The council's three rounds, archived with the council bundle of 2026-
     - Across the log the pass global tick never decreases.
     - A gap is allowed: an unrecorded idle or void pass leaves one.
     - Recovery sets the recovered global tick to the maximum over commits and attempts. This removes the live-versus-reopened difference for recorded attempts only; the difference after unrecorded passes predates this ruling and is its own defect.
+
+    _The owner's decisions of 2026-12-23 in [Scheduler time and causal time, section 13](scheduler-and-causal-time.md#13-the-owners-decisions) supersede this rule in two steps, and neither is implemented. Decision 1: a pass that records nothing does not advance the tick, so it leaves no gap any more ([flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206)). Older logs have such gaps. Decision 2: with WAL v2 the record holds no global tick, in the layout of rule 2 and in the checks of rule 7 as well ([flyingrobots/echo#1830](https://github.com/flyingrobots/echo/issues/1830), [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831)). Until then the code follows this rule._
+
 7. **Recovery checks at the record's position.**
     - The parent and frontier tick equal the resolver's result there.
     - Every member's submission has a durable acceptance earlier in the log, and its retained envelope's ingress id equals the recorded one.
@@ -3410,6 +3416,9 @@ _Table 64. The council's three rounds, archived with the council bundle of 2026-
     - A filesystem WAL refuses, with `FilesystemAtomicBatchUnsupported` and before either write, a pass that would write more than one `SchedulerTick` transaction. A commit plus an attempt counts as two, even when the heads are independent.
     - An in-memory WAL writes them in head order and rewinds them all on a failure.
     - Delivery of terminal outcomes follows C004 for the host's mode. Pending arms are never delivered.
+
+    _Decision 3 of [Scheduler time and causal time, section 13](scheduler-and-causal-time.md#13-the-owners-decisions) supersedes the first item for WAL v2: the commits and attempts of a round are published in one transaction. Not implemented: until [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831) is merged, the code refuses as described here._
+
 10. **Idle detection.** `run_until_idle` is idle only when the pass made no step, changed no Action posture, and left no head with work pending in both inbox partitions. At `cb0ec8d5` it returned on an empty step list and an unchanged Action posture alone, so a void-only Action pass could end the loop while non-Action work waited for the next pass. The fix this ruling depends on is flyingrobots/echo#1204, commit `c7744ad8`; its witness is an all-void Action pass followed by eligible non-Action work, which commits before the loop stops.
 
 ### N2. The outcome encoding `EOACT004`

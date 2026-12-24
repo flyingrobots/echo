@@ -17,6 +17,7 @@
   marked where it appears. The merge accepts this as architecture; the detailed
   bridge contract stays provisional until executable evidence, per
   [What merging accepts](../architecture/authored-operation-effects.md#what-merging-accepts)
+- **Superseded in part by:** [Scheduler time and causal time, section 13](../architecture/scheduler-and-causal-time.md#13-the-owners-decisions), decided by the owner on 2026-12-23, for the choice between the two categories and for when the global coordinate advances, marked where it appears. The code still follows the text below until [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206) and [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831) are merged
 
 ## Context
 
@@ -104,6 +105,14 @@ application architecture. Their migration and removal are tracked by
 [issue #689](https://github.com/flyingrobots/echo/issues/689).
 
 ### Legacy and executable ingress never share an evaluator batch
+
+> **Superseded in part (2026-12-23), not implemented yet:** by [Scheduler time and causal time, section 13](../architecture/scheduler-and-causal-time.md#13-the-owners-decisions).
+>
+> - "The durable global coordinate advances once per scheduler pass": decision 1 there. It will not advance on a pass that records nothing. The code changes with [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206).
+> - The choice by parity, and that a head serves one category in each pass: decision 3 there. With WAL v2 every round serves both, Actions first, with bounded work for each. The code changes with [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831).
+> - The claim that the choice "remains stable across restart" was found to be wrong for passes that recorded nothing (section 2 there).
+>
+> Until those tasks are merged, the code chooses by parity as described here. The rule in the heading stays: the two categories never share an evaluator batch.
 
 Provider/native ingress and executable-operation Actions are different
 execution categories. A head inbox may contain both while migrations are in

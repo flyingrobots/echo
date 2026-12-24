@@ -86,6 +86,8 @@ The section [B6a. The settlement unit and its commit point (O13)](one-admission-
 - **S3:** claimed now: the fault-free path with recovery after reconstructing the host in the same process, in-process rollback for errors the host catches before the marker is written, and the live half of a failed marker sync. Recovery immediately after a fault, crash survival, reader isolation and the coordinator-error path wait for gate G7.
 - **S4:** O10's affected settlement unit is the S1 unit. An abort is a disposition of that unit, recorded durably without an application commit and without advancing the parent or the frontier position.
 
+_The owner's ruling of 2026-12-23 supersedes the parts of S1 beginning “Nothing is claimed across heads” and “A filesystem WAL keeps refusing” for WAL v2: see [the entry](#owner-ruling-of-2026-12-23-scheduler-rounds-c004-and-c016). Not implemented._
+
 Not ruled: what the error from `tick_once` means to a caller where the live host and a reopened log disagree, and what a reopened host shows for those Actions (flyingrobots/echo#1062, the owner's); C002's open items. S4 relies on C003; recording a refusal without a commit is flyingrobots/echo#1065.
 
 ## Scalar semantic budget
@@ -339,6 +341,8 @@ The section [The non-commit record](one-admission-path.md#the-non-commit-record-
 - **N6-b:** I2, I5 and I6 apply to units that contain a bounded read; the fixed-only ordinary refusal path keeps its empty commit; O10 aborts the whole unit. Removing the fixed-only empty commit is the owner's separate decision.
 - **N7, N8, N9:** operational refusal reasons 1 to 6; the aperture digest; #1087's O10 witnesses.
 - **N10:** a bounded read's application basis is the authored application-basis selection of the tariff decision, checked at admission by the shared check of [N10 rule 4](one-admission-path.md#n10-a-bounded-reads-application-basis), in five steps: decode, installed-input type validation, basis selection, the comparison with the invocation's claimed application basis, then the input predicate; recovery re-evaluates its pure steps to validate a tag 10 refusal, requires every reconstructable check that precedes the recorded one in the writer's order to pass, and attests the steps that depend on host state; its identity is the 32 bytes of the selected field as the invocation carries it, and a malformed selection is an admission refusal, an unequal selection the application-basis refusal `BasisMismatch` (kept apart from the exact causal-basis check), an interruption a void attempt; the provisional whole-input hash is replaced.
+
+_The owner's ruling of 2026-12-23 supersedes the parts of N1 on “the pass global tick” and its order: see [the entry](#owner-ruling-of-2026-12-23-scheduler-rounds-c004-and-c016). Not implemented._
 
 **The earlier text of each amended passage**, as it stood on `main` at `ff869244`. The marked lines of the design are counted by this command, run from the repository root:
 
@@ -1003,3 +1007,18 @@ Ruled by the owner on 2026-12-23, when he accepted [the design for naming files]
 The owner's words: "Explicitly amend C009 and preserve the meaning and identity of existing grants."
 
 `Discover` is a second capability label in the present grant format. It gives presence or absence within the grant's scope, `ReadAtoms` gives content, and a grant without capabilities confers none. Existing grants keep their bytes, identity and meaning. [The amended format](one-admission-path.md#amendment-of-2026-12-23-the-label-discover) has the order, the limits and the decoding. Rejected: a second version of the format, which the proposal had assumed. The format is already an array of labels, so a version would add a second decoder and preserve nothing more.
+
+## Owner ruling of 2026-12-23: scheduler rounds, C004 and C016
+
+Ruled by the owner on 2026-12-23, and recorded in [Scheduler time and causal time, section 13](scheduler-and-causal-time.md#13-the-owners-decisions). It supersedes parts of two rulings that Claude made under the owner's delegation. Their text stays as it was, with a note at each place.
+
+The owner's words: "WAL v2 serves both categories in bounded rounds, Actions first. Treat that priority as explicit, versioned execution policy. Preserve fairness, durable readiness evidence and atomic publication of consequential round results."
+
+| Superseded statement                                                                                                                      | By         | The code changes with                          |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ---------------------------------------------- |
+| C016, N1 rule 6: an unrecorded idle or void pass leaves a gap in the global tick                                                          | Decision 1 | flyingrobots/echo#1206                         |
+| C016, N1, the rest of rule 6, and the global tick in the layout and the checks of an attempt record                                       | Decision 2 | flyingrobots/echo#1830, flyingrobots/echo#1831 |
+| C016, N1 rule 9, first item, and C004, S1, last sentence: a filesystem WAL refuses a pass that would write more than one Tick transaction | Decision 3 | flyingrobots/echo#1831                         |
+| C004, S1: nothing is claimed across heads. That ends for durable publication only                                                         | Decision 3 | flyingrobots/echo#1831                         |
+
+**Not implemented.** Until those tasks are merged, the code behaves as C004 and C016 say. The ruling does not mention the rest of either. So this record leaves standing that an abort concerns one head's Action batch, that a later head builds on an earlier head's successor, and the attempt sequence.

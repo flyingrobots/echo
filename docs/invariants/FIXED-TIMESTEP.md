@@ -107,6 +107,8 @@ becomes an admitted canonical decision record.
 | `SchedulerStatus.lastQuiescentGlobalTick`                              | HistoryTime | Reports the scheduler cycle coordinate at quiescence.                      |
 | Hook, CI, and verification timing fields such as `elapsed_ms` or dates | HostTime    | Tooling telemetry and audit logs; outside the deterministic history plane. |
 
+_Decided by the owner on 2026-12-23 and not implemented: `GlobalTick` will count only passes that recorded something ([flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206)), and it leaves Echo with WAL v2 ([flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831), [flyingrobots/echo#1835](https://github.com/flyingrobots/echo/issues/1835)). Until then the rows above describe the code. See [Scheduler time and causal time, section 13](../architecture/scheduler-and-causal-time.md#13-the-owners-decisions)._
+
 ## Timer and deadline doctrine
 
 Timer causality is admitted, not observed implicitly.

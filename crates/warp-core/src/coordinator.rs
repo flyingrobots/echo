@@ -5,7 +5,7 @@
 //! The [`WorldlineRuntime`] owns the live ingress path for ADR-0008 Phase 3:
 //! per-head inboxes, deterministic routing, and canonical SuperTick stepping.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 use thiserror::Error;
@@ -5851,19 +5851,28 @@ impl SchedulerCoordinator {
         let provenance_before: ProvenanceCheckpoint =
             provenance.checkpoint_for(keys.iter().map(|key| key.worldline_id))?;
 
-        // One turn for each head. If every Action of a turn is void, the turn
-        // records nothing, and the same head takes a second one with its other
-        // work. Otherwise void work would keep that work waiting: the parity
-        // of the global tick stays until something is recorded.
+        // One turn for each head. A turn whose Actions are all void records
+        // nothing. If the whole pass records nothing, the parity of the global
+        // tick stays, and void work would keep the other work of these heads
+        // waiting. So each of them takes a second turn, with that work, until
+        // one records. If the pass has a record, the tick moves and the parity
+        // serves the other work next. A second record here would make a
+        // filesystem log undo the pass, and each one after it.
         let mut heads = keys.iter();
-        #[cfg_attr(
-            not(feature = "trusted_runtime"),
-            expect(unused_mut, reason = "only a turn of Actions can be void")
-        )]
-        let mut after_void_turn: Option<&WriterHeadKey> = None;
-        while let Some(key) = after_void_turn.or_else(|| heads.next()) {
-            #[cfg(feature = "trusted_runtime")]
-            let is_after_void_turn = after_void_turn.take().is_some();
+        let mut void_turns: VecDeque<&WriterHeadKey> = VecDeque::new();
+        loop {
+            let (key, is_after_void_turn) = if let Some(key) = heads.next() {
+                (key, false)
+            } else {
+                let recorded = !records.is_empty() || !action_attempts.is_empty();
+                match void_turns.pop_front() {
+                    Some(key) if !recorded => (key, true),
+                    _ => break,
+                }
+            };
+            // Only a turn of Actions can be void.
+            #[cfg(not(feature = "trusted_runtime"))]
+            let _ = is_after_void_turn;
             #[cfg(feature = "trusted_runtime")]
             let partition_parent_global_tick = runtime.global_tick;
             let inbox = runtime
@@ -6399,7 +6408,7 @@ impl SchedulerCoordinator {
                 Ok(Ok(None)) => {
                     #[cfg(feature = "trusted_runtime")]
                     if !is_after_void_turn && action_attempts.len() == attempts_before {
-                        after_void_turn = Some(key);
+                        void_turns.push_back(key);
                     }
                     continue;
                 }

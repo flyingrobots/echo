@@ -178,8 +178,10 @@ logical_counter!(
 );
 
 logical_counter!(
-    /// Counts the runtime cycles that recorded a commit or an attempt. A cycle
-    /// that finds no work has no tick of its own. No wall-clock semantics.
+    /// Counts what the runtime recorded: each cycle with a commit or an attempt
+    /// moves it by one, and so do each decision of a strand settlement and each
+    /// commit made outside a cycle. A cycle that finds no work does not move
+    /// it. No wall-clock semantics.
     GlobalTick
 );
 
@@ -497,11 +499,13 @@ pub struct SchedulerStatus {
     pub work_state: WorkState,
     /// Current run generation token, if a run is active or recently completed.
     pub run_id: Option<RunId>,
-    /// Latest runtime cycle that recorded a commit or an attempt.
+    /// Global tick at the end of the latest runtime cycle. A cycle that records
+    /// neither a commit nor an attempt leaves it where it was; strand
+    /// settlements between cycles move it too.
     pub latest_cycle_global_tick: Option<GlobalTick>,
     /// Latest runtime cycle that produced a commit.
     pub latest_commit_global_tick: Option<GlobalTick>,
-    /// Latest recorded cycle when the runtime last became quiescent.
+    /// Global tick when the runtime last became quiescent.
     pub last_quiescent_global_tick: Option<GlobalTick>,
     /// Completion reason for the most recent run, if one has completed.
     pub last_run_completion: Option<RunCompletion>,
@@ -1417,7 +1421,8 @@ pub struct ResolvedObservationCoordinate {
     /// `None` indicates that the resolved coordinate is the empty `U0`
     /// frontier rather than a committed append.
     pub commit_global_tick: Option<GlobalTick>,
-    /// Observation freshness watermark after resolving this artifact.
+    /// Observation freshness watermark after resolving this artifact: the
+    /// global tick at that moment. Cycles that record nothing do not move it.
     pub observed_after_global_tick: Option<GlobalTick>,
     /// Canonical state root at the resolved coordinate.
     ///

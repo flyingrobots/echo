@@ -1476,35 +1476,40 @@ fn decided_per_void_pass(rig: &mut Rig, passes: usize) -> Vec<Vec<String>> {
 /// that has two. The first head has a read that stays void and a native
 /// intent, the second one a native intent. If the first head took its second
 /// turn beside the commit of the other one, every pass would be undone.
+/// The commits change the worldline, so the read is stale in the last pass
+/// and is refused, void or not.
 #[test]
 fn a_void_turn_adds_no_record_to_a_pass_that_has_one() {
     let mut rig = Rig::new(Shape::ReadsOnTwoHeads, Schedule::at(0, 0, false), true);
     read_at(&mut rig, 0, "A");
     rig.mix(0, 0, "N0");
     rig.mix(1, 0, "N1");
-    assert_eq!(
-        decided_per_void_pass(&mut rig, 3),
-        [vec!["N1"], vec!["N0"], vec![]]
-    );
-    rig.host_mut().inject_bounded_read_voids_for_test(0);
-    rig.host_mut().tick_once().expect("the last pass runs");
-    let read = rig.waiting[0].1;
-    assert!(rig.decision(&read, true).is_some(), "it is not void now");
+    assert_eq!(decided_per_void_pass(&mut rig, 3), [["N1"], ["N0"], ["A"]]);
 }
 
-/// Two heads whose Actions are all void, with other work behind both: the
-/// first second turn that records ends the pass, and the tick it moves gives
-/// the next pass to the other one.
+/// Two heads whose Actions are all void, with other work behind both. The
+/// first second turn that records ends the pass, so a filesystem log takes
+/// it too. The tick has moved, and the other head has its turn in the next
+/// pass. There the first head refuses its read, which is stale by then. That
+/// makes two records, which only a log in memory takes.
 #[test]
 fn one_second_turn_records_per_pass() {
-    let mut rig = Rig::new(Shape::ReadsOnTwoHeads, Schedule::at(0, 0, false), true);
-    for head in [0, 1] {
-        read_at(&mut rig, head, &format!("A{head}"));
-        rig.mix(head, 0, &format!("N{head}"));
-    }
+    let decided = |filesystem: bool, passes: usize| {
+        let mut rig = Rig::new(
+            Shape::ReadsOnTwoHeads,
+            Schedule::at(0, 0, false),
+            filesystem,
+        );
+        for head in [0, 1] {
+            read_at(&mut rig, head, &format!("A{head}"));
+            rig.mix(head, 0, &format!("N{head}"));
+        }
+        decided_per_void_pass(&mut rig, passes)
+    };
+    assert_eq!(decided(true, 1), [["N0"]]);
     assert_eq!(
-        decided_per_void_pass(&mut rig, 3),
-        [vec!["N0"], vec!["N1"], vec![]]
+        decided(false, 3),
+        [vec!["N0"], vec!["A0", "N1"], vec!["A1"]]
     );
 }
 

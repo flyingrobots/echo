@@ -189,7 +189,7 @@ It has four limits:
 3. An entry of strand settlement moves the tick without being in the runtime log. No writer puts one there today.
 4. A pass of void work no longer changes the parity, so **void work would starve the other category in a process that lives on.** (b) must not ship without the next rule.
 
-**The turn passes on when it is void.** If a head's Actions are all void and nothing is recorded, the same pass offers the other category. Only Actions can be void, so one direction is enough. Together with (b) this was tried as well: 27 changed lines, the same repairs, and the native request ran in the first pass.
+**The turn passes on when it is void.** If a head's Actions are all void and nothing is recorded, the same pass offers the other category. Only Actions can be void, so one direction is enough. Together with (b) this was tried as well: 27 changed lines, the same repairs, and the native request ran in the first pass. No workload of the trial had void work on one head beside work on another. What was implemented holds the second turn back until the whole pass has recorded nothing (section 7).
 
 ### (c) Decide in the order of acceptance
 
@@ -222,10 +222,12 @@ The owner accepted the first step now and the second with WAL v2. The alternativ
 **First step, now, without a new format of the log.**
 
 1. The tick does not advance on a pass that records neither a commit nor an attempt.
-2. A turn whose Actions are all void passes to the other category in the same pass.
+2. When every head has had its turn and the pass has recorded nothing, each head whose Actions were all void takes a second turn, with the other category. The first of these turns that records ends the pass.
 3. `SchedulerPass` counts all passes of the process for operators. It stays out of the ABI for now. `ABI_VERSION` goes to 13, because two fields of the scheduler status change their meaning.
 
 It repairs the order of categories, the winner between Actions and the commit identities, for silent passes and for passes that only refuse at admission. It also repairs the starvation of one category by void work of the other, and the host that cannot open a log after a silent pass. It meets the acceptance that [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206) has had from the start, that a reopened host has the live tick, without recording a pass. The estimate for this is 6 hours.
+
+The second turns come after all first ones for a reason. A filesystem log takes one Tick transaction per pass and undoes a pass with more ([flyingrobots/echo#819](https://github.com/flyingrobots/echo/issues/819)). If a second turn could record beside the commit of another head, each pass would be undone, and the next one would be the same. If something was recorded, no second turn is needed: the tick moves, and the parity gives the next pass to the other category. The older limit stays: two heads whose first turns both record are refused, with or without void work.
 
 It does **not** repair the interrupted contest, starvation inside a category, the starvation of a category by direct commits, or the influence of other worldlines. The tick stays in every record and digest.
 

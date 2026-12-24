@@ -165,7 +165,7 @@ fn a_name_that_cannot_be_read_is_not_replaced() {
     let mut store = writer(&root);
     must_ok(store.name_store(NAME));
     drop(store);
-    let kept = root.with_extension("kept");
+    let kept = root.join("kept");
     must_ok(fs::rename(file(&root), &kept));
     must_ok(fs::create_dir(file(&root)));
     assert_refused(&root, true);
@@ -237,7 +237,7 @@ fn a_name_whose_sync_failed_is_written_again() {
     ));
     must_err(store.name_store(NAME), "the directory is not synced");
     assert_named(&root, NAME);
-    let kept = root.with_extension("kept");
+    let kept = root.join("kept");
     must_ok(fs::hard_link(file(&root), &kept));
     let inode = |path: &Path| must_ok(fs::metadata(path)).ino();
     must_err(store.name_store(OTHER), "the log may have the first name");

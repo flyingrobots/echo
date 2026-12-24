@@ -1604,6 +1604,20 @@ fn known_defect_two_heads_that_record_together_are_refused_for_ever() {
     }
 }
 
+/// Every head whose Actions were all void takes a second turn while the pass
+/// has no record, and not only the first of them. The first head has nothing
+/// but void work, so its second turn finds nothing.
+#[test]
+fn a_second_turn_that_finds_nothing_passes_on_to_the_next_head() {
+    let mut rig = Rig::new(Shape::ReadsOnTwoHeads, Schedule::at(0, 0, false), true);
+    read_at(&mut rig, 0, "A0");
+    read_at(&mut rig, 1, "A1");
+    rig.mix(1, 0, "N1");
+    assert_eq!(rig.global_tick(), 0, "the Actions have the turn");
+    assert_eq!(decided_per_void_pass(&mut rig, 1), [["N1"]]);
+    assert_eq!(rig.global_tick(), 1);
+}
+
 /// Void work and nothing else: no pass records anything, however often it is
 /// tried, and nothing that a later decision can see changes. The first pass
 /// writes the read's grant, which is durable before the read is admitted.

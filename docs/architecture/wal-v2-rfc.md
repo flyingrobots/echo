@@ -277,9 +277,11 @@ If the operation is found only in a tail that was set aside, **its outcome is un
 
 The owner also said:
 
-- **The way to ask is a lookup that never decides,** [flyingrobots/echo#1820](https://github.com/flyingrobots/echo/issues/1820). For such an operation it answers `OutcomeUnknown`. It gives the same answer for an operation that was never proposed, so the lookup alone cannot tell the two apart.
+- **The way to ask is a lookup that never decides,** [flyingrobots/echo#1820](https://github.com/flyingrobots/echo/issues/1820).
 - **It can be resumed** if it is established independently that it was never settled.
 - **A new operation is not a retry.** A person may go on with one, under a new identity. The first one may have been settled, so the same effect can happen twice, and the person should understand that.
+
+As that issue describes the lookup, it answers `OutcomeUnknown` for such an operation. It gives the same answer for one that was never proposed, so the lookup alone cannot tell the two apart.
 
 **Readings of this page.** The owner has confirmed none of them:
 
@@ -291,7 +293,7 @@ The owner also said:
 **The price** is more than one save without an answer after an ordinary crash:
 
 - **One torn tail can leave many operations unknown.** With v2 one transaction holds a whole round, for every writer head (section 11). Every operation in it is then uncertain until somebody acts. If the part that survived names only some of them, the store cannot say which others were in the round.
-- **One undecided submission could block every later save.** The file aperture submits the next proposal only after the pending one was decided ([its README](../../crates/echo-file-aperture-runtime/README.md)). It also tries to decide it when it opens, and before it closes a session. If nothing may decide that submission, this rule has to change. How is open (section 11).
+- **One undecided submission could block every later save.** The file aperture submits the next proposal only after the pending one was decided ([its README](../../crates/echo-file-aperture-runtime/README.md)). It also tries to decide it when it opens, and before it closes a session. If nothing may decide that submission, what becomes of later saves is open (section 11).
 
 **What decision 16 does not clearly cover.** Both cases need the loss described in section 9:
 
@@ -439,7 +441,7 @@ The five points that stood here are decisions 12 to 16. These follow from the an
 2. **How the store remembers** the identities of uncertain operations after a copy was deleted, and what it does with a copy in which not every identity can be read.
 3. **How a copy with a new lineage keeps its older records,** which carry the old lineage. Section 7 refuses a record whose lineage differs.
 4. **Does decision 16 cover a submission that survived whole while its tick is gone?** This is a question for the owner. If the frontier went back, deciding it is a second decision of an acknowledged save. Echo cannot tell that from an ordinary crash between the two transactions, so if the answer is yes, every submission that is found without its tick beyond the frontier has to wait as well.
-5. **What happens to later saves while one submission stays undecided.** Today the file aperture submits nothing before the pending submission was decided. With the reading in section 7, one such submission would block every later save.
+5. **What happens to later saves while one submission stays undecided.** Today the file aperture submits nothing before the pending submission was decided. With the reading in section 7, one such submission could block every later save. The other outcome is possible too: the aperture runs the scheduler until it is idle and does not check that everything was decided. If the scheduler merely skipped an uncertain submission, later saves could go on, and a session could close with that submission still undecided.
 6. **Whether the readings in section 7 are right.**
 7. **How an approval is written down and checked.** Decision 12 says who gives it and that it covers one plan. A signed form was considered and not chosen.
 

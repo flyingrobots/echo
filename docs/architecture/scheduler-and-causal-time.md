@@ -272,16 +272,16 @@ The first step changes no format of the log and no rule of a digest. It does cha
 
 Taking the tick out changes the request encoding, the ids that hash it, the receipt references, the operation outcome, the attempt record, the provenance entry, the frontier digest and the reading ABI. Under [One Current Version](../../AGENTS.md#one-current-version) all of them are replaced at once, with new domains, magics and golden vectors. An older log is refused by name and left as it is. The owner's statement of 2026-10-19 that no saved history has to be kept was made before the file aperture wrote logs, so it needs to be confirmed. It is one break if it happens together with WAL v2, and two if it does not.
 
-| Part of the format                                                               | Depends on this design                                                                  |
-| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Record header, trailer, lengths, the frontier file, segments, order of the syncs | No. They can be decided now                                                             |
-| How many tick units a transaction holds                                          | Yes: (d) and [#819](https://github.com/flyingrobots/echo/issues/819) need more than one |
-| Payload of a submission                                                          | Yes: the request holds a basis                                                          |
-| Payload of a tick: receipt reference, provenance entry, operation outcome        | Yes: the tick leaves                                                                    |
-| Payload of an attempt                                                            | Yes: the tick leaves                                                                    |
-| A record of staging                                                              | Yes: it is new                                                                          |
-| Root of the affected frontiers, and through it the commit digest                 | Yes: the runtime state frontier hashes the tick                                         |
-| A checkpoint, when there is one                                                  | No: without turns it carries no state of the policy                                     |
+| Part of the format                                                               | Depends on this design                                                                                               |
+| -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Record header, trailer, lengths, the frontier file, segments, order of the syncs | No. They can be decided now                                                                                          |
+| How many tick units a transaction holds                                          | Yes: (d) and [#819](https://github.com/flyingrobots/echo/issues/819) need more than one                              |
+| Payload of a submission                                                          | Yes: the request holds a basis                                                                                       |
+| Payload of a tick: receipt reference, provenance entry, operation outcome        | Yes: the tick leaves                                                                                                 |
+| Payload of an attempt                                                            | Yes: the tick leaves                                                                                                 |
+| A record of staging                                                              | Yes: it is new                                                                                                       |
+| Root of the affected frontiers, and through it the commit digest                 | Yes: the runtime state frontier hashes the tick                                                                      |
+| A checkpoint, when there is one                                                  | Yes: it has to keep staged work that is still undecided, if it replaces the log that recorded it. It carries no turn |
 
 **The answer to decision 7** follows from this. Passes that record nothing are not written. In the first step the tick is defined so that they do not count, and says so. With WAL v2 nothing causal reads a tick any more.
 

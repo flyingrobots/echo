@@ -73,7 +73,7 @@ After a close, an operation the log holds still gets its first receipt. One it d
 
 **A refusal is submitted too.** For a site that is not bound, or a token of no read of the site this aperture knows, there is no basis to submit. The request then states that there is none, and the runtime refuses it at admission. So the log holds the refusal with the refused bytes, at most `MAX_CONTENT_BYTES` of them, and the operation gets the same receipt after a restart. The worldline does not advance.
 
-When a Tick fails, its proposal stays in the log undecided. The next proposal is submitted only after that one is decided. While that fails too, nothing is submitted. The answer is `InfrastructureFailure` for an operation that was never sent, and `OutcomeUnknown` for one whose own submission failed before, because that one may be in the log.
+When the Tick of an earlier proposal failed, or a host stopped before it, that proposal is in the log undecided. Opening the aperture decides it before anybody reads or proposes, so no other proposal shares its Tick.
 
 | What the runtime did                                   | The answer                                                                                   |
 | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
@@ -87,11 +87,32 @@ When a Tick fails, its proposal stays in the log undecided. The next proposal is
 
 These proposals are answered and not submitted: one in another contract version, one without authority or in a session of another, one with content above `MAX_CONTENT_BYTES`, one that acknowledges what was not decided, one in a session that was never issued or never confirmed, one under an operation ID the log holds with other input, one past the window, and a new one in a session that is closed or of another store.
 
+## When the log fails
+
+A write to the log can fail so that nobody here knows whether the log has the record. The aperture then uses the log no more, and says only what stays true whatever the next host finds. The host has to open it again. That is so after a failed proposal and a failed Tick, whatever failed, and after a change to a session that may be in the log. It stays so when the log can be read or written again, because the runtime does not go back for a record it lost sight of. A Tick with nothing to decide succeeds then, so its success would prove nothing.
+
+| What is asked                            | Until the aperture is opened again                                                                     |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| The proposal that failed                 | `IndeterminateSettlement` at first. Then the same if this aperture holds it, and else `OutcomeUnknown` |
+| An operation that was decided before     | Its receipt                                                                                            |
+| Any other operation                      | `OutcomeUnknown`                                                                                       |
+| A proposal without authority             | `Denied`                                                                                               |
+| Opening, confirming or closing a session | `NotRecorded`                                                                                          |
+| `live_sessions`                          | `SessionsUnavailable`                                                                                  |
+| The content of a site                    | `StorageFailed`. The log can hold a later content than the one in memory                               |
+
+One call can also end in `InfrastructureFailure`: it was the first to notice, when it had to decide an earlier proposal, and nothing was sent for its own.
+
+If the whole record survived, the next host gives the decision in it, or decides the operation when it opens. If nothing of the record survived, the caller sends the operation again, and it is decided then. If a part survived, the next host is wrong today: see the known gap under [What is missing](#what-is-missing). A token from before the restart is known once the site is read again. Confirming and closing again is safe. A session whose opening was not recorded is unconfirmed or was never issued.
+
+A creation that fails before its last step leaves a directory that is `CreationUnfinished`. When only the last sync fails, the directory opens as a whole aperture. No save can be in it yet, so nothing is lost if a power loss makes it unfinished again.
+
 ## What is missing
 
 The tasks are part of flyingrobots/echo#1752.
 
 - **Authority to read.** A read asks for none, flyingrobots/echo#1798. So any caller that holds the aperture can still learn from a read whether a site is bound. The four shared cases about it are skipped here, and `tests/conformance_tests.rs` names them.
 - **Ending a binding.** Nothing here ends one.
-- **After a storage failure** an operation that this host no longer shows can be in the log. When the log cannot be read, an operation this host holds gets its receipt, and any other is `OutcomeUnknown`. A failed sync is not tested here yet, flyingrobots/echo#1797. A change to a session that failed is `NotRecorded`, whether or not a later opening finds it.
+- **Known gap: an unfinished piece of the log is ignored.** A crash or a failed write can leave a part of a record at the end of the log. Recovery moves it to `log/removed` and tells nobody what is in it. The owner's rule is that an operation found only there stays uncertain, so `OutcomeUnknown`, unless its settlement or the absence of one is independently established. This binding does otherwise in two cases. An operation in an unfinished submission is decided as a new one when it is sent again. An operation whose submission is whole and whose decision is an unfinished piece is decided again when the aperture opens, and under another grant it can be decided otherwise. The tests named `known_defect_*` in `src/aperture/failed_sync_tests.rs` show both. A separate task corrects this.
+- **A failed sync the next host cannot see.** After a failed sync some filesystems still show the bytes, and the next sync of the file succeeds without writing them. The next host can then decide on a record that a later power loss takes away. Echo's log has no answer to that yet. [The design of its next version](../../docs/architecture/wal-v2-rfc.md) covers it.
 - **Tokens grow.** Each read at a new coordinate keeps a token for as long as the aperture is open.

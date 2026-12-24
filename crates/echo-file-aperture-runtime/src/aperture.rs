@@ -3,7 +3,7 @@
 
 //! The contract's reads and proposals, answered from the runtime.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -20,6 +20,7 @@ use echo_file_aperture::{
 use warp_core::{EchoOperationEvaluationBasisV1, Hash};
 
 use crate::directory::{self, Creation};
+use crate::disk::Disk;
 use crate::genesis::{FileGenesis, FileGenesisId};
 use crate::names::{authority_grant, operation_key, request_digest, revision, Point};
 use crate::runtime::{
@@ -50,6 +51,14 @@ struct Origin {
 /// It does not remember them across a restart. A token from before one is
 /// answered as an unknown basis until the site is read again at the same
 /// coordinate, which issues the same token.
+///
+/// When the log fails to take a proposal or a Tick, nobody here knows whether
+/// it has the record. From then on the aperture answers for the operations it
+/// holds, calls every other one unknown, and neither reads nor changes
+/// anything, until the host opens it again.
+///
+/// Known gap: of a record that is only partly in the log, the next host learns
+/// nothing, and decides its operation as if it were new. The README says more.
 pub struct RuntimeFileAperture {
     runtime: Runtime,
     genesis: FileGenesisId,
@@ -60,8 +69,6 @@ pub struct RuntimeFileAperture {
     declared: BTreeMap<FileSiteId, Bound>,
     origins: BTreeMap<FileBasisToken, Origin>,
     sessions: Sessions,
-    /// The operations whose submission failed and may be in the log.
-    unsure: BTreeSet<Hash>,
 }
 
 impl fmt::Debug for RuntimeFileAperture {
@@ -101,9 +108,25 @@ impl RuntimeFileAperture {
         granted: FileCapabilityRef,
         limits: FileSessionLimits,
     ) -> Result<Self, OpenError> {
-        let creation = Creation::start(directory, genesis, store)?;
+        Self::create_on(&Disk::default(), directory, genesis, store, granted, limits)
+    }
+
+    fn create_on(
+        disk: &Disk,
+        directory: &Path,
+        genesis: &FileGenesis,
+        store: FileApertureIncarnation,
+        granted: FileCapabilityRef,
+        limits: FileSessionLimits,
+    ) -> Result<Self, OpenError> {
+        let creation = Creation::start(disk, directory, genesis, store)?;
         let sessions = Sessions::new(store, granted, limits);
-        let aperture = Self::start(genesis, granted, sessions, Log::New(&creation.log()))?;
+        let aperture = Self::start(
+            genesis,
+            granted,
+            sessions,
+            Log::New((disk.log)(&creation.log())),
+        )?;
         creation.finish()?;
         Ok(aperture)
     }
@@ -113,7 +136,8 @@ impl RuntimeFileAperture {
     ///
     /// A proposal the log holds without a decision is decided here, under
     /// `granted`, before anybody reads or proposes. So no later proposal
-    /// shares its Tick. Under another capability than the one it was made
+    /// shares its Tick. Known gap: that is also done when the log had an
+    /// unfinished decision of it, which should leave its outcome unknown. Under another capability than the one it was made
     /// with, it is denied, and stays denied.
     ///
     /// `granted` and `limits` are not stored. The host names them each time.
@@ -130,9 +154,19 @@ impl RuntimeFileAperture {
         granted: FileCapabilityRef,
         limits: FileSessionLimits,
     ) -> Result<Self, OpenError> {
-        let (genesis, store, log) = directory::read(directory)?;
+        Self::open_on(&Disk::default(), directory, granted, limits)
+    }
+
+    fn open_on(
+        disk: &Disk,
+        directory: &Path,
+        granted: FileCapabilityRef,
+        limits: FileSessionLimits,
+    ) -> Result<Self, OpenError> {
+        let (genesis, store, log) = directory::read(disk, directory)?;
         let sessions = Sessions::new(store, granted, limits);
-        let mut aperture = Self::start(&genesis, granted, sessions, Log::Existing(&log))?;
+        let mut aperture =
+            Self::start(&genesis, granted, sessions, Log::Existing((disk.log)(&log)))?;
         aperture
             .runtime
             .settle_undecided()
@@ -161,7 +195,7 @@ impl RuntimeFileAperture {
         genesis: &FileGenesis,
         granted: FileCapabilityRef,
         sessions: Sessions,
-        log: Log<'_>,
+        log: Log,
     ) -> Result<Self, OpenError> {
         let runtime = Runtime::start(genesis, granted, log)?;
         let bindings: BTreeMap<_, _> = genesis
@@ -182,7 +216,6 @@ impl RuntimeFileAperture {
             bindings,
             origins: BTreeMap::new(),
             sessions,
-            unsure: BTreeSet::new(),
         })
     }
 
@@ -273,7 +306,8 @@ impl RuntimeFileAperture {
     ///
     /// Returns [`FileReadError::Unresolved`] for a site no file has, and
     /// [`FileReadError::StorageFailed`] when the runtime cannot show the
-    /// content.
+    /// content, and for every site after the log failed. What is in memory can
+    /// then be older than what the next host finds.
     pub fn projection(
         &mut self,
         site_id: FileSiteId,
@@ -307,8 +341,7 @@ impl RuntimeFileAperture {
     /// Then the session is looked up in the log, and what the proposal
     /// acknowledges in it is checked and taken.
     ///
-    /// Otherwise it submits the proposal and runs one Tick. When an earlier
-    /// Tick failed, it first decides the proposal of that one. A proposal for
+    /// Otherwise it submits the proposal and runs one Tick. A proposal for
     /// a site or on a token this aperture does not know is submitted too, for
     /// the runtime to obstruct. An operation the log holds is not submitted
     /// again. It gets the decision it first got.
@@ -325,8 +358,8 @@ impl RuntimeFileAperture {
     ///   input. Nothing is submitted.
     /// - [`FileProposalError::OutcomeUnknown`] in a session of another store,
     ///   for an operation the log does not hold in a session that is closed,
-    ///   and for one this host does not hold when the log cannot be read or
-    ///   an earlier submission of it failed. One it holds gets its receipt.
+    ///   and for one this host does not hold after the log failed or while it
+    ///   cannot be read. One it holds gets its receipt.
     /// - [`FileProposalError::WindowFull`] for a new operation that is too far
     ///   past the last one the caller acknowledged since the aperture was
     ///   opened.
@@ -368,8 +401,9 @@ impl RuntimeFileAperture {
         let unknown = FileProposalError::OutcomeUnknown { operation_id };
         let occurrence = (operation_key(operation_id), request_digest(proposal));
         let Ok(standing) = self.sessions.standing(&self.runtime, session) else {
-            // The log cannot be read. What this host holds of the operation is
-            // still true. It proves nothing of one that it does not hold.
+            // The log failed or cannot be read. What this host holds of the
+            // operation is still true. It proves nothing of one that it does
+            // not hold.
             let submission = self.recorded(operation_id, occurrence)?.ok_or(unknown)?;
             return self.settle(proposal, submission);
         };
@@ -402,22 +436,12 @@ impl RuntimeFileAperture {
             if number.get() > last {
                 return Err(FileProposalError::WindowFull { operation_id, last });
             }
-            // An earlier proposal can be in the log undecided, when its Tick
-            // failed. This one is not submitted before that one is decided.
-            if let Err(detail) = self.runtime.settle_undecided() {
-                // Nothing was sent for this proposal now. It may have been
-                // before.
-                let sent = self.unsure.contains(&occurrence.0);
-                return Err(if sent {
-                    unknown
-                } else {
-                    infrastructure(detail)
-                });
-            }
-            self.unsure.insert(occurrence.0);
-            let submission = self.submit(proposal, occurrence).map_err(indeterminate)?;
-            self.unsure.remove(&occurrence.0);
-            submission
+            // An earlier proposal can be in the log undecided. This one is not
+            // submitted before that one is decided.
+            // The log was in order and did not hold this one, so nothing
+            // was sent for it before either.
+            self.runtime.settle_undecided().map_err(infrastructure)?;
+            self.submit(proposal, occurrence).map_err(indeterminate)?
         };
         self.settle(proposal, submission)
     }
@@ -725,5 +749,7 @@ fn indeterminate(detail: Failure) -> FileProposalError {
     FileProposalError::IndeterminateSettlement { detail }
 }
 
+#[cfg(test)]
+mod failed_sync_tests;
 #[cfg(test)]
 mod shared_tick_tests;

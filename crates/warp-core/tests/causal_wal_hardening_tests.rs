@@ -1616,8 +1616,8 @@ fn fixed_seed_filesystem_writer_epoch_chain_survives_bounded_reopens() {
     for ordinal in 0..EPOCH_COUNT {
         let mut store = must_ok(FilesystemWalStore::open(&root, WalSegmentId::from_raw(1)));
         let label = format!("fixed-seed-{ordinal:02}");
-        let request =
-            writer_epoch_request_for(&label, Lsn::from_raw(ordinal), previous_epoch_id, None);
+        // No epoch commits anything, so each one starts where the log does.
+        let request = writer_epoch_request_for(&label, Lsn::from_raw(0), previous_epoch_id, None);
         let epoch = must_ok(store.acquire_writer_epoch(request));
         must_ok(store.close_epoch(epoch.epoch_id));
         previous_epoch_id = Some(epoch.epoch_id);

@@ -292,6 +292,21 @@ Duplicate identities, stale or missing predecessor links, reused fencing
 evidence, LSN regression, corrupted ledgers, and commits without their epoch
 ledger fail closed before append.
 
+The ledger is a file of its own, so it can show that the log lost committed history. Every opening and recovery of a filesystem log, also a read-only one, compares the ledger as it is stored with the log, before anything is written and before the ledger is brought up to the log. The log is refused in three cases, and the log and the ledger stay as they were:
+
+- It ends before the last commit that the ledger records for an epoch: `WalStoreError::LogEndsBeforeRecordedCommit`.
+- It holds another commit at that position: `WalStoreError::LogHoldsAnotherCommit`.
+- It ends before the start of the newest epoch: `WalStoreError::LogEndsBeforeEpochStart`. An epoch starts right behind the last commit that its opening found. The start is compared only when the ledger records no end for that epoch or for the one before it. A recorded end already shows the loss, and the first epoch of a log found no commit. Behind an epoch that committed nothing only this position is compared and no digest, so other history of the same length is not noticed there.
+
+The first and the third error name both positions. The ledger does not show a loss behind the start of the newest epoch, because it is not written at a commit. If nobody has opened the log since, such a loss goes unnoticed when the log ends at the end of a transaction. [flyingrobots/echo#1789](https://github.com/flyingrobots/echo/issues/1789) covers that.
+
+A log that reaches further than the ledger opens. The commits that a ledger knows were synced before it was written, so a crash that loses only an unsynced end does not lead to a refusal. Two stores are refused although nobody lost an acknowledged save:
+
+- The sync of a commit failed, a later sync reported success without writing it, and a power loss then removed it. The ledger names that commit, and Echo cannot tell this from a real loss.
+- Earlier versions of `acquire_writer_epoch` accepted a start behind the end of the log. If such an epoch follows one that committed nothing, and its own end is not in the ledger, its ledger looks like that of a log which lost its end. The error says so. The runtime of Echo never asked for such a start. An epoch that follows another is refused now if it would start there, with `WalStoreError::WriterEpochStartsBehindLogEnd`.
+
+If such an epoch committed nothing and follows one whose end is in the ledger, the store opens and can be read, but it takes no writer any more. `acquire_fresh_writer_epoch` continues at the wrong start and refuses it with `WalStoreError::WriterEpochStartsBehindLogEnd`, and an earlier start is refused because epochs do not go back. Before, such a store took a writer, and the next save was acknowledged behind a gap and could not be read again. Only a direct caller of the store can have made it.
+
 The store's internal lease guard explicitly attempts to unlock before its file
 descriptor closes, both when the store drops and when `close_epoch` releases
 the guard after persisting the closed epoch. This avoids extending that owner's

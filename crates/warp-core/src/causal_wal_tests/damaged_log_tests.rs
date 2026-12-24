@@ -62,7 +62,7 @@ fn flipped(bytes: &[u8], at: usize, bit: usize) -> Vec<u8> {
 }
 
 /// Every file and directory below `directory`, with what each file holds.
-fn contents(directory: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+pub(super) fn contents(directory: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     let mut found = BTreeMap::new();
     for entry in must_ok(fs::read_dir(directory)) {
         let path = must_ok(entry).path();
@@ -80,7 +80,7 @@ fn contents(directory: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 /// A directory of this test's own. Several tests build the same log, and each
 /// can run in a process of its own, where the counter behind the shared helper
 /// starts again. So the name of the test is part of the directory's name.
-fn temp_wal_dir(label: &str) -> PathBuf {
+pub(super) fn temp_wal_dir(label: &str) -> PathBuf {
     let thread = std::thread::current();
     let test = must_some(thread.name().and_then(|name| name.rsplit("::").next()));
     super::temp_wal_dir(&format!("{test}-{label}"))
@@ -96,11 +96,11 @@ fn log_of(label: &str, segments: &[&[u8]]) -> PathBuf {
     root
 }
 
-fn put_segment(root: &Path, segment: WalSegmentId, bytes: &[u8]) {
+pub(super) fn put_segment(root: &Path, segment: WalSegmentId, bytes: &[u8]) {
     must_ok(fs::write(canonical_segment_path(root, segment), bytes));
 }
 
-fn segment_bytes(root: &Path, segment: WalSegmentId) -> Vec<u8> {
+pub(super) fn segment_bytes(root: &Path, segment: WalSegmentId) -> Vec<u8> {
     must_ok(fs::read(canonical_segment_path(root, segment)))
 }
 
@@ -1642,15 +1642,20 @@ fn segments_outside_the_log_directory_are_refused() {
     assert_eq!(segment_bytes(&root, FIRST), segment);
 }
 
-/// A save behind `Lsn` 1 by the writer of `epoch`.
-fn save_in_epoch(epoch: WriterEpochId, segment: WalSegmentId) -> WalCommittedTransaction {
+/// A save of two records from `first_lsn` on, by the writer of `epoch`.
+pub(super) fn save_in_epoch(
+    epoch: WriterEpochId,
+    segment: WalSegmentId,
+    first_lsn: Lsn,
+    label: &str,
+) -> WalCommittedTransaction {
     let builder = WalTransactionBuilder::new(
         epoch,
         segment,
-        transaction_id("tx:submission:other"),
+        transaction_id(&format!("tx:submission:{label}")),
         WalTransactionKind::SubmissionIntake,
         WalAppendAuthority::SubmissionIntake,
-        Lsn::from_raw(2),
+        first_lsn,
         digest("previous-frame"),
         digest("previous-commit"),
         WalDurabilityMode::Buffered,
@@ -1662,11 +1667,11 @@ fn save_in_epoch(epoch: WriterEpochId, segment: WalSegmentId) -> WalCommittedTra
     );
     must_ok(build_submission_acceptance_transaction(
         builder,
-        submission_acceptance("other"),
+        submission_acceptance(label),
         vec![frontier(
             AffectedFrontierKind::SubmissionQueue,
-            "queue:other:before",
-            "queue:other:after",
+            &format!("queue:{label}:before"),
+            &format!("queue:{label}:after"),
         )],
     ))
 }
@@ -1703,7 +1708,7 @@ fn a_recovery_does_not_change_a_segment_after_another_lease_was_taken() {
                 must_ok(other.acquire_writer_lease());
                 must_ok(must_ok(other.held_writer_lease()).recover_writable());
                 let epoch = must_ok(other.acquire_fresh_writer_epoch(Lsn::from_raw(2)));
-                let transaction = save_in_epoch(epoch.epoch_id, last);
+                let transaction = save_in_epoch(epoch.epoch_id, last, Lsn::from_raw(2), "other");
                 must_ok(other.append_transaction(transaction));
             }
         });

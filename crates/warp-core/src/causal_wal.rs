@@ -894,6 +894,30 @@ struct WriterEpochLedger {
     epoch_closures: BTreeMap<WriterEpochId, WriterEpochClosure>,
 }
 
+impl WriterEpochLedger {
+    fn records_end_of(&self, epoch_id: WriterEpochId) -> bool {
+        self.epoch_closures
+            .get(&epoch_id)
+            .is_some_and(|closure| closure.final_lsn.is_some())
+    }
+
+    /// The start of the newest epoch, if nothing else in the ledger says where
+    /// the history before that epoch ended.
+    ///
+    /// An epoch starts right behind the last commit that its opening found.
+    /// The first epoch of a log found none. A recorded end says more than a
+    /// start, which could be wrong.
+    fn start_that_shows_the_end(&self) -> Option<Lsn> {
+        let newest = self
+            .active_epoch
+            .as_ref()
+            .or_else(|| self.closed_epochs.last())?;
+        let previous = newest.previous_epoch_id?;
+        let end_is_recorded = self.records_end_of(newest.epoch_id) || self.records_end_of(previous);
+        (!end_is_recorded).then_some(newest.started_at_lsn)
+    }
+}
+
 /// Canonical WAL record payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WalRecordPayload {
@@ -1496,6 +1520,12 @@ impl WalTransactionBuilder {
 /// WAL storage port.
 pub trait WalStorePort {
     /// Acquires a writer epoch.
+    ///
+    /// An epoch that follows another starts at the position behind the last
+    /// commit in the log. [`FilesystemWalStore`] refuses a later start with
+    /// [`WalStoreError::WriterEpochStartsBehindLogEnd`], because its ledger
+    /// would look like that of a log which lost its end. The first epoch of a
+    /// log may state any start.
     fn acquire_writer_epoch(
         &mut self,
         request: WriterEpochRequest,
@@ -6086,6 +6116,12 @@ impl FilesystemWalStore {
     /// live writer retains the lease and prevents takeover.
     /// Uncommitted or torn tails require writable recovery before takeover.
     /// An empty predecessor leaves its starting LSN unused.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WalStoreError::WriterEpochStartsBehindLogEnd`] if
+    /// `minimum_started_at_lsn` lies behind the end of the log and the log had
+    /// an epoch before. The ledger is unchanged then.
     pub fn acquire_fresh_writer_epoch(
         &mut self,
         minimum_started_at_lsn: Lsn,
@@ -6116,6 +6152,33 @@ impl FilesystemWalStore {
             return Err(WalStoreError::SegmentHasUncommittedTail(self.segment_id));
         }
 
+        // The start is judged before the predecessor is closed, so a refusal
+        // leaves the ledger as it was.
+        let newest = self
+            .active_epoch
+            .as_ref()
+            .or_else(|| self.closed_epochs.last());
+        let required_started_at_lsn = match newest {
+            Some(epoch) => match self
+                .epoch_closures
+                .get(&epoch.epoch_id)
+                .and_then(|closure| closure.final_lsn)
+            {
+                Some(final_lsn) => final_lsn
+                    .checked_next()
+                    .ok_or(WalStoreError::WriterEpochChainGap)?,
+                None => epoch.started_at_lsn,
+            },
+            None => minimum_started_at_lsn,
+        };
+        let started_at_lsn = minimum_started_at_lsn.max(required_started_at_lsn);
+        ensure_log_can_continue_at(&self.log, started_at_lsn)?;
+        ensure_epoch_starts_in_log(
+            newest.map(|epoch| epoch.epoch_id),
+            started_at_lsn,
+            recovery.last_committed_lsn(),
+        )?;
+
         if self.active_epoch.is_some() {
             let previous_ledger = self.writer_epoch_ledger();
             let recovered_active_epoch = self
@@ -6139,18 +6202,10 @@ impl FilesystemWalStore {
             .and_then(|epoch| self.epoch_closures.get(&epoch.epoch_id))
             .copied()
             .unwrap_or_default();
-        let required_started_at_lsn = match previous_closure.final_lsn {
-            Some(final_lsn) => final_lsn
-                .checked_next()
-                .ok_or(WalStoreError::WriterEpochChainGap)?,
-            None => previous_epoch.map_or(minimum_started_at_lsn, |epoch| epoch.started_at_lsn),
-        };
-        let started_at_lsn = minimum_started_at_lsn.max(required_started_at_lsn);
         let ordinal = u64::try_from(self.closed_epochs.len())
             .map_err(|_| WalStoreError::WriterEpochChainGap)?
             .checked_add(1)
             .ok_or(WalStoreError::WriterEpochChainGap)?;
-        ensure_log_can_continue_at(&self.log, started_at_lsn)?;
         let previous_epoch_final_commit_digest = previous_closure.final_commit_digest;
         let epoch_id = WriterEpochId::from_hash(derive_filesystem_writer_epoch_evidence(
             "epoch",
@@ -6641,6 +6696,11 @@ impl WalStorePort for FilesystemWalStore {
             &self.epoch_closures,
             request,
         )?;
+        ensure_epoch_starts_in_log(
+            epoch.previous_epoch_id,
+            epoch.started_at_lsn,
+            last_committed_lsn(&read_filesystem_segments(&self.log)?.1),
+        )?;
         self.active_epoch = Some(epoch.clone());
         if let Err(error) = self.persist_writer_epoch_ledger(writer_lock.as_ref()) {
             self.active_epoch = None;
@@ -6911,7 +6971,7 @@ impl FilesystemWriterLease {
         let log = LogDirectory::open(root.as_ref())
             .map_err(WalStoreError::from)?
             .ok_or_else(|| WalStoreError::Io("there is no WAL directory".to_owned()))?;
-        read_filesystem_segments(&log)?;
+        read_log(&log)?;
         Ok(acquire_writer_epoch_lock(&Arc::new(log))?)
     }
 
@@ -7003,9 +7063,8 @@ fn recover_filesystem_segments(
     } else {
         RecoveryAccessMode::ReadOnly
     };
-    let (frames, commits, torn_tail) = read_filesystem_segments(log)?;
     // Opening a store makes its segment, and no recovery removes it. Without
-    // it, what was read is not the whole log and may look like an empty one.
+    // it, what is there is not the whole log and may look like an empty one.
     if let Some(active) = active {
         if !log
             .exists(&canonical_segment_relative_path(active))
@@ -7014,6 +7073,12 @@ fn recover_filesystem_segments(
             return Err(WalStoreError::SegmentMissing(active).into());
         }
     }
+    let LogScan {
+        frames,
+        commits,
+        torn_tail,
+        ..
+    } = read_log(log)?;
     decoded(frames.len() as u64);
     let mut report = recover_from_frames_and_commits(&frames, &commits, mode)?;
     if torn_tail && matches!(report.tail_posture, RecoveryTailPosture::Clean) {
@@ -7123,11 +7188,16 @@ pub fn validate_filesystem_manifest(
     let log = LogDirectory::open(root.as_ref())?.ok_or(WalStoreError::MissingManifest)?;
     let manifest = read_manifest(&log)?.ok_or(WalStoreError::MissingManifest)?;
     let segment_count = len_u64(segment_paths(&log)?.len());
-    let (frames, commits, torn_tail) = read_filesystem_segments(&log)?;
+    let LogScan {
+        frames,
+        commits,
+        torn_tail,
+        ..
+    } = read_log(&log)?;
     if torn_tail {
         return Err(WalStoreError::ManifestCannotValidateUncommittedTail);
     }
-    let last_committed_lsn = commits.iter().map(|commit| commit.last_lsn).max();
+    let last_committed_lsn = last_committed_lsn(&commits);
     if frames
         .iter()
         .any(|frame| last_committed_lsn.is_none_or(|lsn| frame.header.lsn > lsn))
@@ -8669,6 +8739,124 @@ fn visit_filesystem_segments(
     Ok(())
 }
 
+/// The records of a log, and its writer epoch ledger as it is stored.
+struct LogScan {
+    ledger: WriterEpochLedger,
+    frames: Vec<WalFrame>,
+    commits: Vec<WalTransactionCommit>,
+    torn_tail: bool,
+}
+
+/// Reads a log and its ledger, and refuses a log that lost committed history
+/// which the ledger shows. Changes nothing.
+///
+/// The ledger is read first. A writer beside this reader makes the log longer
+/// before it writes a ledger that knows the new commits.
+fn read_log(log: &LogDirectory) -> Result<LogScan, WalStoreError> {
+    read_log_in_steps(log, || ())
+}
+
+/// [`read_log`], calling `between` after the ledger and before the log.
+fn read_log_in_steps(log: &LogDirectory, between: impl FnOnce()) -> Result<LogScan, WalStoreError> {
+    let ledger = read_writer_epoch_ledger(log)?;
+    between();
+    let (frames, commits, torn_tail) = read_filesystem_segments(log)?;
+    ensure_log_reaches_ledger(&ledger, &commits)?;
+    Ok(LogScan {
+        ledger,
+        frames,
+        commits,
+        torn_tail,
+    })
+}
+
+/// [`read_log`], running `step` between its two readings. Returns the number
+/// of commits it read.
+#[cfg(test)]
+pub(crate) fn read_log_with_step_for_test(
+    root: &Path,
+    step: impl FnOnce(),
+) -> Result<usize, WalStoreError> {
+    let log = LogDirectory::open(root)?.ok_or(WalStoreError::NoActiveWriterEpoch)?;
+    read_log_in_steps(&log, step).map(|scan| scan.commits.len())
+}
+
+/// Refuses a log that lacks a commit the stored ledger knows.
+///
+/// This compares what the ledger itself says, so it comes before the ledger is
+/// brought up to the log. Every ledger is written after a sync of the commits
+/// that it knows. So a crash leaves such a log only if that sync reported a
+/// success it did not have. A loss behind the start of the newest epoch does not
+/// show in the ledger.
+fn ensure_log_reaches_ledger(
+    ledger: &WriterEpochLedger,
+    commits: &[WalTransactionCommit],
+) -> Result<(), WalStoreError> {
+    let last_committed = last_committed_lsn(commits);
+    for closure in ledger.epoch_closures.values() {
+        let (Some(lsn), Some(recorded)) = (closure.final_lsn, closure.final_commit_digest) else {
+            continue;
+        };
+        if last_committed.is_none_or(|last| last < lsn) {
+            return Err(WalStoreError::LogEndsBeforeRecordedCommit {
+                recorded: lsn,
+                last_committed,
+            });
+        }
+        let found = commits
+            .iter()
+            .find(|commit| commit.last_lsn == lsn)
+            .map(|commit| commit.commit_digest);
+        if found != Some(recorded) {
+            return Err(WalStoreError::LogHoldsAnotherCommit {
+                lsn,
+                recorded,
+                found,
+            });
+        }
+    }
+    if let Some(started_at) = ledger.start_that_shows_the_end() {
+        if started_at > log_end(last_committed)? {
+            return Err(WalStoreError::LogEndsBeforeEpochStart {
+                started_at,
+                last_committed,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn last_committed_lsn(commits: &[WalTransactionCommit]) -> Option<Lsn> {
+    commits.iter().map(|commit| commit.last_lsn).max()
+}
+
+/// The position behind the last commit.
+fn log_end(last_committed: Option<Lsn>) -> Result<Lsn, WalStoreError> {
+    last_committed.map_or(Ok(Lsn::from_raw(0)), |last| {
+        last.checked_next()
+            .ok_or(WalStoreError::WriterEpochChainGap)
+    })
+}
+
+/// Refuses an epoch that follows another and starts behind the end of the log.
+///
+/// The next opening could not tell its ledger from that of a log which lost
+/// its end, see [`ensure_log_reaches_ledger`].
+fn ensure_epoch_starts_in_log(
+    previous: Option<WriterEpochId>,
+    started_at: Lsn,
+    last_committed: Option<Lsn>,
+) -> Result<(), WalStoreError> {
+    let log_end = log_end(last_committed)?;
+    if previous.is_some() && started_at > log_end {
+        return Err(WalStoreError::WriterEpochStartsBehindLogEnd {
+            started_at,
+            log_end,
+        });
+    }
+    Ok(())
+}
+
 fn read_segment_file(log: &LogDirectory, path: &Path) -> Result<SegmentScan, WalStoreError> {
     scan_segment(parse_segment_id(path)?, &log.read(path)?)
 }
@@ -8719,7 +8907,7 @@ fn ensure_segment_has_no_uncommitted_tail(
     segment_id: WalSegmentId,
 ) -> Result<(), WalStoreError> {
     let scan = read_segment_file(log, &canonical_segment_relative_path(segment_id))?;
-    let last_committed_lsn = scan.commits.iter().map(|commit| commit.last_lsn).max();
+    let last_committed_lsn = last_committed_lsn(&scan.commits);
     if scan.torn_at.is_some()
         || scan
             .frames
@@ -9413,16 +9601,41 @@ fn write_writer_epoch_ledger_atomic(
     )
 }
 
+/// Gives the newest epoch in the ledger of the log at `root` another start, as
+/// a caller could before such a start was refused.
+#[cfg(test)]
+pub(crate) fn set_newest_epoch_start_for_test(
+    root: &Path,
+    started_at_lsn: Lsn,
+) -> Result<(), WalStoreError> {
+    let log = LogDirectory::open(root)?.ok_or(WalStoreError::NoActiveWriterEpoch)?;
+    let lease = acquire_writer_epoch_lock(&Arc::new(log))?;
+    let mut ledger = read_writer_epoch_ledger(&lease.log)?;
+    let epoch = ledger
+        .active_epoch
+        .as_mut()
+        .or_else(|| ledger.closed_epochs.last_mut())
+        .ok_or(WalStoreError::NoActiveWriterEpoch)?;
+    epoch.started_at_lsn = started_at_lsn;
+    write_writer_epoch_ledger_atomic(
+        &lease,
+        ledger.active_epoch.as_ref(),
+        &ledger.closed_epochs,
+        &ledger.epoch_closures,
+    )
+}
+
 /// Reads the writer epoch ledger and brings it up to the commits in the log.
 ///
-/// The whole log is read and judged first, and nothing is written here. A
-/// check of what the ledger says against what the log holds belongs before
-/// the reconciliation, which replaces the ledger's own view.
+/// The whole log is read and judged first, and nothing is written here.
 fn read_reconciled_writer_epoch_ledger(
     log: &LogDirectory,
 ) -> Result<WriterEpochLedger, WalStoreError> {
-    let mut ledger = read_writer_epoch_ledger(log)?;
-    let commits = read_filesystem_segments(log)?.1;
+    let LogScan {
+        mut ledger,
+        commits,
+        ..
+    } = read_log(log)?;
     reconcile_writer_epoch_closures(&mut ledger, &commits)?;
     Ok(ledger)
 }
@@ -10998,6 +11211,14 @@ pub enum WalValidationError {
     FrontierTransitionKindMismatch,
 }
 
+/// Says where the committed part of a log ends, for an error.
+fn last_commit_text(last_committed: Option<Lsn>) -> String {
+    last_committed.map_or_else(
+        || "holds no commit".to_owned(),
+        |lsn| format!("holds its last commit at LSN {}", lsn.as_u64()),
+    )
+}
+
 /// WAL store errors.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum WalStoreError {
@@ -11059,6 +11280,59 @@ pub enum WalStoreError {
         offset: u64,
         /// What contradicts an intact or a torn record.
         damage: WalSegmentDamage,
+    },
+    /// The writer epoch ledger records a commit that the log does not reach, so
+    /// committed history is missing from the log.
+    #[error(
+        "the writer epoch ledger records a commit that ends at LSN {}, and the WAL {}: committed history is missing",
+        .recorded.as_u64(),
+        last_commit_text(*.last_committed)
+    )]
+    LogEndsBeforeRecordedCommit {
+        /// Last LSN of the commit that the ledger records.
+        recorded: Lsn,
+        /// Last LSN that the log holds a commit for.
+        last_committed: Option<Lsn>,
+    },
+    /// The log reaches a commit that the writer epoch ledger records, and does
+    /// not hold that commit.
+    #[error(
+        "the writer epoch ledger records another commit at LSN {} than the WAL holds",
+        .lsn.as_u64()
+    )]
+    LogHoldsAnotherCommit {
+        /// Last LSN of the commit that the ledger records.
+        lsn: Lsn,
+        /// Digest of the commit that the ledger records.
+        recorded: Hash,
+        /// Digest of the commit that ends there in the log, if one does.
+        found: Option<Hash>,
+    },
+    /// The log ends before the start of the newest writer epoch, and the
+    /// ledger does not record where the history before that epoch ended.
+    #[error(
+        "the newest writer epoch started at LSN {}, and the WAL {}: either committed history is missing, or the epoch was admitted with a wrong start",
+        .started_at.as_u64(),
+        last_commit_text(*.last_committed)
+    )]
+    LogEndsBeforeEpochStart {
+        /// Start of the newest epoch in the ledger.
+        started_at: Lsn,
+        /// Last LSN that the log holds a commit for.
+        last_committed: Option<Lsn>,
+    },
+    /// A writer epoch that follows another asked to start behind the end of
+    /// the log.
+    #[error(
+        "a writer epoch cannot start at LSN {}: the committed log goes on at LSN {}",
+        .started_at.as_u64(),
+        .log_end.as_u64()
+    )]
+    WriterEpochStartsBehindLogEnd {
+        /// The start that was asked for.
+        started_at: Lsn,
+        /// The position behind the last commit in the log.
+        log_end: Lsn,
     },
     /// A writer asked to start an empty log at a later LSN than its first.
     /// Recovery would take that log for one that lost its beginning.

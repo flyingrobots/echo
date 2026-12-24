@@ -24,13 +24,13 @@ use echo_file_aperture::{
 use super::*;
 use crate::GenesisFile;
 
-const FILE: FileSiteId = FileSiteId::from_bytes([0xF1; 32]);
-const OTHER: FileSiteId = FileSiteId::from_bytes([0xF2; 32]);
-const ABSENT: FileSiteId = FileSiteId::from_bytes([0xF3; 32]);
-const GRANTED: FileCapabilityRef = FileCapabilityRef::from_bytes([0xCA; 32]);
-const ANOTHER: FileCapabilityRef = FileCapabilityRef::from_bytes([0xBA; 32]);
+pub(super) const FILE: FileSiteId = FileSiteId::from_bytes([0xF1; 32]);
+pub(super) const OTHER: FileSiteId = FileSiteId::from_bytes([0xF2; 32]);
+pub(super) const ABSENT: FileSiteId = FileSiteId::from_bytes([0xF3; 32]);
+pub(super) const GRANTED: FileCapabilityRef = FileCapabilityRef::from_bytes([0xCA; 32]);
+pub(super) const ANOTHER: FileCapabilityRef = FileCapabilityRef::from_bytes([0xBA; 32]);
 
-fn genesis() -> FileGenesis {
+pub(super) fn genesis() -> FileGenesis {
     let file = |host_site, causal: u8, bytes: &[u8]| GenesisFile {
         host_site,
         posture: FileSiteIdentityPosture::PlatformStable,
@@ -45,7 +45,7 @@ fn genesis() -> FileGenesis {
 }
 
 /// A new empty directory outside the repository. Nothing removes it.
-fn empty_directory(label: &str) -> PathBuf {
+pub(super) fn empty_directory(label: &str) -> PathBuf {
     let root = std::env::temp_dir();
     (0..1_000_000)
         .map(|ordinal| {
@@ -63,13 +63,13 @@ fn empty_directory(label: &str) -> PathBuf {
 }
 
 /// Room for every number used here.
-const LIMITS: FileSessionLimits = FileSessionLimits {
+pub(super) const LIMITS: FileSessionLimits = FileSessionLimits {
     window: NonZeroU64::MAX,
     ..FileSessionLimits::DEFAULT
 };
-const STORE: FileApertureIncarnation = FileApertureIncarnation::from_bytes([0x1A; 16]);
+pub(super) const STORE: FileApertureIncarnation = FileApertureIncarnation::from_bytes([0x1A; 16]);
 
-fn create(
+pub(super) fn create(
     directory: &Path,
     genesis: &FileGenesis,
     granted: FileCapabilityRef,
@@ -77,7 +77,10 @@ fn create(
     RuntimeFileAperture::create(directory, genesis, STORE, granted, LIMITS).map(with_a_session)
 }
 
-fn open(directory: &Path, granted: FileCapabilityRef) -> Result<RuntimeFileAperture, OpenError> {
+pub(super) fn open(
+    directory: &Path,
+    granted: FileCapabilityRef,
+) -> Result<RuntimeFileAperture, OpenError> {
     RuntimeFileAperture::open(directory, granted, LIMITS)
 }
 
@@ -89,19 +92,19 @@ fn ephemeral(
 }
 
 /// Opens the session that every proposal here is made in.
-fn with_a_session(mut aperture: RuntimeFileAperture) -> RuntimeFileAperture {
+pub(super) fn with_a_session(mut aperture: RuntimeFileAperture) -> RuntimeFileAperture {
     let session = aperture.open_session().unwrap();
     assert_eq!(session, first_session());
     aperture.confirm_session(session).unwrap();
     aperture
 }
 
-fn first_session() -> FileSessionId {
+pub(super) fn first_session() -> FileSessionId {
     FileSessionId::from_parts(FileSessionAuthority::for_capability(GRANTED), STORE, 0)
 }
 
 /// A proposal on a read made now.
-fn proposal(
+pub(super) fn proposal(
     aperture: &mut RuntimeFileAperture,
     number: u64,
     site: FileSiteId,
@@ -113,7 +116,10 @@ fn proposal(
 }
 
 /// Everything `propose_content` does before its Tick.
-fn submit_alone(aperture: &mut RuntimeFileAperture, proposal: &FileContentProposal) -> Hash {
+pub(super) fn submit_alone(
+    aperture: &mut RuntimeFileAperture,
+    proposal: &FileContentProposal,
+) -> Hash {
     let occurrence = (
         operation_key(proposal.operation_id),
         request_digest(proposal),
@@ -167,7 +173,8 @@ fn an_undecided_save_of_the_same_bytes_obstructs_no_later_save() {
     }
 }
 
-/// The log takes the proposal and not its Tick. Then it works again.
+/// The log takes the proposal and not its Tick. The next host decides it before
+/// the next proposal.
 #[cfg(unix)]
 #[test]
 fn a_proposal_whose_tick_failed_shares_no_tick_with_the_next() {
@@ -189,8 +196,8 @@ fn a_proposal_whose_tick_failed_shares_no_tick_with_the_next() {
         };
         set(0o400);
         let writes_anyway = fs::OpenOptions::new().append(true).open(&log[0]).is_ok();
-        let failed = aperture.propose_content(&first);
         let next = proposal(&mut aperture, 100, FILE, b"two");
+        let failed = aperture.propose_content(&first);
         // An answer about another operation decides nothing.
         assert_eq!(aperture.propose_content(&earlier).unwrap(), decided);
         let unsubmitted = aperture.propose_content(&next);
@@ -207,14 +214,15 @@ fn a_proposal_whose_tick_failed_shares_no_tick_with_the_next() {
             ),
             "{failed:?}"
         );
-        assert!(
-            matches!(
-                unsubmitted,
-                Err(FileProposalError::InfrastructureFailure { .. })
-            ),
-            "{unsubmitted:?}"
-        );
+        let operation_id = next.operation_id;
+        let unknown = Err(FileProposalError::OutcomeUnknown { operation_id });
+        assert_eq!(unsubmitted, unknown);
+        // The log can be written again. This host does not go back to it.
+        assert_eq!(aperture.propose_content(&next), unknown);
+        drop(aperture);
 
+        let mut aperture = open(&directory, GRANTED).unwrap();
+        let next = proposal(&mut aperture, 100, FILE, b"two");
         let receipt = aperture.propose_content(&next).unwrap();
         assert!(
             matches!(receipt.decision, FileContentDecision::Committed { .. }),
@@ -229,8 +237,7 @@ fn a_proposal_whose_tick_failed_shares_no_tick_with_the_next() {
 }
 
 /// Every file below `directory`.
-#[cfg(unix)]
-fn files_below(directory: &Path) -> Vec<PathBuf> {
+pub(super) fn files_below(directory: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for entry in fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
@@ -583,19 +590,16 @@ fn no_answer_says_that_nothing_happened_while_the_log_cannot_be_read() {
     assert_eq!(aperture.propose_content(&second).unwrap(), decided);
 }
 
-/// The proposal may be in the log since its append failed. While an earlier
-/// one keeps it from being sent again, it is not told that it was not sent.
-/// One this host never sent is.
+/// The proposal may be in the log since its append failed, so this host never
+/// takes it for a new one, also not when the log can be written again.
 #[cfg(unix)]
 #[test]
-fn a_proposal_that_may_be_in_the_log_is_not_called_unsubmitted_while_it_waits() {
+fn a_proposal_that_may_be_in_the_log_is_not_sent_again_by_the_same_host() {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = empty_directory("unsure");
     let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
     let unsure = proposal(&mut aperture, 1, FILE, b"two");
-    let waiting = proposal(&mut aperture, 2, OTHER, b"waiting");
-    let never = proposal(&mut aperture, 3, FILE, b"never");
     let log = files_below(&directory.join(crate::LOG_DIRECTORY));
     let set = |mode| {
         for path in &log {
@@ -605,10 +609,7 @@ fn a_proposal_that_may_be_in_the_log_is_not_called_unsubmitted_while_it_waits() 
     set(0o400);
     let writes_anyway = fs::OpenOptions::new().append(true).open(&log[0]).is_ok();
     let sent = aperture.propose_content(&unsure);
-    set(0o600);
-    submit_alone(&mut aperture, &waiting);
-    set(0o400);
-    let answers = [&unsure, &never].map(|made| aperture.propose_content(made));
+    let waiting = aperture.propose_content(&unsure);
     set(0o600);
     if writes_anyway {
         assert!(std::env::var_os("CI").is_none(), "CI has to run this test");
@@ -620,19 +621,13 @@ fn a_proposal_that_may_be_in_the_log_is_not_called_unsubmitted_while_it_waits() 
         "{sent:?}"
     );
     let operation_id = unsure.operation_id;
-    let [unsure_answer, never_answer] = answers;
-    assert_eq!(
-        unsure_answer,
-        Err(FileProposalError::OutcomeUnknown { operation_id })
-    );
-    assert!(
-        matches!(
-            never_answer,
-            Err(FileProposalError::InfrastructureFailure { .. })
-        ),
-        "{never_answer:?}"
-    );
-    // The log takes writes again, so it is sent again and decided once.
+    let unknown = Err(FileProposalError::OutcomeUnknown { operation_id });
+    assert_eq!(waiting, unknown);
+    assert_eq!(aperture.propose_content(&unsure), unknown);
+    drop(aperture);
+
+    let mut aperture = open(&directory, GRANTED).unwrap();
+    aperture.projection(FILE).unwrap();
     let decided = aperture.propose_content(&unsure).unwrap();
     assert!(matches!(
         decided.decision,

@@ -85,8 +85,31 @@ fn install_fixed(
     authority: Hash,
     budget: EchoOperationBudgetV1,
 ) -> InstalledEchoOperation {
-    let package = crate::ExecutableOperationPackage::new(
+    install_anchored(
+        host,
         FIXED_COORDINATE,
+        crate::echo_operation_target_profile_identity_v1(),
+        crate::EchoOperationProgram::anchored_node_attachment_compare_and_set(
+            NODE_TYPE,
+            document(),
+            1_024,
+        ),
+        authority,
+        budget,
+    )
+}
+
+/// Installs a fixed operation of `program` at `coordinate` under `authority`.
+fn install_anchored(
+    host: &mut TrustedRuntimeHost,
+    coordinate: &str,
+    profile: Hash,
+    program: crate::EchoOperationProgram,
+    authority: Hash,
+    budget: EchoOperationBudgetV1,
+) -> InstalledEchoOperation {
+    let package = crate::ExecutableOperationPackage::new(
+        coordinate,
         "echo.fixture.EffectWal.Obstruction/v1",
         crate::EchoOperationSemanticClosure::new(
             [0x71; 32],
@@ -98,14 +121,10 @@ fn install_fixed(
             "echo.fixture.EffectWalLawpack.v1",
             [0x76; 32],
         ),
-        crate::echo_operation_target_profile_identity_v1(),
+        profile,
         authority,
         budget,
-        crate::EchoOperationProgram::anchored_node_attachment_compare_and_set(
-            NODE_TYPE,
-            document(),
-            1_024,
-        ),
+        program,
     )
     .to_canonical_bytes()
     .expect("the fixed package encodes");
@@ -113,7 +132,7 @@ fn install_fixed(
         .admit_echo_operation_package(
             &EchoOperationAdmissionPolicy::exact(
                 crate::echo_operation_package_id_v1(&package).as_hash(),
-                FIXED_COORDINATE,
+                coordinate,
                 authority,
                 budget,
             ),
@@ -586,11 +605,16 @@ fn read_grant(head: WriterHeadKey) -> crate::EchoBoundedReadGrantV1 {
 /// package installed under the read package's authority, and one Action
 /// policy naming grant A′ for both.
 fn read_host(dir: &std::path::Path) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
-    let (mut host, head) = try_bare_host_on(
-        Some(TrustedRuntimeWalConfig::filesystem(dir)),
-        mixed_state(),
-    )
-    .expect("the WAL opens");
+    read_host_on(dir, mixed_state())
+}
+
+/// As [`read_host`], on `state`.
+fn read_host_on(
+    dir: &std::path::Path,
+    state: WorldlineState,
+) -> (TrustedRuntimeHost, WriterHeadKey, InstalledEchoOperation) {
+    let (mut host, head) = try_bare_host_on(Some(TrustedRuntimeWalConfig::filesystem(dir)), state)
+        .expect("the WAL opens");
     let open = EchoOperationBudgetV1::new(u64::MAX, u64::MAX, u64::MAX);
     let link = install_link(&mut host, read_authority(), open);
     let package = hex::decode(READ_PACKAGE.trim()).expect("fixture hex");
@@ -1017,3 +1041,6 @@ fn a_stale_effect_rewritten_as_evaluated_in_a_no_commit_attempt_is_refused() {
 
 #[path = "wal_recovery_unit.rs"]
 mod unit;
+
+#[path = "recorded_refusals.rs"]
+mod recorded_refusals;

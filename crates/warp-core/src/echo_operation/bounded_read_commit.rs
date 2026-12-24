@@ -199,6 +199,8 @@ pub(crate) fn dispose(
     let aperture = admitted
         .invocation
         .read_aperture()
+        // The fault witness's uncovered read (test builds only).
+        .filter(|_| !effect_tick::injected_uncovered_read(admitted.invocation_id.as_hash()))
         .map_or(&[][..], |aperture| aperture.entries());
     let uncovered = uncovered(aperture, &evaluation);
     let BoundedReadOutcome::Value(output) = &evaluation.outcome else {

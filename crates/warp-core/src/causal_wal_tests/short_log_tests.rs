@@ -5,7 +5,10 @@
 
 use super::damaged_log_tests::{contents, put_segment, save_in_epoch, segment_bytes, temp_wal_dir};
 use super::*;
-use crate::causal_wal::{canonical_segment_path, set_newest_epoch_start_for_test};
+use crate::causal_wal::{
+    canonical_segment_path, recover_filesystem_store_with_step_for_test,
+    set_newest_epoch_start_for_test,
+};
 
 const FIRST: WalSegmentId = WalSegmentId::from_raw(1);
 const SECOND: WalSegmentId = WalSegmentId::from_raw(2);
@@ -332,4 +335,50 @@ fn a_store_opens_with_each_ledger_and_each_log_that_reaches_it() {
             assert_eq!(report.transactions.len(), saves + 1, "{context}");
         }
     }
+}
+
+/// Such a store holds everything, so it opens. No epoch can follow the one with
+/// the wrong start: not from there, because the log ends before, and not from
+/// the end of the log, because epochs do not go back.
+#[test]
+fn a_store_whose_idle_epoch_has_a_wrong_start_opens_and_takes_no_writer() {
+    let root = temp_wal_dir("wrong-start");
+    let (mut store, epoch) = taken_over(&root, 0);
+    save(&mut store, &epoch, 0, "one");
+    must_ok(store.close_epoch(epoch.epoch_id));
+    drop(store);
+    drop(taken_over(&root, 2));
+    must_ok(set_newest_epoch_start_for_test(&root, lsn(9)));
+    let before = contents(&root);
+    for _ in 0..2 {
+        let report = must_ok(recover_filesystem_store(&root));
+        assert_eq!(report.transactions.len(), 1);
+        let mut store = must_ok(FilesystemWalStore::open(&root, FIRST));
+        assert_eq!(
+            store.acquire_fresh_writer_epoch(lsn(2)).map(drop),
+            Err(WalStoreError::WriterEpochStartsBehindLogEnd {
+                started_at: lsn(9),
+                log_end: lsn(2),
+            })
+        );
+        assert!(!store.holds_writer_lease());
+        assert_eq!(contents(&root), before);
+    }
+}
+
+/// A writer that saves and closes its epoch while a reader reads makes the log
+/// longer first. The reader has the ledger from before, so nothing is missing.
+#[test]
+fn a_reader_beside_a_writer_that_closes_reports_no_loss() {
+    let root = temp_wal_dir("beside");
+    let (mut store, epoch) = taken_over(&root, 0);
+    save(&mut store, &epoch, 0, "one");
+    let writer = move || {
+        save(&mut store, &epoch, 2, "two");
+        must_ok(store.close_epoch(epoch.epoch_id));
+    };
+    let report = recover_filesystem_store_with_step_for_test(&root, writer);
+    assert_eq!(must_ok(report).transactions.len(), 2);
+    let report = must_ok(recover_filesystem_store(&root));
+    assert_eq!(report.transactions.len(), 2);
 }

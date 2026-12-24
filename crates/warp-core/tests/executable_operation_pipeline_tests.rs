@@ -64,6 +64,26 @@ impl TempWalDir {
         &self.0
     }
 
+    /// Runs `act` while nobody can read the log's segment. It can be written.
+    #[cfg(all(unix, feature = "host_test"))]
+    fn while_unreadable<T>(&self, act: impl FnOnce() -> T) -> T {
+        use std::os::unix::fs::PermissionsExt;
+        let segment =
+            warp_core::causal_wal::canonical_segment_path(self.path(), WalSegmentId::from_raw(1));
+        let set_mode = |mode| {
+            fs::set_permissions(&segment, fs::Permissions::from_mode(mode))
+                .expect("the mode is set");
+        };
+        set_mode(0o200);
+        assert!(
+            fs::read(&segment).is_err(),
+            "this test needs a user whom file modes bind"
+        );
+        let result = act();
+        set_mode(0o600);
+        result
+    }
+
     /// Copies this WAL directory into the fresh directory `snapshot`, file
     /// by file: a snapshot of the log as it stands.
     #[cfg(feature = "host_test")]

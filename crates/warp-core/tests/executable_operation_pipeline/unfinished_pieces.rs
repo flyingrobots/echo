@@ -14,8 +14,8 @@ use super::{
 };
 use super::{TempWalDir, TrustedRuntimeHost};
 use warp_core::causal_wal::{
-    canonical_segment_path, FilesystemWalFaultPlan, FilesystemWalFaultTarget, WalPieceContents,
-    WalRecordKind, WalSegmentId, WalTransactionKind,
+    FilesystemWalFaultPlan, FilesystemWalFaultTarget, WalPieceContents, WalRecordKind,
+    WalTransactionKind,
 };
 use warp_core::{
     EchoOperationBudgetV1, EchoOperationInvocationAdmissionPolicy, EchoOperationPreparationV1,
@@ -219,23 +219,13 @@ fn fail_unreadably<T>(
     skipped: u32,
     write: impl FnOnce(&mut TrustedRuntimeHost) -> T,
 ) -> T {
-    use std::fs::{read, set_permissions, Permissions};
-    use std::os::unix::fs::PermissionsExt;
     owner
         .inject_runtime_wal_filesystem_fault_for_test(
             FilesystemWalFaultPlan::fail_next(FilesystemWalFaultTarget::CommitMarkerSynced)
                 .after(skipped),
         )
         .expect("the fault plan installs");
-    let segment = canonical_segment_path(wal_dir.path(), WalSegmentId::from_raw(1));
-    set_permissions(&segment, Permissions::from_mode(0o200)).expect("the mode is set");
-    assert!(
-        read(&segment).is_err(),
-        "this test needs a user whom file modes bind"
-    );
-    let result = write(owner);
-    set_permissions(&segment, Permissions::from_mode(0o600)).expect("the mode is set");
-    result
+    wal_dir.while_unreadable(|| write(owner))
 }
 
 /// The storage failed: the host has no report, and `next` says so too.

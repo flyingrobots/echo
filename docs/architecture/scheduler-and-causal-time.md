@@ -3,11 +3,11 @@
 
 # Scheduler time and causal time
 
-- **Status:** Proposed, for the owner's review. Nothing here is implemented.
+- **Status:** The proposal of section 7 was accepted by the owner on 2026-12-23, with amendments (section 13). Nothing here is implemented, and the format of WAL v2 is not frozen.
 - **Describes:** `flyingrobots/echo` at `b8468ab7b`. Every line number refers to that commit, and paths without a directory are in `crates/warp-core/src`.
 - **Informs:** decision 7 of the WAL v2 RFC, as the owner amended it on 2026-12-23, [flyingrobots/echo#1789](https://github.com/flyingrobots/echo/issues/1789)
 - **Continues:** [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206), which first reported that a reopened host has another tick than the live one
-- **Would change, once accepted:** the meaning of `GlobalTick` in [Fixed timestep](../invariants/FIXED-TIMESTEP.md) and in the reading ABI, the parity rule in [ADR 0025](../adr/0025-scheduler-owned-executable-operation-actions.md) and in decision 6 of [the scheduler specification](../spec/scheduler-warp-core.md), and rule 6 of ruling C016 N1 in [One admission path](one-admission-path.md)
+- **Will change, with the code that implements it:** the meaning of `GlobalTick` in [Fixed timestep](../invariants/FIXED-TIMESTEP.md) and in the reading ABI, the parity rule in [ADR 0025](../adr/0025-scheduler-owned-executable-operation-actions.md) and in decision 6 of [the scheduler specification](../spec/scheduler-warp-core.md), and rule 6 of ruling C016 N1 in [One admission path](one-admission-path.md). WAL v2 also changes the rule in ADR 0025 and the specification that one Tick serves one category, and ruling C004, S1, by which a filesystem log refuses a pass with more than one Tick transaction. Until then those texts describe the code
 - **Related:** [Fixed timestep](../invariants/FIXED-TIMESTEP.md), [Merkle commit](../spec/merkle-commit.md), [WAL](../topics/WAL.md)
 
 ## 1. The problem
@@ -129,7 +129,7 @@ A test-only use is not listed. In the row for boundary digests and those for sit
 ## 5. Definitions
 
 - **`SchedulerPass`** counts how often this process ran the scheduler. It starts at zero in every process. It is telemetry, it is in no log and in no digest, and nothing but telemetry reads it.
-- **`AdmissionRound`**, if turns are kept, counts the units that one writer head took from its inbox and that were recorded. A unit is recorded when it is written as a commit or as an attempt.
+- **`AdmissionRound`** was meant for the case that turns are kept, which was not chosen (section 13). It counts the units that one writer head took from its inbox and that were recorded. A unit is recorded when it is written as a commit or as an attempt.
 - **`WorldlineTick`** is the position of a commit on one worldline. Its meaning does not change.
 - **Simulation time** is application state. A transition changes it, and nothing else does. Echo keeps no counter for it. [Fixed timestep](../invariants/FIXED-TIMESTEP.md) already says how an application derives it.
 
@@ -196,7 +196,7 @@ The log has that order, it is fair, and nobody can choose it by trying ids. It w
 
 ### (d) Both categories in every pass
 
-Actions first, then the other category, in one transaction. No head needs a fairness value, nothing starves the other category, direct commits included, and no turn has to be explained in the log. An interrupted contest comes out the same, unless new Actions arrive before the host has staged the native work again. The price is a fixed priority: in every contest the Action wins. Today's log refuses two tick transactions in one pass, so it needs WAL v2 and the decision on [flyingrobots/echo#819](https://github.com/flyingrobots/echo/issues/819). It does nothing about the winner inside a category, so it needs (a) or (b) beside it.
+The owner chose this for WAL v2 (section 13). Actions first, then the other category, in one transaction. No head needs a fairness value, nothing starves the other category, direct commits included, and no turn has to be explained in the log. An interrupted contest comes out the same, unless new Actions arrive before the host has staged the native work again. The price is a fixed priority: in every contest the Action wins. Today's log refuses two tick transactions in one pass, so it needs WAL v2 and the decision on [flyingrobots/echo#819](https://github.com/flyingrobots/echo/issues/819). It does nothing about the winner inside a category, so it needs (a) or (b) beside it.
 
 ### A fairness value per writer head
 
@@ -212,9 +212,11 @@ Whether a request waits depends on acts of the host that the log does not show: 
 
 ### Order and starvation inside a category
 
-This stays as it is in every option above. The smallest ids go first, and under a budget a steady flow of smaller ids can hold back a larger one. The case with void work has a repair without any state: a void request does not use up the budget of its pass, so the next id is evaluated. It was not tried, and it lets one pass evaluate more than its budget.
+This stays as it is in every option above. The smallest ids go first, and under a budget a steady flow of smaller ids can hold back a larger one. The case with void work has a repair without any state: a void request does not use up the budget of its pass, so the next id is evaluated. It was not tried, and it lets one pass evaluate more than its budget. Since the work of each category in a round has to be bounded (section 13), such a repair needs a bound of its own, as [flyingrobots/echo#1834](https://github.com/flyingrobots/echo/issues/1834) asks.
 
 ## 7. The proposal
+
+The owner accepted the first step now and the second with WAL v2. The alternatives at the end of this section were not taken.
 
 **First step, now, without a new format of the log.**
 
@@ -229,7 +231,7 @@ It does **not** repair the interrupted contest, starvation inside a category, th
 **With WAL v2.**
 
 1. The tick leaves the basis (a) and every other causal record. What it does there today moves to the worldline tick, the position in the log and `SchedulerPass`.
-2. The choice of the category gets a rule of its own, since no tick is left for it: (d) if a pass can be one transaction, or else the value per head.
+2. The choice of the category gets a rule of its own, since no tick is left for it: (d), with a bound on the work of each category and with its priority as a versioned policy (section 13). The value per head was the alternative.
 3. Staging becomes a record, so that recovery knows what was waiting.
 
 If the owner does not want the meaning of the tick to change, even openly and for a time, the value per head can come first. It then repairs the first cause only, and two Actions still have a winner that depends on silent passes until WAL v2.
@@ -237,6 +239,8 @@ If the owner does not want the meaning of the tick to change, even openly and fo
 **Or wait for WAL v2 and change it once.** Every reader of the tick then changes one time, and the tick never has a meaning that lasts only until then. Until WAL v2 is done, silent passes go on choosing the order and the winner, and a host can still be kept from opening a log after one. The file aperture of today cannot reach the wrong winner through its public calls (section 2), which makes waiting easier to defend than it would be otherwise.
 
 ## 8. What a unit has to say
+
+This section weighs what a turn in the log would have needed. WAL v2 has no turns (section 13), so only the last paragraph still applies.
 
 A reader of the log should be able to tell a turn that was given up from a rule that was broken. "Both categories waited" is not enough for that: the same category twice in a row is lawful if the other one was void, and a violation if it was not.
 
@@ -291,15 +295,22 @@ One value still keeps a rebuilt log from being equal in every byte. The sequence
 
 **Use the worldline tick for the parity.** It is durable and local, and it is the rule that failed with two heads.
 
-## 13. Decisions for the owner
+## 13. The owner's decisions
 
-1. **May `GlobalTick` stop counting passes that record nothing, openly and before WAL v2?** Recommended: yes, with the void rule and `SchedulerPass` in the same change. It is a change of semantics and raises the version of the WASM ABI. The others: the same with a value per head in place of the parity, the value per head alone, which repairs less, or nothing before WAL v2.
-2. **Take the tick out of the requests and all causal records in the same break as WAL v2?** Recommended: yes. The outer format need not wait.
-3. **All units of a pass in one transaction, and both categories in every pass?** Recommended: yes to both. It needs no fairness state, serves [#819](https://github.com/flyingrobots/echo/issues/819), and gives Actions a fixed priority. If that priority is not wanted, take the value per head.
-4. **Record staging?** Recommended: yes, in WAL v2. Until then the documentation names it as a duty of the host.
-5. **Keep the content order inside a category?** Recommended: yes. Acceptance order contradicts a rule that Echo has for good reason.
-6. **What becomes of the name `GlobalTick`?** Recommended: it goes with WAL v2.
-7. **The attempt sequence:** decide it with the freezing of the writer in WAL v2.
+The owner answered on 2026-12-23. Two answers cover the first four points and the sixth: "Approve recorded-round semantics now, including the WASM interface version change and a separate operational pass counter. WAL v2 serves both categories in bounded rounds, Actions first. Treat that priority as explicit, versioned execution policy. Preserve fairness, durable readiness evidence and atomic publication of consequential round results."
+
+1. **`GlobalTick` stops counting passes that record nothing, before WAL v2: decided.** "Count only rounds that record consequential work." It comes with the void rule, with `SchedulerPass` as a counter of its own, and with `ABI_VERSION` 13 ([flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206)).
+2. **The tick leaves the requests and all causal records, in the same break as WAL v2: decided** ([flyingrobots/echo#1830](https://github.com/flyingrobots/echo/issues/1830), [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831)).
+3. **Both categories in every round, Actions first, and all consequential results of a round in one transaction: decided, with three conditions** ([flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831)). The mechanism of turns goes: "Removing the turn-taking mechanism entirely is an elegant solution."
+    - **The priority is a policy with a version.** "**Actions first is an explicit execution policy**. It should be versioned, documented and represented in the applicable execution semantics. Changing it later could change history." So it belongs to the laws in force that section 9 lists, and a log that was written under another version is not replayed under this one without notice.
+    - **The work of each category in a round is bounded.** "Also require bounded work per category so a continuously replenished Action queue cannot monopolize a round." Actions that arrive during a round do not keep it from reaching the other category. The bounds themselves are not chosen.
+    - **A round is published whole or not at all.** After a crash, the log has all of its consequential results or none.
+4. **Staging is recorded, in WAL v2: decided.** The owner calls it "durable readiness evidence" ([flyingrobots/echo#1833](https://github.com/flyingrobots/echo/issues/1833)). Until then the documentation names it as a duty of the host.
+5. **The content order inside a category stays.** This was not asked again, since two accepted rules demand it (section 6). So the fairness that is decided is the one between the two categories. A steady flow of smaller ids can still hold back a larger one.
+6. **The name `GlobalTick` goes with WAL v2: decided.** `SchedulerPass` remains as telemetry ([flyingrobots/echo#1835](https://github.com/flyingrobots/echo/issues/1835)).
+7. **The attempt sequence: open.** It is decided with the freezing of the writer in WAL v2.
+
+**Open for the format:** where the version of the policy stands, which commitment of section 9 covers it, and the layout of the payloads and of the staging record. The direction is decided and the format is not frozen.
 
 ## 14. Evidence and its limits
 

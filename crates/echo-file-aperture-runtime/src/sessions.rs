@@ -27,7 +27,8 @@ pub enum LiveSessionState {
     Confirmed,
 }
 
-/// The log cannot say how sessions stand. The aperture has to be opened again.
+/// The log cannot say how sessions stand. If that lasts, the aperture has to be
+/// opened again.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the record of sessions cannot be read: {detail}")]
 pub struct SessionsUnavailable {

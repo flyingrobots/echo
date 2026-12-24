@@ -12,8 +12,9 @@ use echo_file_aperture::{
     FileBindingNotHeld, FileBindingRecord, FileBindingScope, FileBindingVersion, FileCapabilityRef,
     FileContentDecision, FileContentIntentReceipt, FileContentProjection, FileContentProposal,
     FileEvidence, FileObstructionReason, FileOperationId, FileReadingCache, FileReadingCoordinate,
-    FileSessionId, FileSiteBinding, FileSiteId, HostFileIdentity, HostFileSnapshot,
-    HostObservationPosture, InMemoryFileAperture, MaterializationVerificationPosture,
+    FileSessionAuthority, FileSessionId, FileSiteBinding, FileSiteId, HostFileIdentity,
+    HostFileSnapshot, HostObservationPosture, InMemoryFileAperture,
+    MaterializationVerificationPosture,
 };
 use std::num::NonZeroU64;
 
@@ -24,7 +25,8 @@ const SCOPE: FileBindingScope = FileBindingScope::from_bytes([0x5C; 32]);
 const CAPABILITY: FileCapabilityRef = FileCapabilityRef::from_bytes([0xC4; 32]);
 const INCARNATION: FileApertureIncarnation = FileApertureIncarnation::from_bytes([0x1A; 16]);
 /// The session every operation here is numbered in.
-const SESSION: FileSessionId = FileSessionId::from_parts(INCARNATION, 0);
+const SESSION: FileSessionId =
+    FileSessionId::from_parts(FileSessionAuthority::UNBOUND, INCARNATION, 0);
 
 /// The file whose binding these tests end.
 const FILE: &str = "/tmp/file.txt";

@@ -11,8 +11,8 @@
 //! The runtime decides whether a site was written since the read a proposal
 //! names, and its policy decides authority. This crate compares neither itself.
 //!
-//! What is not here yet is listed in the crate's README: sessions, authority
-//! for reads, and the `FileAperture` trait.
+//! It passes the contract's shared cases, except those about authority to
+//! read. What is not here yet is listed in the crate's README.
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
@@ -23,10 +23,12 @@ mod directory;
 mod genesis;
 mod names;
 mod runtime;
+mod sessions;
 
 pub use aperture::RuntimeFileAperture;
 pub use directory::{GENESIS_FILE, LOG_DIRECTORY, UNFINISHED_GENESIS_FILE};
 pub use genesis::{FileGenesis, FileGenesisError, FileGenesisId, GenesisFile};
+pub use sessions::{LiveSessionState, SessionsUnavailable};
 
 use std::io;
 

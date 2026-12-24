@@ -2,8 +2,8 @@
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 
 //! The aperture on a runtime: what it creates, what it opens again, and how
-//! it decides. The contract's shared cases do not run here yet, because they
-//! need sessions.
+//! it decides. The contract's shared cases run in `conformance_tests.rs`, and
+//! what a restart does to a session is in `session_tests.rs`.
 #![allow(
     clippy::expect_used,
     clippy::unwrap_used,
@@ -20,7 +20,8 @@ use echo_file_aperture::{
     CausalSiteId, FileApertureError, FileApertureIncarnation, FileBasisToken, FileBindingScope,
     FileCapabilityRef, FileContentDecision, FileContentIntentReceipt, FileContentProjection,
     FileContentProposal, FileContractVersion, FileEvidence, FileObstructionReason, FileOperationId,
-    FileProposalError, FileSessionId, FileSiteId, FileSiteIdentityPosture,
+    FileProposalError, FileSessionAuthority, FileSessionId, FileSessionLimits, FileSiteId,
+    FileSiteIdentityPosture,
 };
 use echo_file_aperture_runtime::{
     FileGenesis, FileGenesisError, GenesisFile, OpenError, RuntimeFileAperture, GENESIS_FILE,
@@ -35,6 +36,8 @@ const GRANTED: FileCapabilityRef = FileCapabilityRef::from_bytes([0xCA; 32]);
 /// Capabilities the host did not grant.
 const UNGRANTED: FileCapabilityRef = FileCapabilityRef::from_bytes([0xBA; 32]);
 const ANOTHER: FileCapabilityRef = FileCapabilityRef::from_bytes([0xBB; 32]);
+/// The name the host gave the store.
+const STORE: FileApertureIncarnation = FileApertureIncarnation::from_bytes([0x1A; 16]);
 /// A token nobody issued.
 const MADE_UP: FileBasisToken = FileBasisToken::from_bytes([0xEE; 32]);
 
@@ -73,7 +76,11 @@ fn empty_directory(label: &str) -> PathBuf {
 }
 
 fn operation(number: u64) -> FileOperationId {
-    let session = FileSessionId::from_parts(FileApertureIncarnation::from_bytes([0x1A; 16]), 0);
+    let authority = FileSessionAuthority::for_capability(GRANTED);
+    numbered(FileSessionId::from_parts(authority, STORE, 0), number)
+}
+
+fn numbered(session: FileSessionId, number: u64) -> FileOperationId {
     FileOperationId::new(session, NonZeroU64::new(number).unwrap())
 }
 
@@ -108,6 +115,41 @@ fn save(
     receipt
 }
 
+/// The aperture of `genesis` in `directory`, with the session of
+/// [`operation`] open.
+fn create(
+    directory: &Path,
+    genesis: &FileGenesis,
+    granted: FileCapabilityRef,
+) -> Result<RuntimeFileAperture, OpenError> {
+    let limits = FileSessionLimits::DEFAULT;
+    RuntimeFileAperture::create(directory, genesis, STORE, granted, limits).map(with_a_session)
+}
+
+fn open(directory: &Path, granted: FileCapabilityRef) -> Result<RuntimeFileAperture, OpenError> {
+    RuntimeFileAperture::open(directory, granted, FileSessionLimits::DEFAULT)
+}
+
+fn ephemeral(
+    genesis: &FileGenesis,
+    granted: FileCapabilityRef,
+) -> Result<RuntimeFileAperture, OpenError> {
+    let limits = FileSessionLimits::DEFAULT;
+    RuntimeFileAperture::ephemeral(genesis, STORE, granted, limits).map(with_a_session)
+}
+
+fn with_a_session(mut aperture: RuntimeFileAperture) -> RuntimeFileAperture {
+    assert_eq!(session(&mut aperture), operation(1).session());
+    aperture
+}
+
+/// A session that is open and confirmed.
+fn session(aperture: &mut RuntimeFileAperture) -> FileSessionId {
+    let session = aperture.open_session().unwrap();
+    aperture.confirm_session(session).unwrap();
+    session
+}
+
 /// The names in `directory`, in order.
 fn names(directory: &Path) -> Vec<String> {
     let mut names: Vec<_> = fs::read_dir(directory)
@@ -121,12 +163,12 @@ fn names(directory: &Path) -> Vec<String> {
 #[test]
 fn a_restart_keeps_the_saved_bytes_and_the_aperture_keeps_saving() {
     let directory = empty_directory("restart");
-    let mut first = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut first = create(&directory, &genesis(), GRANTED).unwrap();
     let saved = save(&mut first, 1, FILE, b"two");
     let before = first.projection(FILE).unwrap();
     drop(first);
 
-    let mut second = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut second = open(&directory, GRANTED).unwrap();
     assert_eq!(second.genesis(), genesis().id());
     assert_eq!(second.projection(FILE).unwrap(), before);
     assert_eq!(bytes(&mut second, OTHER), b"other");
@@ -135,18 +177,18 @@ fn a_restart_keeps_the_saved_bytes_and_the_aperture_keeps_saving() {
     save(&mut second, 2, FILE, b"three");
     drop(second);
 
-    let mut third = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut third = open(&directory, GRANTED).unwrap();
     assert_eq!(bytes(&mut third, FILE), b"three");
 }
 
 #[test]
 fn a_token_from_before_a_restart_is_unknown_until_the_site_is_read_again() {
     let directory = empty_directory("token");
-    let mut first = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut first = create(&directory, &genesis(), GRANTED).unwrap();
     let basis = first.projection(FILE).unwrap().basis;
     drop(first);
 
-    let mut second = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut second = open(&directory, GRANTED).unwrap();
     let early = second
         .propose_content(&proposal(1, FILE, basis, b"two"))
         .unwrap();
@@ -167,14 +209,14 @@ fn a_token_from_before_a_restart_is_unknown_until_the_site_is_read_again() {
 #[test]
 fn a_second_live_aperture_on_one_log_is_refused() {
     let directory = empty_directory("second");
-    let mut first = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
-    let refused = RuntimeFileAperture::open(&directory, GRANTED).unwrap_err();
+    let mut first = create(&directory, &genesis(), GRANTED).unwrap();
+    let refused = open(&directory, GRANTED).unwrap_err();
     assert!(matches!(refused, OpenError::InUse), "{refused:?}");
     assert!(refused.to_string().contains("WriterEpochLeaseUnavailable"));
 
     save(&mut first, 1, FILE, b"two");
     drop(first);
-    let mut second = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut second = open(&directory, GRANTED).unwrap();
     assert_eq!(bytes(&mut second, FILE), b"two");
 }
 
@@ -184,21 +226,21 @@ fn a_second_live_aperture_on_one_log_is_refused() {
 fn a_log_is_refused_beside_the_genesis_of_another() {
     for saves in [0, 1] {
         let ours = empty_directory("ours");
-        let mut aperture = RuntimeFileAperture::create(&ours, &genesis(), GRANTED).unwrap();
+        let mut aperture = create(&ours, &genesis(), GRANTED).unwrap();
         for number in 1..=saves {
             save(&mut aperture, number, FILE, b"two");
         }
         drop(aperture);
         let theirs = empty_directory("theirs");
-        drop(RuntimeFileAperture::create(&theirs, &genesis_with(b"uno"), GRANTED).unwrap());
+        drop(create(&theirs, &genesis_with(b"uno"), GRANTED).unwrap());
 
         let own = fs::read(ours.join(GENESIS_FILE)).unwrap();
         fs::copy(theirs.join(GENESIS_FILE), ours.join(GENESIS_FILE)).unwrap();
-        let refused = RuntimeFileAperture::open(&ours, GRANTED).unwrap_err();
+        let refused = open(&ours, GRANTED).unwrap_err();
         assert!(matches!(refused, OpenError::LogMismatch), "{refused:?}");
 
         fs::write(ours.join(GENESIS_FILE), own).unwrap();
-        let mut aperture = RuntimeFileAperture::open(&ours, GRANTED).unwrap();
+        let mut aperture = open(&ours, GRANTED).unwrap();
         let want: &[u8] = if saves == 0 { b"one" } else { b"two" };
         assert_eq!(bytes(&mut aperture, FILE), want, "the refusal changed it");
     }
@@ -207,7 +249,7 @@ fn a_log_is_refused_beside_the_genesis_of_another() {
 #[test]
 fn a_damaged_genesis_record_is_refused() {
     let directory = empty_directory("damaged");
-    drop(RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap());
+    drop(create(&directory, &genesis(), GRANTED).unwrap());
     let path = directory.join(GENESIS_FILE);
     let whole = fs::read(&path).unwrap();
     for at in 0..whole.len() {
@@ -216,7 +258,7 @@ fn a_damaged_genesis_record_is_refused() {
         let cut = whole[..at].to_vec();
         for stored in [damaged, cut] {
             fs::write(&path, stored).unwrap();
-            let refused = RuntimeFileAperture::open(&directory, GRANTED).unwrap_err();
+            let refused = open(&directory, GRANTED).unwrap_err();
             assert!(
                 matches!(refused, OpenError::Genesis(FileGenesisError::Unreadable)),
                 "byte {at}: {refused:?}"
@@ -224,49 +266,49 @@ fn a_damaged_genesis_record_is_refused() {
         }
     }
     fs::write(&path, whole).unwrap();
-    RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    open(&directory, GRANTED).unwrap();
 }
 
 #[test]
 fn opening_creates_nothing() {
     let empty = empty_directory("empty");
-    let refused = RuntimeFileAperture::open(&empty, GRANTED).unwrap_err();
+    let refused = open(&empty, GRANTED).unwrap_err();
     assert!(matches!(refused, OpenError::NotCreated), "{refused:?}");
     assert_eq!(names(&empty), Vec::<String>::new());
 
     let missing = empty.join("missing");
-    let refused = RuntimeFileAperture::open(&missing, GRANTED).unwrap_err();
+    let refused = open(&missing, GRANTED).unwrap_err();
     assert!(matches!(refused, OpenError::NotCreated), "{refused:?}");
     assert!(!missing.exists());
 
     // The record is there and the log is not.
     let whole = empty_directory("whole");
-    drop(RuntimeFileAperture::create(&whole, &genesis(), GRANTED).unwrap());
+    drop(create(&whole, &genesis(), GRANTED).unwrap());
     fs::copy(whole.join(GENESIS_FILE), empty.join(GENESIS_FILE)).unwrap();
-    let refused = RuntimeFileAperture::open(&empty, GRANTED).unwrap_err();
+    let refused = open(&empty, GRANTED).unwrap_err();
     assert!(matches!(refused, OpenError::LogMissing), "{refused:?}");
     assert_eq!(names(&empty), [GENESIS_FILE]);
 
     // The log's directory is there and holds nothing.
     fs::create_dir(empty.join(LOG_DIRECTORY)).unwrap();
-    let refused = RuntimeFileAperture::open(&empty, GRANTED).unwrap_err();
+    let refused = open(&empty, GRANTED).unwrap_err();
     assert!(matches!(refused, OpenError::LogMismatch), "{refused:?}");
 }
 
 #[test]
 fn creating_needs_an_empty_directory_and_changes_no_other() {
     let directory = empty_directory("twice");
-    let mut first = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut first = create(&directory, &genesis(), GRANTED).unwrap();
     save(&mut first, 1, FILE, b"two");
     drop(first);
-    let refused = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap_err();
+    let refused = create(&directory, &genesis(), GRANTED).unwrap_err();
     assert!(matches!(refused, OpenError::NotEmpty), "{refused:?}");
-    let mut again = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut again = open(&directory, GRANTED).unwrap();
     assert_eq!(bytes(&mut again, FILE), b"two");
 
     let foreign = empty_directory("foreign");
     fs::write(foreign.join("notes"), b"mine").unwrap();
-    let refused = RuntimeFileAperture::create(&foreign, &genesis(), GRANTED).unwrap_err();
+    let refused = create(&foreign, &genesis(), GRANTED).unwrap_err();
     assert!(matches!(refused, OpenError::NotEmpty), "{refused:?}");
     assert_eq!(names(&foreign), ["notes"]);
 }
@@ -276,18 +318,18 @@ fn creating_needs_an_empty_directory_and_changes_no_other() {
 #[test]
 fn an_unfinished_creation_is_neither_opened_nor_continued() {
     let directory = empty_directory("unfinished");
-    drop(RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap());
+    drop(create(&directory, &genesis(), GRANTED).unwrap());
     fs::rename(
         directory.join(GENESIS_FILE),
         directory.join(UNFINISHED_GENESIS_FILE),
     )
     .unwrap();
-    let refused = RuntimeFileAperture::open(&directory, GRANTED).unwrap_err();
+    let refused = open(&directory, GRANTED).unwrap_err();
     assert!(
         matches!(refused, OpenError::CreationUnfinished),
         "{refused:?}"
     );
-    let refused = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap_err();
+    let refused = create(&directory, &genesis(), GRANTED).unwrap_err();
     assert!(matches!(refused, OpenError::NotEmpty), "{refused:?}");
 }
 
@@ -302,12 +344,12 @@ fn a_directory_with_a_part_of_a_creation_is_an_unfinished_one() {
         } else {
             fs::write(directory.join(name), b"").unwrap();
         }
-        let refused = RuntimeFileAperture::open(&directory, GRANTED).unwrap_err();
+        let refused = open(&directory, GRANTED).unwrap_err();
         assert!(
             matches!(refused, OpenError::CreationUnfinished),
             "{refused:?}"
         );
-        let refused = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap_err();
+        let refused = create(&directory, &genesis(), GRANTED).unwrap_err();
         assert!(matches!(refused, OpenError::NotEmpty), "{refused:?}");
         assert_eq!(names(&directory), [name]);
     }
@@ -322,11 +364,11 @@ fn opening_fails_when_it_cannot_sync_the_directory() {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = empty_directory("unsynced");
-    drop(RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap());
+    drop(create(&directory, &genesis(), GRANTED).unwrap());
     let set = |mode| fs::set_permissions(&directory, fs::Permissions::from_mode(mode)).unwrap();
     set(0o300);
     let can_read_anyway = fs::read_dir(&directory).is_ok();
-    let opened = RuntimeFileAperture::open(&directory, GRANTED).map(drop);
+    let opened = open(&directory, GRANTED).map(drop);
     set(0o700);
     // The superuser reads every directory, so there the sync succeeds.
     if can_read_anyway {
@@ -335,7 +377,7 @@ fn opening_fails_when_it_cannot_sync_the_directory() {
     } else {
         assert!(matches!(opened, Err(OpenError::Io(_))), "{opened:?}");
     }
-    RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    open(&directory, GRANTED).unwrap();
 }
 
 /// Every file below `directory`.
@@ -355,7 +397,7 @@ fn files_below(directory: &Path) -> Vec<PathBuf> {
 #[test]
 fn the_log_holds_the_saved_bytes_and_not_the_capability() {
     let directory = empty_directory("capability");
-    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
     save(&mut aperture, 1, FILE, b"bytes to look for");
     drop(aperture);
     let holds = |wanted: &[u8]| {
@@ -372,7 +414,7 @@ fn the_log_holds_the_saved_bytes_and_not_the_capability() {
 
 #[test]
 fn another_contract_version_is_malformed_and_uses_no_operation_id() {
-    let mut aperture = RuntimeFileAperture::ephemeral(&genesis(), GRANTED).unwrap();
+    let mut aperture = ephemeral(&genesis(), GRANTED).unwrap();
     let basis = aperture.projection(FILE).unwrap().basis;
     let mut other = proposal(1, FILE, basis, b"two");
     other.contract_version = FileContractVersion::from_u32(2);
@@ -394,8 +436,8 @@ fn a_binding_keeps_how_strong_its_identity_is() {
     bound.posture = FileSiteIdentityPosture::PathBound;
     let genesis = FileGenesis::new(SCOPE, vec![bound, file(OTHER, 0xA2, b"other")]).unwrap();
     let directory = empty_directory("posture");
-    drop(RuntimeFileAperture::create(&directory, &genesis, GRANTED).unwrap());
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    drop(create(&directory, &genesis, GRANTED).unwrap());
+    let mut aperture = open(&directory, GRANTED).unwrap();
     let posture = |projection: FileContentProjection| projection.site_identity_posture;
     assert_eq!(
         posture(aperture.projection(FILE).unwrap()),
@@ -415,7 +457,7 @@ fn a_save_the_log_cannot_take_has_no_known_settlement() {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = empty_directory("full");
-    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
     let basis = aperture.projection(FILE).unwrap().basis;
     let log = files_below(&directory.join(LOG_DIRECTORY));
     let set = |mode| {
@@ -444,7 +486,7 @@ fn a_save_the_log_cannot_take_has_no_known_settlement() {
 #[test]
 fn a_site_holds_up_to_the_limit_and_nothing_is_submitted_above_it() {
     let directory = empty_directory("large");
-    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
     let largest = vec![0x2A; MAX_CONTENT_BYTES];
     save(&mut aperture, 1, FILE, &vec![0x2A; 300 * 1024]);
     save(&mut aperture, 2, FILE, &largest);
@@ -463,7 +505,7 @@ fn a_site_holds_up_to_the_limit_and_nothing_is_submitted_above_it() {
     assert_eq!(aperture.projection(FILE).unwrap(), before);
     drop(aperture);
 
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut aperture = open(&directory, GRANTED).unwrap();
     assert_eq!(bytes(&mut aperture, FILE), largest);
     // Nothing holds the ID, so it is free for a proposal that fits.
     save(&mut aperture, 3, FILE, b"small");
@@ -498,7 +540,7 @@ fn a_genesis_names_each_site_once_and_nothing_too_large() {
 
 #[test]
 fn each_refusal_has_its_reason_and_changes_no_content() {
-    let mut aperture = RuntimeFileAperture::ephemeral(&genesis(), GRANTED).unwrap();
+    let mut aperture = ephemeral(&genesis(), GRANTED).unwrap();
     let first = aperture.projection(FILE).unwrap().basis;
     let elsewhere = aperture.projection(OTHER).unwrap().basis;
     save(&mut aperture, 1, FILE, b"two");
@@ -532,7 +574,7 @@ fn each_refusal_has_its_reason_and_changes_no_content() {
 
 #[test]
 fn a_save_of_the_current_bytes_is_unchanged_and_leaves_the_basis_valid() {
-    let mut aperture = RuntimeFileAperture::ephemeral(&genesis(), GRANTED).unwrap();
+    let mut aperture = ephemeral(&genesis(), GRANTED).unwrap();
     let read = aperture.projection(FILE).unwrap();
     let same = aperture
         .propose_content(&proposal(1, FILE, read.basis, b"one"))
@@ -557,7 +599,7 @@ fn a_save_of_the_current_bytes_is_unchanged_and_leaves_the_basis_valid() {
 /// since.
 #[test]
 fn a_receipt_is_of_its_own_commit_also_on_a_retry() {
-    let mut aperture = RuntimeFileAperture::ephemeral(&genesis(), GRANTED).unwrap();
+    let mut aperture = ephemeral(&genesis(), GRANTED).unwrap();
     let basis = aperture.projection(FILE).unwrap().basis;
     let first = proposal(1, FILE, basis, b"two");
     let receipt = aperture.propose_content(&first).unwrap();
@@ -577,7 +619,7 @@ fn a_receipt_is_of_its_own_commit_also_on_a_retry() {
 
 #[test]
 fn each_part_of_the_input_counts_and_the_acknowledgement_does_not() {
-    let mut aperture = RuntimeFileAperture::ephemeral(&genesis(), GRANTED).unwrap();
+    let mut aperture = ephemeral(&genesis(), GRANTED).unwrap();
     let basis = aperture.projection(FILE).unwrap().basis;
     let elsewhere = aperture.projection(OTHER).unwrap().basis;
     let made = proposal(2, FILE, basis, b"two");
@@ -600,34 +642,24 @@ fn each_part_of_the_input_counts_and_the_acknowledgement_does_not() {
             ))
         );
     }
+    save(&mut aperture, 1, OTHER, b"four");
     let acknowledging = made.acknowledging(1);
     assert_eq!(aperture.propose_content(&acknowledging).unwrap(), receipt);
 
     // The same number in another session is another operation.
-    for (incarnation, ordinal, content) in [(0x1A, 1, &b"three"[..]), (0x1B, 0, b"four")] {
-        let session = FileSessionId::from_parts(
-            FileApertureIncarnation::from_bytes([incarnation; 16]),
-            ordinal,
-        );
-        let next = FileContentProposal::new(
-            FileOperationId::new(session, NonZeroU64::new(2).unwrap()),
-            GRANTED,
-            FILE,
-            aperture.projection(FILE).unwrap().basis,
-            content,
-        )
-        .unwrap();
-        assert!(matches!(
-            aperture.propose_content(&next).unwrap().decision,
-            FileContentDecision::Committed { .. }
-        ));
-    }
+    let another = session(&mut aperture);
+    let mut next = proposal(2, FILE, aperture.projection(FILE).unwrap().basis, b"three");
+    next.operation_id = numbered(another, 2);
+    assert!(matches!(
+        aperture.propose_content(&next).unwrap().decision,
+        FileContentDecision::Committed { .. }
+    ));
 }
 
 #[test]
 fn an_operation_id_with_other_input_is_malformed_also_after_a_restart() {
     let directory = empty_directory("reuse");
-    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
     save(&mut aperture, 1, FILE, b"two");
     let reused = Err(FileProposalError::MalformedRequest(
         FileApertureError::OperationIdReused {
@@ -639,7 +671,7 @@ fn an_operation_id_with_other_input_is_malformed_also_after_a_restart() {
     assert_eq!(aperture.propose_content(&other), reused);
     drop(aperture);
 
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut aperture = open(&directory, GRANTED).unwrap();
     assert_eq!(aperture.propose_content(&other), reused);
     assert_eq!(bytes(&mut aperture, FILE), b"two");
 }
@@ -657,7 +689,7 @@ fn segment_of(directory: &Path) -> PathBuf {
 #[test]
 fn a_damaged_length_in_the_log_is_refused_and_nothing_is_lost() {
     let directory = empty_directory("damaged-length");
-    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
     for (number, content) in [(1, &b"s1"[..]), (2, b"s2"), (3, b"s3")] {
         save(&mut aperture, number, FILE, content);
     }
@@ -671,7 +703,7 @@ fn a_damaged_length_in_the_log_is_refused_and_nothing_is_lost() {
         fs::write(&segment, damaged).unwrap();
         let before = contents(&directory);
         for _ in 0..2 {
-            let refused = RuntimeFileAperture::open(&directory, GRANTED).unwrap_err();
+            let refused = open(&directory, GRANTED).unwrap_err();
             let text = refused.to_string();
             assert!(
                 text.contains(&format!("WAL segment 1 is damaged at byte {start}:")),
@@ -683,7 +715,7 @@ fn a_damaged_length_in_the_log_is_refused_and_nothing_is_lost() {
         start += 17 + usize::try_from(u64::from_le_bytes(*length)).unwrap() + 32;
     }
     fs::write(&segment, whole).unwrap();
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut aperture = open(&directory, GRANTED).unwrap();
     assert_eq!(bytes(&mut aperture, FILE), b"s3");
 }
 
@@ -711,7 +743,7 @@ fn contents(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 #[test]
 fn a_proposal_without_authority_gets_one_denial_whatever_it_names() {
     let directory = empty_directory("denied");
-    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
     let used = save(&mut aperture, 1, FILE, b"two");
     let refused = proposal(2, FILE, used.previous_basis, b"three");
     let stale = aperture.propose_content(&refused).unwrap();
@@ -753,7 +785,7 @@ fn a_proposal_without_authority_gets_one_denial_whatever_it_names() {
     assert!(contents(&directory) == log, "an attempt is in the log");
     drop(aperture);
 
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut aperture = open(&directory, GRANTED).unwrap();
     let log = contents(&directory);
     every_one_is_denied(&mut aperture);
     assert_eq!(aperture.projection(FILE).unwrap(), now);
@@ -767,7 +799,7 @@ fn a_proposal_without_authority_gets_one_denial_whatever_it_names() {
 /// The version is read first, and it says nothing of what is held.
 #[test]
 fn another_contract_version_is_malformed_with_and_without_authority() {
-    let mut aperture = RuntimeFileAperture::ephemeral(&genesis(), GRANTED).unwrap();
+    let mut aperture = ephemeral(&genesis(), GRANTED).unwrap();
     let basis = aperture.projection(FILE).unwrap().basis;
     let version = FileContractVersion::from_u32(2);
     for site in [FILE, ABSENT] {
@@ -787,7 +819,7 @@ fn another_contract_version_is_malformed_with_and_without_authority() {
 #[test]
 fn an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id() {
     let directory = empty_directory("one-settlement");
-    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
     let basis = aperture.projection(FILE).unwrap().basis;
     let theirs = claiming(UNGRANTED, &proposal(1, FILE, basis, b"theirs"));
     let same = claiming(UNGRANTED, &proposal(1, FILE, basis, b"mine"));
@@ -800,7 +832,7 @@ fn an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id() {
     denied(&mut aperture);
     drop(aperture);
 
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut aperture = open(&directory, GRANTED).unwrap();
     denied(&mut aperture);
     let mine = proposal(1, FILE, aperture.projection(FILE).unwrap().basis, b"mine");
     let settled = aperture.propose_content(&mine).unwrap();
@@ -814,13 +846,13 @@ fn an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id() {
 
     // The host grants another authority now. Its owner is denied, also for
     // what it once did, and gets its answer again when its grant is back.
-    let mut aperture = RuntimeFileAperture::open(&directory, UNGRANTED).unwrap();
+    let mut aperture = open(&directory, UNGRANTED).unwrap();
     assert_eq!(
         aperture.propose_content(&mine),
         Err(FileProposalError::Denied)
     );
     drop(aperture);
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut aperture = open(&directory, GRANTED).unwrap();
     denied(&mut aperture);
     assert_eq!(aperture.propose_content(&mine).unwrap(), settled);
 }
@@ -832,19 +864,19 @@ fn an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id() {
 #[test]
 fn a_denied_retry_does_not_free_the_number_of_its_operation() {
     let directory = empty_directory("denied-retry");
-    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
     let landed = save(&mut aperture, 1, FILE, b"two");
     let made = proposal(1, FILE, landed.previous_basis, b"two");
     drop(aperture);
 
-    let mut aperture = RuntimeFileAperture::open(&directory, UNGRANTED).unwrap();
+    let mut aperture = open(&directory, UNGRANTED).unwrap();
     assert_eq!(
         aperture.propose_content(&made),
         Err(FileProposalError::Denied)
     );
     drop(aperture);
 
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut aperture = open(&directory, GRANTED).unwrap();
     let now = aperture.projection(FILE).unwrap().basis;
     assert_eq!(
         aperture.propose_content(&proposal(1, FILE, now, b"three")),
@@ -865,12 +897,12 @@ fn a_denied_retry_does_not_free_the_number_of_its_operation() {
 #[test]
 fn an_operation_refused_for_its_site_or_its_token_is_kept_across_a_restart() {
     let directory = empty_directory("refused");
-    let first = RuntimeFileAperture::create(&directory, &genesis(), GRANTED)
+    let first = create(&directory, &genesis(), GRANTED)
         .unwrap()
         .projection(FILE)
         .unwrap()
         .basis;
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut aperture = open(&directory, GRANTED).unwrap();
     let elsewhere = aperture.projection(OTHER).unwrap().basis;
     let refused = [
         (1, FILE, first, FileObstructionReason::UnknownBasis),
@@ -910,11 +942,11 @@ fn an_operation_refused_for_its_site_or_its_token_is_kept_across_a_restart() {
     });
     assert!(bytes_kept, "the log holds what was refused");
 
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut aperture = open(&directory, GRANTED).unwrap();
     kept(&mut aperture);
     save(&mut aperture, 6, FILE, b"two");
     drop(aperture);
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut aperture = open(&directory, GRANTED).unwrap();
     assert_eq!(bytes(&mut aperture, FILE), b"two");
     let (made, receipt) = &refused[0];
     assert_eq!(&aperture.propose_content(made).unwrap(), receipt);

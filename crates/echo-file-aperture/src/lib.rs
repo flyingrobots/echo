@@ -83,7 +83,8 @@ pub use evidence::{
 pub use read::{FileDiscoveryError, FileReadError};
 
 pub use session::{
-    FileApertureIncarnation, FileOperationId, FileSessionError, FileSessionId, FileSessionLimits,
+    FileApertureIncarnation, FileOperationId, FileSessionAuthority, FileSessionError,
+    FileSessionId, FileSessionLimits,
 };
 use session::{Sessions, Standing, UndecidedAcknowledged};
 pub use transition::{FileBindingTransition, FileTransitionError, FileTransitionEvent};
@@ -1312,8 +1313,9 @@ impl InMemoryFileAperture {
     }
 
     /// Binds the aperture to one authority: a proposal that claims another
-    /// is denied. One that was never bound decides a proposal under any
-    /// capability.
+    /// is denied, and so is a session of another. One that was never bound
+    /// decides a proposal under any capability, in the sessions it opened
+    /// itself.
     ///
     /// It covers proposals. A read names no capability, and this reference
     /// answers one for every caller.
@@ -1321,6 +1323,14 @@ impl InMemoryFileAperture {
     pub const fn bound_to(mut self, capability: FileCapabilityRef) -> Self {
         self.bound_to = Some(capability);
         self
+    }
+
+    /// The authority its sessions are opened under.
+    fn authority(&self) -> FileSessionAuthority {
+        self.bound_to.map_or(
+            FileSessionAuthority::UNBOUND,
+            FileSessionAuthority::for_capability,
+        )
     }
 
     /// Opens a session for one issuer to number its operations in.
@@ -1338,7 +1348,7 @@ impl InMemoryFileAperture {
     /// waiting for an answer. Returns [`FileSessionError::Exhausted`] when
     /// there is no identity left that was not issued.
     pub fn open_session(&mut self) -> Result<FileSessionId, FileSessionError> {
-        self.sessions.open()
+        self.sessions.open(self.authority())
     }
 
     /// Confirms that the issuer of a session has written it down. From then
@@ -1349,8 +1359,10 @@ impl InMemoryFileAperture {
     ///
     /// Returns [`FileSessionError::NotLive`] when the session gave way,
     /// was closed, or was never issued by this aperture. The issuer opens another. It has lost nothing if it never
-    /// confirmed this one.
+    /// confirmed this one. Returns [`FileSessionError::Denied`] when the
+    /// session was opened under another authority.
     pub fn confirm_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
+        self.ensure_own(session)?;
         self.sessions.confirm(session)
     }
 
@@ -1361,8 +1373,24 @@ impl InMemoryFileAperture {
     /// [`FileProposalError::OutcomeUnknown`], unless it is malformed. Closing a session that is not
     /// live changes nothing, so an issuer that did not hear the answer closes
     /// it again.
-    pub fn close_session(&mut self, session: FileSessionId) {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FileSessionError::Denied`] when the session was opened under
+    /// another authority.
+    pub fn close_session(&mut self, session: FileSessionId) -> Result<(), FileSessionError> {
+        self.ensure_own(session)?;
         self.sessions.close(session);
+        Ok(())
+    }
+
+    /// Refuses a session of another authority, and looks at nothing else.
+    fn ensure_own(&self, session: FileSessionId) -> Result<(), FileSessionError> {
+        if session.authority() == self.authority() {
+            Ok(())
+        } else {
+            Err(FileSessionError::Denied)
+        }
     }
 
     /// How many decided operations the aperture remembers now. It is never
@@ -1741,7 +1769,8 @@ impl InMemoryFileAperture {
     /// This reference supports [`FileContractVersion::CURRENT`] and no
     /// other. The authority is decided next. An aperture that was bound with
     /// [`InMemoryFileAperture::bound_to`] denies a proposal that claims
-    /// another capability, as [`FileProposalError::Denied`]. Such a proposal
+    /// another capability, or that names a session of another authority, as
+    /// [`FileProposalError::Denied`]. Such a proposal
     /// is no operation: it takes no operation ID and no acknowledgement, and
     /// nothing is remembered of it. An aperture that was not bound enforces
     /// nothing.
@@ -1749,7 +1778,8 @@ impl InMemoryFileAperture {
     /// # Errors
     ///
     /// Returns [`FileProposalError::Denied`] when the aperture is bound to
-    /// another authority than the proposal claims.
+    /// another authority than the proposal claims, or its session was opened
+    /// under another.
     /// Returns [`FileProposalError::MalformedRequest`] when the proposal
     /// names a contract version this aperture does not support, when the
     /// proposed bytes are too long for deterministic encoding, when the
@@ -1795,7 +1825,9 @@ impl InMemoryFileAperture {
         };
         // Before anything the proposal names is looked at. What it claims
         // without authority is no operation, so nothing is recorded of it.
-        if self.bound_to.is_some_and(|granted| granted != capability) {
+        if self.bound_to.is_some_and(|granted| granted != capability)
+            || operation_id.session().authority() != self.authority()
+        {
             return Err(FileProposalError::Denied);
         }
         let byte_len = ensure_len_fits(bytes.len()).map_err(FileProposalError::MalformedRequest)?;

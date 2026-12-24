@@ -18,7 +18,7 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use echo_file_aperture::{
-    FileApertureIncarnation, FileBindingScope, FileOperationId, FileSessionId,
+    FileApertureIncarnation, FileBindingScope, FileOperationId, FileSessionAuthority,
 };
 
 use super::*;
@@ -62,6 +62,44 @@ fn empty_directory(label: &str) -> PathBuf {
         .unwrap()
 }
 
+/// Room for every number used here.
+const LIMITS: FileSessionLimits = FileSessionLimits {
+    window: NonZeroU64::MAX,
+    ..FileSessionLimits::DEFAULT
+};
+const STORE: FileApertureIncarnation = FileApertureIncarnation::from_bytes([0x1A; 16]);
+
+fn create(
+    directory: &Path,
+    genesis: &FileGenesis,
+    granted: FileCapabilityRef,
+) -> Result<RuntimeFileAperture, OpenError> {
+    RuntimeFileAperture::create(directory, genesis, STORE, granted, LIMITS).map(with_a_session)
+}
+
+fn open(directory: &Path, granted: FileCapabilityRef) -> Result<RuntimeFileAperture, OpenError> {
+    RuntimeFileAperture::open(directory, granted, LIMITS)
+}
+
+fn ephemeral(
+    genesis: &FileGenesis,
+    granted: FileCapabilityRef,
+) -> Result<RuntimeFileAperture, OpenError> {
+    RuntimeFileAperture::ephemeral(genesis, STORE, granted, LIMITS).map(with_a_session)
+}
+
+/// Opens the session that every proposal here is made in.
+fn with_a_session(mut aperture: RuntimeFileAperture) -> RuntimeFileAperture {
+    let session = aperture.open_session().unwrap();
+    assert_eq!(session, first_session());
+    aperture.confirm_session(session).unwrap();
+    aperture
+}
+
+fn first_session() -> FileSessionId {
+    FileSessionId::from_parts(FileSessionAuthority::for_capability(GRANTED), STORE, 0)
+}
+
 /// A proposal on a read made now.
 fn proposal(
     aperture: &mut RuntimeFileAperture,
@@ -69,8 +107,7 @@ fn proposal(
     site: FileSiteId,
     bytes: &[u8],
 ) -> FileContentProposal {
-    let session = FileSessionId::from_parts(FileApertureIncarnation::from_bytes([0x1A; 16]), 0);
-    let operation = FileOperationId::new(session, NonZeroU64::new(number).unwrap());
+    let operation = FileOperationId::new(first_session(), NonZeroU64::new(number).unwrap());
     let basis = aperture.projection(site).unwrap().basis;
     FileContentProposal::new(operation, GRANTED, site, basis, bytes).unwrap()
 }
@@ -92,7 +129,7 @@ fn closed_with_one_undecided(
     bytes: &[u8],
 ) -> (PathBuf, FileContentProposal) {
     let directory = empty_directory(label);
-    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
     let undecided = proposal(&mut aperture, number, FILE, bytes);
     submit_alone(&mut aperture, &undecided);
     (directory, undecided)
@@ -101,7 +138,7 @@ fn closed_with_one_undecided(
 #[test]
 fn opening_decides_what_was_accepted_before_anybody_reads() {
     let (directory, undecided) = closed_with_one_undecided("visible", 1, b"accepted");
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut aperture = open(&directory, GRANTED).unwrap();
     assert_eq!(aperture.projection(FILE).unwrap().bytes, b"accepted");
 
     let decided = aperture.propose_content(&undecided).unwrap();
@@ -110,7 +147,7 @@ fn opening_decides_what_was_accepted_before_anybody_reads() {
         "{decided:?}"
     );
     drop(aperture);
-    let mut again = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut again = open(&directory, GRANTED).unwrap();
     assert_eq!(again.propose_content(&undecided).unwrap(), decided);
 }
 
@@ -120,7 +157,7 @@ fn opening_decides_what_was_accepted_before_anybody_reads() {
 fn an_undecided_save_of_the_same_bytes_obstructs_no_later_save() {
     for number in 1..=8 {
         let (directory, _) = closed_with_one_undecided("unchanged", number, b"one");
-        let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+        let mut aperture = open(&directory, GRANTED).unwrap();
         let next = proposal(&mut aperture, 100, FILE, b"two");
         let receipt = aperture.propose_content(&next).unwrap();
         assert!(
@@ -138,7 +175,7 @@ fn a_proposal_whose_tick_failed_shares_no_tick_with_the_next() {
 
     for number in 1..=8 {
         let directory = empty_directory("failed-tick");
-        let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+        let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
         let first = proposal(&mut aperture, number, FILE, b"one");
         let earlier = proposal(&mut aperture, 50, OTHER, b"earlier");
         let decided = aperture.propose_content(&earlier).unwrap();
@@ -208,7 +245,7 @@ fn files_below(directory: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn two_saves_of_one_site_in_one_tick_give_one_commit_and_one_conflict() {
-    let mut aperture = RuntimeFileAperture::ephemeral(&genesis(), GRANTED).unwrap();
+    let mut aperture = ephemeral(&genesis(), GRANTED).unwrap();
     let first = proposal(&mut aperture, 1, FILE, b"two");
     let second = proposal(&mut aperture, 2, FILE, b"three");
     submit_alone(&mut aperture, &first);
@@ -229,7 +266,7 @@ fn two_saves_of_one_site_in_one_tick_give_one_commit_and_one_conflict() {
 
 #[test]
 fn two_sites_written_by_one_commit_have_revisions_of_their_own() {
-    let mut aperture = RuntimeFileAperture::ephemeral(&genesis(), GRANTED).unwrap();
+    let mut aperture = ephemeral(&genesis(), GRANTED).unwrap();
     let first = proposal(&mut aperture, 1, FILE, b"two");
     let second = proposal(&mut aperture, 2, OTHER, b"two");
     submit_alone(&mut aperture, &first);
@@ -245,7 +282,7 @@ fn two_sites_written_by_one_commit_have_revisions_of_their_own() {
 #[test]
 fn an_operation_in_the_log_gets_its_first_decision_after_its_site_is_unbound() {
     let directory = empty_directory("unbound");
-    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
     let same = proposal(&mut aperture, 1, FILE, b"one");
     let saved = proposal(&mut aperture, 2, FILE, b"two");
     let stale = proposal(&mut aperture, 3, FILE, b"three");
@@ -265,7 +302,7 @@ fn an_operation_in_the_log_gets_its_first_decision_after_its_site_is_unbound() {
     let mut new = proposal(&mut aperture, 5, FILE, b"five");
     drop(aperture);
 
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut aperture = open(&directory, GRANTED).unwrap();
     assert!(aperture.bindings.remove(&FILE).is_some());
     let again = made
         .each_ref()
@@ -293,7 +330,7 @@ fn a_denial_is_the_same_while_a_proposal_waits_and_the_log_cannot_be_written() {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = empty_directory("denied-while-waiting");
-    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
     let waiting = proposal(&mut aperture, 1, FILE, b"two");
     let mut attempt = proposal(&mut aperture, 2, OTHER, b"theirs");
     attempt.capability = ANOTHER;
@@ -325,7 +362,7 @@ fn a_denial_is_the_same_while_a_proposal_waits_and_the_log_cannot_be_written() {
 #[test]
 fn a_refusal_that_was_accepted_and_not_decided_keeps_its_reason_after_a_restart() {
     let directory = empty_directory("undecided-refusals");
-    let mut aperture = RuntimeFileAperture::create(&directory, &genesis(), GRANTED).unwrap();
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
     let mut absent = proposal(&mut aperture, 1, FILE, b"two");
     absent.site_id = ABSENT;
     let early = proposal(&mut aperture, 2, FILE, b"two");
@@ -334,7 +371,7 @@ fn a_refusal_that_was_accepted_and_not_decided_keeps_its_reason_after_a_restart(
     submit_alone(&mut aperture, &early);
     drop(aperture);
 
-    let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+    let mut aperture = open(&directory, GRANTED).unwrap();
     assert_eq!(aperture.projection(FILE).unwrap().basis, early.basis);
     for (made, reason) in [
         (&absent, FileObstructionReason::UnresolvedSite),
@@ -354,7 +391,7 @@ fn a_refusal_that_was_accepted_and_not_decided_keeps_its_reason_after_a_restart(
 #[test]
 fn an_operation_whose_grant_ended_before_its_tick_is_refused_once_and_for_good() {
     let (directory, made) = closed_with_one_undecided("grant-ended", 1, b"two");
-    let mut aperture = RuntimeFileAperture::open(&directory, ANOTHER).unwrap();
+    let mut aperture = open(&directory, ANOTHER).unwrap();
     let mut elsewhere = made.clone();
     elsewhere.site_id = ABSENT;
     for attempt in [&made, &elsewhere] {
@@ -365,7 +402,7 @@ fn an_operation_whose_grant_ended_before_its_tick_is_refused_once_and_for_good()
 
     let mut first = None;
     for _ in 0..2 {
-        let mut aperture = RuntimeFileAperture::open(&directory, GRANTED).unwrap();
+        let mut aperture = open(&directory, GRANTED).unwrap();
         let settled = aperture.propose_content(&made).unwrap();
         assert_eq!(
             settled.decision.obstruction(),
@@ -381,4 +418,245 @@ fn an_operation_whose_grant_ended_before_its_tick_is_refused_once_and_for_good()
             ))
         ));
     }
+}
+
+/// What an acknowledgement covers has to be decided, and not only accepted.
+/// Closing the session is the other way to be finished with an operation, so
+/// that decides it first and nothing is left for a later opening to decide.
+#[test]
+fn an_undecided_operation_is_not_acknowledged_and_is_decided_before_its_session_closes() {
+    let directory = empty_directory("close-undecided");
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
+    let waiting = proposal(&mut aperture, 1, FILE, b"two");
+    submit_alone(&mut aperture, &waiting);
+    let next = proposal(&mut aperture, 2, OTHER, b"next").acknowledging(1);
+    let unsettled = FileApertureError::UnsettledAcknowledged {
+        session: first_session(),
+        number: NonZeroU64::MIN,
+    };
+    assert_eq!(aperture.propose_content(&next), Err(malformed(unsettled)));
+    assert_eq!(aperture.projection(FILE).unwrap().bytes, b"one");
+
+    aperture.close_session(first_session()).unwrap();
+    let held = aperture.projection(FILE).unwrap();
+    assert_eq!(held.bytes, b"two");
+    drop(aperture);
+    let mut aperture = open(&directory, GRANTED).unwrap();
+    assert_eq!(aperture.projection(FILE).unwrap(), held);
+    let settled = aperture.propose_content(&waiting).unwrap();
+    assert!(matches!(
+        settled.decision,
+        FileContentDecision::Committed { .. }
+    ));
+}
+
+/// The one place where the sessions of other authorities show: the log holds
+/// 1024 of all authorities together. The caller is told of that bound. One of
+/// its own that nobody confirmed gives way, and never one of another.
+#[test]
+fn a_log_full_of_the_sessions_of_others_refuses_and_takes_none_of_theirs() {
+    let mut aperture = ephemeral(&genesis(), GRANTED).unwrap();
+    let waiting = aperture.open_session().unwrap();
+    let theirs = [0xEE; 32];
+    for _ in 2..1024 {
+        aperture.runtime.issue_session(theirs).unwrap();
+    }
+    let next = aperture.open_session().unwrap();
+    let gone = Err(FileSessionError::NotLive { session: waiting });
+    assert_eq!(aperture.confirm_session(waiting), gone);
+    aperture.confirm_session(next).unwrap();
+
+    let full = Err(FileSessionError::NoRoom {
+        limit: std::num::NonZeroUsize::new(1024).unwrap(),
+    });
+    assert_eq!(aperture.open_session(), full);
+    assert_eq!(aperture.runtime.live_sessions(theirs).unwrap().len(), 1022);
+}
+
+/// A change the log cannot take is reported, and can be made again.
+#[cfg(unix)]
+#[test]
+fn a_change_to_a_session_that_the_log_cannot_take_is_not_recorded() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = empty_directory("unrecorded");
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
+    let waiting = aperture.open_session().unwrap();
+    let log = files_below(&directory.join(crate::LOG_DIRECTORY));
+    let set = |mode| {
+        for path in &log {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    set(0o400);
+    let writes_anyway = fs::OpenOptions::new().append(true).open(&log[0]).is_ok();
+    let answers = [
+        aperture.open_session().map(drop),
+        aperture.confirm_session(waiting),
+        aperture.close_session(first_session()),
+    ];
+    set(0o600);
+    if writes_anyway {
+        assert!(std::env::var_os("CI").is_none(), "CI has to run this test");
+        eprintln!("skipped: this user writes to a read-only file");
+        return;
+    }
+    assert_eq!(answers, [Err(FileSessionError::NotRecorded); 3]);
+    aperture.confirm_session(waiting).unwrap();
+    aperture.close_session(first_session()).unwrap();
+}
+
+/// Nobody can read or write the log, so how a session stands is not known.
+/// What this host holds of an operation is still true, and gives its receipt.
+/// For any other the answer never says that nothing happened: the second may
+/// have reached the log.
+#[cfg(unix)]
+#[test]
+fn no_answer_says_that_nothing_happened_while_the_log_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = empty_directory("unreadable");
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
+    let first = proposal(&mut aperture, 1, FILE, b"two");
+    let settled = aperture.propose_content(&first).unwrap();
+    let second = proposal(&mut aperture, 2, FILE, b"three");
+    let third = proposal(&mut aperture, 3, OTHER, b"four");
+    let mut reuse = second.clone();
+    reuse.operation_id = first.operation_id;
+
+    let log = files_below(&directory.join(crate::LOG_DIRECTORY));
+    let set = |mode| {
+        for path in &log {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    set(0o000);
+    let reads_anyway = fs::File::open(&log[0]).is_ok();
+    let sent = aperture.propose_content(&second);
+    let answers = [
+        &second,
+        &first,
+        &reuse,
+        &third,
+        &second.clone().acknowledging(1),
+    ]
+    .map(|made| aperture.propose_content(made));
+    let listed = aperture.live_sessions();
+    set(0o600);
+    if reads_anyway {
+        assert!(std::env::var_os("CI").is_none(), "CI has to run this test");
+        eprintln!("skipped: this user reads every file");
+        return;
+    }
+    assert!(
+        matches!(sent, Err(FileProposalError::IndeterminateSettlement { .. })),
+        "{sent:?}"
+    );
+    let unknown = |made: &FileContentProposal| {
+        Err(FileProposalError::OutcomeUnknown {
+            operation_id: made.operation_id,
+        })
+    };
+    let reused = Err(malformed(FileApertureError::OperationIdReused {
+        operation_id: first.operation_id,
+    }));
+    let want = [
+        unknown(&second),
+        Ok(settled.clone()),
+        reused,
+        unknown(&third),
+        unknown(&second),
+    ];
+    assert_eq!(answers, want);
+    assert!(listed.is_err(), "{listed:?}");
+    drop(aperture);
+
+    // The next host answers each with one decision.
+    let mut aperture = open(&directory, GRANTED).unwrap();
+    assert_eq!(aperture.propose_content(&first).unwrap(), settled);
+    aperture.projection(FILE).unwrap();
+    let decided = aperture.propose_content(&second).unwrap();
+    assert!(matches!(
+        decided.decision,
+        FileContentDecision::Committed { .. }
+    ));
+    assert_eq!(aperture.propose_content(&second).unwrap(), decided);
+}
+
+/// The proposal may be in the log since its append failed. While an earlier
+/// one keeps it from being sent again, it is not told that it was not sent.
+/// One this host never sent is.
+#[cfg(unix)]
+#[test]
+fn a_proposal_that_may_be_in_the_log_is_not_called_unsubmitted_while_it_waits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = empty_directory("unsure");
+    let mut aperture = create(&directory, &genesis(), GRANTED).unwrap();
+    let unsure = proposal(&mut aperture, 1, FILE, b"two");
+    let waiting = proposal(&mut aperture, 2, OTHER, b"waiting");
+    let never = proposal(&mut aperture, 3, FILE, b"never");
+    let log = files_below(&directory.join(crate::LOG_DIRECTORY));
+    let set = |mode| {
+        for path in &log {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    set(0o400);
+    let writes_anyway = fs::OpenOptions::new().append(true).open(&log[0]).is_ok();
+    let sent = aperture.propose_content(&unsure);
+    set(0o600);
+    submit_alone(&mut aperture, &waiting);
+    set(0o400);
+    let answers = [&unsure, &never].map(|made| aperture.propose_content(made));
+    set(0o600);
+    if writes_anyway {
+        assert!(std::env::var_os("CI").is_none(), "CI has to run this test");
+        eprintln!("skipped: this user writes to a read-only file");
+        return;
+    }
+    assert!(
+        matches!(sent, Err(FileProposalError::IndeterminateSettlement { .. })),
+        "{sent:?}"
+    );
+    let operation_id = unsure.operation_id;
+    let [unsure_answer, never_answer] = answers;
+    assert_eq!(
+        unsure_answer,
+        Err(FileProposalError::OutcomeUnknown { operation_id })
+    );
+    assert!(
+        matches!(
+            never_answer,
+            Err(FileProposalError::InfrastructureFailure { .. })
+        ),
+        "{never_answer:?}"
+    );
+    // The log takes writes again, so it is sent again and decided once.
+    let decided = aperture.propose_content(&unsure).unwrap();
+    assert!(matches!(
+        decided.decision,
+        FileContentDecision::Committed { .. }
+    ));
+    drop(aperture);
+    let mut aperture = open(&directory, GRANTED).unwrap();
+    assert_eq!(aperture.propose_content(&unsure).unwrap(), decided);
+}
+
+/// No aperture loses a declaration. If one did, a save that landed is not
+/// answered as one that did not.
+#[test]
+fn a_commit_that_cannot_be_described_is_not_called_undone() {
+    let mut aperture = ephemeral(&genesis(), GRANTED).unwrap();
+    let made = proposal(&mut aperture, 1, FILE, b"two");
+    aperture.propose_content(&made).unwrap();
+    aperture.declared.remove(&FILE).unwrap();
+    let answer = aperture.propose_content(&made);
+    assert!(
+        matches!(
+            answer,
+            Err(FileProposalError::IndeterminateSettlement { .. })
+        ),
+        "{answer:?}"
+    );
 }

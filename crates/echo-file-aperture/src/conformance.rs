@@ -38,12 +38,12 @@ use std::error::Error;
 use std::num::{NonZeroU64, NonZeroUsize};
 
 use crate::{
-    CausalSiteId, FileAperture, FileApertureError, FileBasisToken, FileBindingFailure,
-    FileCapabilityRef, FileContentDecision, FileContentDigest, FileContentIntentReceipt,
-    FileContentProjection, FileContentProposal, FileContentRevision, FileContractVersion,
-    FileDiscoveryError, FileEvidence, FileObstructionReason, FileOperationId, FileOpticAperture,
-    FileOpticLaw, FileProposalError, FileReadError, FileSessionError, FileSessionId,
-    FileSessionLimits, FileSiteId, HostFileIdentity,
+    CausalSiteId, FileAperture, FileApertureError, FileApertureIncarnation, FileBasisToken,
+    FileBindingFailure, FileCapabilityRef, FileContentDecision, FileContentDigest,
+    FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileContentRevision,
+    FileContractVersion, FileDiscoveryError, FileEvidence, FileObstructionReason, FileOperationId,
+    FileOpticAperture, FileOpticLaw, FileProposalError, FileReadError, FileSessionAuthority,
+    FileSessionError, FileSessionId, FileSessionLimits, FileSiteId, HostFileIdentity,
 };
 
 /// What a case ends with. The error says what the implementation did wrong.
@@ -166,13 +166,14 @@ const ABOUT_AUTHORITY_TO_READ: [&str; 4] = [
 ];
 
 /// The cases about authority to propose, in the order of [`cases`].
-const ABOUT_AUTHORITY_TO_PROPOSE: [&str; 6] = [
+const ABOUT_AUTHORITY_TO_PROPOSE: [&str; 7] = [
     "a_proposal_without_authority_gets_one_denial_whatever_it_names",
     "a_denied_proposal_takes_no_operation_id",
     "a_denied_proposal_moves_no_window_and_forgets_nothing",
     "a_denied_proposal_is_not_settled_and_cannot_be_acknowledged",
     "an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id",
     "a_denied_retry_does_not_free_the_number_of_its_operation",
+    "a_session_of_another_authority_is_denied_and_stays_its_owners",
 ];
 
 /// The names of the cases that [`failures`] counts as passed without having
@@ -235,6 +236,7 @@ cases![
     a_denied_proposal_is_not_settled_and_cannot_be_acknowledged,
     an_admitted_operation_has_one_settlement_whatever_is_denied_under_its_id,
     a_denied_retry_does_not_free_the_number_of_its_operation,
+    a_session_of_another_authority_is_denied_and_stays_its_owners,
     // Typed outcomes.
     a_proposal_on_the_current_basis_that_changes_content_is_committed,
     a_proposal_for_a_site_the_aperture_never_saw_is_obstructed_as_unresolved,
@@ -260,6 +262,7 @@ cases![
     an_unconfirmed_session_can_be_closed,
     a_closed_session_decides_nothing_more,
     a_session_that_was_never_issued_is_malformed,
+    a_session_of_another_life_decides_nothing,
     // Requests and receipts.
     a_request_built_with_the_current_contract_version_is_accepted,
     a_request_in_an_unsupported_contract_version_is_malformed_and_decides_nothing,
@@ -337,6 +340,16 @@ const fn limits(sessions: usize, window: u64) -> FileSessionLimits {
 const fn operation(session: FileSessionId, number: u64) -> FileOperationId {
     let number = NonZeroU64::MIN.saturating_add(number.saturating_sub(1));
     FileOperationId::new(session, number)
+}
+
+/// A life of an aperture that did not issue `session`.
+fn another_life(session: FileSessionId) -> FileApertureIncarnation {
+    FileApertureIncarnation::from_bytes(session.incarnation().as_bytes().map(|byte| !byte))
+}
+
+/// `session` with `ordinal` in place of its own.
+const fn another_ordinal(session: FileSessionId, ordinal: u64) -> FileSessionId {
+    FileSessionId::from_parts(session.authority(), session.incarnation(), ordinal)
 }
 
 const fn unknown(operation_id: FileOperationId) -> Settlement {
@@ -1055,7 +1068,7 @@ fn a_proposal_without_authority_gets_one_denial_whatever_it_names<S: Subject>(
     run.aperture.close_session(closed)?;
     let unconfirmed = run.aperture.open_session()?;
     let ordinal = unconfirmed.ordinal().checked_add(1).ok_or("an ordinal")?;
-    let never = FileSessionId::from_parts(unconfirmed.incarnation(), ordinal);
+    let never = another_ordinal(unconfirmed, ordinal);
     let left = run.read(FILE)?.basis;
     let elsewhere = run.read(OTHER)?.basis;
     let used = run.save(operation(session, 1), FILE, left, b"two")?;
@@ -1222,6 +1235,53 @@ fn a_denied_retry_does_not_free_the_number_of_its_operation<S: Subject>(subject:
     ensure_eq!(writer.run.send(&save)?, first, "the same input again");
     let next = writer.save(2, FILE, now, b"three")?.acknowledging(1);
     let receipt = writer.run.send(&next)?;
+    ensure!(committed(&receipt), "got {:?}", receipt.decision);
+    Ok(())
+}
+
+/// A caller with authority of its own names a session of somebody else, as it
+/// is, in another life, and one nobody was issued. The answer is one denial,
+/// also for a request that is malformed in another way. The session it does
+/// not name moves no less than the one it names.
+fn a_session_of_another_authority_is_denied_and_stays_its_owners<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let Some(ungranted) = subject.ungranted() else {
+        return Ok(());
+    };
+    let mut run = Run::open(subject, limits(2, 2))?;
+    let session = run.session()?;
+    let basis = run.read(FILE)?.basis;
+    let first = run.save(operation(session, 1), FILE, basis, b"two")?;
+    let answer = run.send(&first);
+    let held = run.read(FILE)?;
+
+    let authority = FileSessionAuthority::for_capability(ungranted);
+    for incarnation in [session.incarnation(), another_life(session)] {
+        for ordinal in [session.ordinal(), u64::MAX] {
+            let theirs = FileSessionId::from_parts(authority, incarnation, ordinal);
+            for number in [1, 2, 9] {
+                let save = run.save(operation(theirs, number), FILE, held.basis, b"three")?;
+                for through in [0, 1, u64::MAX] {
+                    denied(&mut run, &save.clone().acknowledging(through))?;
+                }
+            }
+            let denied = Err(FileSessionError::Denied);
+            ensure_eq!(run.aperture.confirm_session(theirs), denied, "confirming");
+            ensure_eq!(run.aperture.close_session(theirs), denied, "closing");
+        }
+    }
+
+    ensure_eq!(run.read(FILE)?, held, "the reading after them");
+    ensure_eq!(run.send(&first), answer, "a retry in the caller's own");
+    let third = run.save(operation(session, 3), FILE, held.basis, b"three")?;
+    let full = Err(FileProposalError::WindowFull {
+        operation_id: third.operation_id,
+        last: 2,
+    });
+    ensure_eq!(run.send(&third), full, "the window did not move");
+    let second = run.save(operation(session, 2), FILE, held.basis, b"three")?;
+    let receipt = run.send(&second)?;
     ensure!(committed(&receipt), "got {:?}", receipt.decision);
     Ok(())
 }
@@ -1582,12 +1642,36 @@ fn a_session_that_was_never_issued_is_malformed<S: Subject>(subject: &S) -> Case
     let mut run = Run::open(subject, limits(2, 2))?;
     let issued = run.session()?;
     let ordinal = issued.ordinal().checked_add(1).ok_or("a next ordinal")?;
-    let never = FileSessionId::from_parts(issued.incarnation(), ordinal);
+    let never = another_ordinal(issued, ordinal);
     let basis = run.read(FILE)?.basis;
     let save = run.save(operation(never, 1), FILE, basis, b"two")?;
     let want = malformed(FileApertureError::UnknownSession { session: never });
     ensure_eq!(run.send(&save), want, "a session never issued");
     ensure_eq!(run.read(FILE)?.bytes, HELD, "the site after it");
+    Ok(())
+}
+
+/// The caller's own session from a life of the aperture that is not this one.
+/// What was decided there is not known here, so nothing is decided again. It
+/// cannot be confirmed, and closing it ends nothing.
+fn a_session_of_another_life_decides_nothing<S: Subject>(subject: &S) -> CaseResult {
+    let mut run = Run::open(subject, limits(1, 2))?;
+    let session = run.session()?;
+    let before = FileSessionId::from_parts(
+        session.authority(),
+        another_life(session),
+        session.ordinal(),
+    );
+    let basis = run.read(FILE)?.basis;
+    let save = run.save(operation(before, 1), FILE, basis, b"two")?;
+    ensure_eq!(run.send(&save), unknown(save.operation_id), "a save in it");
+    let gone = Err(FileSessionError::NotLive { session: before });
+    ensure_eq!(run.aperture.confirm_session(before), gone, "confirming it");
+    run.aperture.close_session(before)?;
+    ensure_eq!(run.read(FILE)?.bytes, HELD, "the site after it");
+    let save = run.save(operation(session, 1), FILE, basis, b"two")?;
+    let receipt = run.send(&save)?;
+    ensure!(committed(&receipt), "got {:?}", receipt.decision);
     Ok(())
 }
 

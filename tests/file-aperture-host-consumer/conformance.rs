@@ -14,8 +14,8 @@ use echo_file_aperture::{
     FileApertureError, FileApertureIncarnation, FileBasisToken, FileBindingFailure, FileCommitId,
     FileContentDecision, FileContentDigest, FileContentProposal, FileContractVersion, FileEvidence,
     FileEvidenceGap, FileObstructionReason, FileOperationId, FileOpticAperture, FileOpticLaw,
-    FileProposalError, FileReadingCache, FileRuntimeEvidence, FileSessionId, FileSettlementTick,
-    FileStateRoot, FileSubmissionId,
+    FileProposalError, FileReadingCache, FileRuntimeEvidence, FileSessionAuthority, FileSessionId,
+    FileSettlementTick, FileStateRoot, FileSubmissionId,
 };
 use warp_core::{
     EchoOperationInvocation, EchoOperationInvocationAdmissionErrorKind,
@@ -244,7 +244,7 @@ fn one_number_in_three_sessions_is_three_operations() {
             let incarnation = FileApertureIncarnation::from_bytes(incarnation);
             let mut request = proposal(readme, held, b"changed\n");
             request.operation_id = FileOperationId::new(
-                FileSessionId::from_parts(incarnation, ordinal),
+                FileSessionId::from_parts(FileSessionAuthority::UNBOUND, incarnation, ordinal),
                 NonZeroU64::MIN,
             );
             runtime.submit(&request).expect("a submission")

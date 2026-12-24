@@ -8,8 +8,8 @@
 )]
 
 use echo_collections_slot::{
-    Body, Failure, FailureCategory, OutcomeStatus, Place, SlotArtifact, Subject, SupportKey,
-    SupportKind, SupportSubject, TypedValue, SLOT_FAILURE_TABLE,
+    Body, Failure, FailureCategory, OutcomeStatus, Place, SlotArtifact, SlotArtifactErrorKind,
+    Subject, SupportKey, SupportKind, SupportSubject, TypedValue, SLOT_FAILURE_TABLE,
 };
 
 const VECTORS: &str = include_str!("fixtures/slot-artifact-vectors.txt");
@@ -140,4 +140,31 @@ fn every_subject_kind_round_trips_in_a_refusal() {
         let back = SlotArtifact::decode(&bytes, bytes.len()).expect("decodes");
         assert_eq!(outcome_of(&back), outcome);
     }
+}
+
+fn refusal_kind(outcome: &echo_collections_slot::Outcome) -> SlotArtifactErrorKind {
+    SlotArtifact::encode_outcome(*golden().semantics_digest(), outcome)
+        .expect_err("an outcome that does not read back is not encoded")
+        .kind()
+}
+
+#[test]
+fn an_outcome_that_would_not_decode_is_not_encoded() {
+    let mut empty_intent = outcome_of(&golden());
+    empty_intent.operation.intent.clear();
+    assert_eq!(refusal_kind(&empty_intent), SlotArtifactErrorKind::Shape);
+
+    let mut foreign = outcome_of(&golden());
+    foreign.basis.root.world.push(1);
+    assert_eq!(refusal_kind(&foreign), SlotArtifactErrorKind::ForeignRoot);
+}
+
+#[test]
+fn an_outcome_that_would_decode_to_another_value_is_not_encoded() {
+    use echo_edict_canonical::CanonicalValueV1 as Value;
+    let entry = |key: &str| (Value::Text(key.to_owned()), Value::Integer(1));
+    let mut outcome = outcome_of(&golden());
+    // Canonical CBOR sorts "a" before "b", so this map would read back changed.
+    outcome.basis.evidence.value = Value::Map(vec![entry("b"), entry("a")]);
+    assert_eq!(refusal_kind(&outcome), SlotArtifactErrorKind::Canonical);
 }

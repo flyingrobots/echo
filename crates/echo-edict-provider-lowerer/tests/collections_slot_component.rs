@@ -322,8 +322,12 @@ fn a_request_for_another_target_profile_is_refused() {
 #[test]
 fn extra_inputs_or_an_unbound_core_are_refused() {
     let mut extra = request(honest(), slot_requirement());
-    let again = extra.semantic_inputs[0].clone();
-    extra.semantic_inputs.push(again);
+    // An unrelated input, so that only the total count can refuse it.
+    extra.semantic_inputs.push(SemanticInput {
+        role: "unrelated".to_owned(),
+        kind: SemanticInputKind::Auxiliary("unrelated".to_owned()),
+        artifact: extra.semantic_inputs[0].artifact.clone(),
+    });
     assert_eq!(
         refused(extra).1,
         "echo.provider.collections-slot.input-count"
@@ -333,5 +337,37 @@ fn extra_inputs_or_an_unbound_core_are_refused() {
     assert_eq!(
         refused(unbound).1,
         "echo.provider.collections-slot.request-binding"
+    );
+}
+
+/// The codes of every diagnostic of the refusal, in order.
+fn refusal_codes(request: LoweringRequestV1) -> Vec<String> {
+    lower(request)
+        .expect_err("refused at the boundary")
+        .diagnostics
+        .into_iter()
+        .map(|diagnostic| diagnostic.code)
+        .collect()
+}
+
+#[test]
+fn a_failed_binding_names_the_check_that_refused() {
+    let mut package = request(honest(), slot_requirement());
+    package.semantic_inputs[0].artifact.reference.digest.bytes = vec![0; 32];
+    assert_eq!(
+        refusal_codes(package),
+        [
+            "echo.provider.collections-slot.input-binding",
+            "echo.provider.collections-slot.input-binding.artifact-binding.digest",
+        ]
+    );
+    let mut core = request(honest(), slot_requirement());
+    core.core.artifact.bytes = vec![0xff];
+    assert_eq!(
+        refusal_codes(core),
+        [
+            "echo.provider.collections-slot.request-binding",
+            "echo.provider.collections-slot.request-binding.artifact-binding.decode",
+        ]
     );
 }

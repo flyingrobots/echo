@@ -328,14 +328,24 @@ fn a_request_for_another_target_profile_is_refused() {
 #[test]
 fn extra_inputs_or_an_unbound_core_are_refused() {
     let mut extra = request(honest(), slot_requirement());
-    let again = extra.semantic_inputs[0].clone();
-    extra.semantic_inputs.push(again);
+    // An unrelated input, so that only the total count can refuse it.
+    extra.semantic_inputs.push(SemanticInput {
+        role: "unrelated".to_owned(),
+        kind: SemanticInputKind::Auxiliary("unrelated".to_owned()),
+        artifact: extra.semantic_inputs[0].artifact.clone(),
+    });
     assert_eq!(
         refused(extra).1,
         "echo.verifier.collections-slot.input-count"
     );
     let mut unbound = request(honest(), slot_requirement());
     unbound.core.reference.digest.bytes = vec![0; 32];
+    assert_eq!(
+        refused(unbound).1,
+        "echo.verifier.collections-slot.request-binding"
+    );
+    let mut unbound = request(honest(), slot_requirement());
+    unbound.target_ir.reference.digest.bytes = vec![0; 32];
     assert_eq!(
         refused(unbound).1,
         "echo.verifier.collections-slot.request-binding"

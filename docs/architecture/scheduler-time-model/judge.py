@@ -34,18 +34,16 @@ ORDER = ("admission-order", "semantic-commitments", "state", "restart-decisions"
 # KNOWN DEFECT: the obligations each workload breaks today. A repair empties
 # the lists, as it empties KNOWN_VIOLATIONS in the test.
 KNOWN = {
-    "one intent, then one that follows it": ("semantic-commitments",),
-    "two competing categories": ORDER,
-    "two heads on one worldline": ORDER,
-    "two heads on two worldlines": ORDER,
-    "refusals": ORDER,
-    "deferred work": ORDER,
-    "a commit nobody submitted": ORDER,
-    "simulation time as application state": ORDER,
-    # The Action only reads, so either order leaves the same state.
-    "attempts without a commit": ("admission-order", "semantic-commitments", "restart-decisions"),
-    # Both are decided in one pass, so only the winner changes.
-    "two Actions for one node": ("semantic-commitments", "state", "restart-decisions"),
+    "one intent, then one that follows it": (),
+    "two competing categories": (),
+    "two heads on one worldline": (),
+    "two heads on two worldlines": (),
+    "refusals": (),
+    "deferred work": (),
+    "a commit nobody submitted": (),
+    "simulation time as application state": (),
+    "attempts without a commit": (),
+    "two Actions for one node": (),
     "a stop while both categories wait": ORDER,
     "a turn that is only void": (),
 }

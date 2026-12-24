@@ -5,7 +5,7 @@
 //! The [`WorldlineRuntime`] owns the live ingress path for ADR-0008 Phase 3:
 //! per-head inboxes, deterministic routing, and canonical SuperTick stepping.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 use thiserror::Error;
@@ -1496,7 +1496,8 @@ pub struct WorldlineRuntime {
     heads: PlaybackHeadRegistry,
     /// Ordered set of currently runnable (non-paused) writer heads.
     runnable: RunnableWriterSet,
-    /// Global tick counter (metadata only; not per-worldline identity).
+    /// Counts the passes that recorded a commit or an attempt, and the commits
+    /// made outside a pass. It is not a per-worldline identity.
     global_tick: GlobalTick,
     /// Deterministic route table for default writers.
     default_writers: BTreeMap<WorldlineId, WriterHeadKey>,
@@ -1570,10 +1571,11 @@ pub struct WorldlineRuntime {
     strands: StrandRegistry,
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     fail_next_echo_operation_action_tick_construction: bool,
-    /// Fault injection: the next bounded read's preparation meets a
-    /// candidate-local infrastructure interruption and is void (C007 M7).
+    /// Fault injection: how many of the next bounded reads meet a
+    /// candidate-local infrastructure interruption at their preparation and
+    /// are void (C007 M7).
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
-    void_next_bounded_read: bool,
+    void_next_bounded_reads: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -1912,13 +1914,20 @@ impl WorldlineRuntime {
     }
 
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
-    pub(crate) fn inject_bounded_read_void_for_test(&mut self) {
-        self.void_next_bounded_read = true;
+    pub(crate) fn inject_bounded_read_voids_for_test(&mut self, count: usize) {
+        self.void_next_bounded_reads = count;
+    }
+
+    #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+    pub(crate) const fn bounded_read_voids_left_for_test(&self) -> usize {
+        self.void_next_bounded_reads
     }
 
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     fn take_bounded_read_void_for_test(&mut self) -> bool {
-        std::mem::take(&mut self.void_next_bounded_read)
+        let injected = self.void_next_bounded_reads > 0;
+        self.void_next_bounded_reads = self.void_next_bounded_reads.saturating_sub(1);
+        injected
     }
 
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
@@ -2680,7 +2689,8 @@ impl WorldlineRuntime {
         }
     }
 
-    /// Returns the current correlation tick.
+    /// Returns the current correlation tick. A pass that records neither a
+    /// commit nor an attempt leaves it where it was.
     #[must_use]
     pub fn global_tick(&self) -> GlobalTick {
         self.global_tick
@@ -5852,7 +5862,28 @@ impl SchedulerCoordinator {
         let provenance_before: ProvenanceCheckpoint =
             provenance.checkpoint_for(keys.iter().map(|key| key.worldline_id))?;
 
-        for key in &keys {
+        // One turn for each head. A turn whose Actions are all void records
+        // nothing. If the whole pass records nothing, the parity of the global
+        // tick stays, and void work would keep the other work of these heads
+        // waiting. So each of them takes a second turn, with that work, until
+        // one records. If the pass has a record, the tick moves and the parity
+        // serves the other work next. A second record here would make a
+        // filesystem log undo the pass, and each one after it.
+        let mut heads = keys.iter();
+        let mut void_turns: VecDeque<&WriterHeadKey> = VecDeque::new();
+        loop {
+            let (key, is_after_void_turn) = if let Some(key) = heads.next() {
+                (key, false)
+            } else {
+                let recorded = !records.is_empty() || !action_attempts.is_empty();
+                match void_turns.pop_front() {
+                    Some(key) if !recorded => (key, true),
+                    _ => break,
+                }
+            };
+            // Only a turn of Actions can be void.
+            #[cfg(not(feature = "trusted_runtime"))]
+            let _ = is_after_void_turn;
             #[cfg(feature = "trusted_runtime")]
             let partition_parent_global_tick = runtime.global_tick;
             let inbox = runtime
@@ -5860,7 +5891,11 @@ impl SchedulerCoordinator {
                 .inbox_mut(key)
                 .ok_or(RuntimeError::UnknownHead(*key))?;
             #[cfg(feature = "trusted_runtime")]
-            let admitted = if operation_actions.is_some() {
+            let admitted = if is_after_void_turn {
+                inbox.admit_outside_partition(
+                    crate::echo_operation::echo_operation_action_intent_kind_v1(),
+                )
+            } else if operation_actions.is_some() {
                 inbox.admit_partitioned(
                     crate::echo_operation::echo_operation_action_intent_kind_v1(),
                     crate::echo_operation::ACTION_BATCH_CANDIDATE_LIMIT_V1,
@@ -5879,6 +5914,8 @@ impl SchedulerCoordinator {
             // written after them and before later ones (C016 N1 rule 9).
             #[cfg(feature = "trusted_runtime")]
             let commits_before = records.len();
+            #[cfg(feature = "trusted_runtime")]
+            let attempts_before = action_attempts.len();
 
             let outcome = catch_unwind(AssertUnwindSafe(
                 || -> Result<Option<StepRecord>, RuntimeError> {
@@ -6379,7 +6416,13 @@ impl SchedulerCoordinator {
 
             let record = match outcome {
                 Ok(Ok(Some(record))) => record,
-                Ok(Ok(None)) => continue,
+                Ok(Ok(None)) => {
+                    #[cfg(feature = "trusted_runtime")]
+                    if !is_after_void_turn && action_attempts.len() == attempts_before {
+                        void_turns.push_back(key);
+                    }
+                    continue;
+                }
                 Ok(Err(err)) => {
                     let scope = scheduler_fault_scope_for_error(*key, &err);
                     let cause_digest = scheduler_error_cause_digest(&err);
@@ -6409,7 +6452,12 @@ impl SchedulerCoordinator {
             records.push(record);
         }
 
-        runtime.global_tick = next_global_tick;
+        // The tick counts passes that recorded something. The log then holds
+        // every value it takes, and a pass without a record changes nothing
+        // that a later decision reads (flyingrobots/echo#1206).
+        if !records.is_empty() || !action_attempts.is_empty() {
+            runtime.global_tick = next_global_tick;
+        }
         Ok((
             records,
             operation_outcomes,

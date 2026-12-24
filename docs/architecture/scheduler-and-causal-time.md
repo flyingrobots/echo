@@ -3,11 +3,12 @@
 
 # Scheduler time and causal time
 
-- **Status:** The proposal of section 7 was accepted by the owner on 2026-12-23, with amendments (section 13). Nothing here is implemented, and the format of WAL v2 is not frozen.
-- **Describes:** `flyingrobots/echo` at `b8468ab7b`. Every line number refers to that commit, and paths without a directory are in `crates/warp-core/src`.
+- **Status:** The proposal of section 7 was accepted by the owner on 2026-12-23, with amendments (section 13). The first step of section 7 is implemented ([flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206)). Nothing else is, and the format of WAL v2 is not frozen.
+- **Describes:** `flyingrobots/echo` at `b8468ab7b`. That is the code before the first step, so "today" means that commit, except in section 14. Every line number refers to that commit, and paths without a directory are in `crates/warp-core/src`.
 - **Informs:** decision 7 of the WAL v2 RFC, as the owner amended it on 2026-12-23, [flyingrobots/echo#1789](https://github.com/flyingrobots/echo/issues/1789)
 - **Continues:** [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206), which first reported that a reopened host has another tick than the live one
-- **Will change, with the code that implements it:** the meaning of `GlobalTick` in [Fixed timestep](../invariants/FIXED-TIMESTEP.md) and in the reading ABI, the parity rule in [ADR 0025](../adr/0025-scheduler-owned-executable-operation-actions.md) and in decision 6 of [the scheduler specification](../spec/scheduler-warp-core.md), and rule 6 of ruling C016 N1 in [One admission path](one-admission-path.md). WAL v2 also ends the rule in ADR 0025 and the specification that a head serves one category in each pass, and the refusal in rulings C004, S1, and C016, N1, of a pass with more than one Tick transaction on a filesystem log. The two categories still never share a batch. Each of those texts now has a note that says which decision replaces it and which task implements that. Until then they describe the code
+- **Changed with the first step:** the meaning of `GlobalTick` in [Fixed timestep](../invariants/FIXED-TIMESTEP.md) and in the reading ABI, and the gaps in rule 6 of ruling C016 N1 in [One admission path](one-admission-path.md)
+- **Will change, with the code that implements it:** the parity rule in [ADR 0025](../adr/0025-scheduler-owned-executable-operation-actions.md) and in decision 6 of [the scheduler specification](../spec/scheduler-warp-core.md), and the rest of rule 6. WAL v2 also ends the rule in ADR 0025 and the specification that a head serves one category in each pass, and the refusal in rulings C004, S1, and C016, N1, of a pass with more than one Tick transaction on a filesystem log. The two categories still never share a batch. Each of those texts now has a note that says which decision replaces it and which task implements that. Until then they describe the code
 - **Related:** [Fixed timestep](../invariants/FIXED-TIMESTEP.md), [Merkle commit](../spec/merkle-commit.md), [WAL](../topics/WAL.md)
 
 ## 1. The problem
@@ -188,7 +189,7 @@ It has four limits:
 3. An entry of strand settlement moves the tick without being in the runtime log. No writer puts one there today.
 4. A pass of void work no longer changes the parity, so **void work would starve the other category in a process that lives on.** (b) must not ship without the next rule.
 
-**The turn passes on when it is void.** If a head's Actions are all void and nothing is recorded, the same pass offers the other category. Only Actions can be void, so one direction is enough. Together with (b) this was tried as well: 27 changed lines, the same repairs, and the native request ran in the first pass.
+**The turn passes on when it is void.** If a head's Actions are all void and nothing is recorded, the same pass offers the other category. Only Actions can be void, so one direction is enough. Together with (b) this was tried as well: 27 changed lines, the same repairs, and the native request ran in the first pass. No workload of the trial had void work on one head beside work on another. What was implemented holds the second turn back until the whole pass has recorded nothing (section 7).
 
 ### (c) Decide in the order of acceptance
 
@@ -221,10 +222,12 @@ The owner accepted the first step now and the second with WAL v2. The alternativ
 **First step, now, without a new format of the log.**
 
 1. The tick does not advance on a pass that records neither a commit nor an attempt.
-2. A turn whose Actions are all void passes to the other category in the same pass.
+2. When every head has had its turn and the pass has recorded nothing, each head whose Actions were all void takes a second turn, with the other category. The first of these turns that records ends the pass.
 3. `SchedulerPass` counts all passes of the process for operators. It stays out of the ABI for now. `ABI_VERSION` goes to 13, because two fields of the scheduler status change their meaning.
 
 It repairs the order of categories, the winner between Actions and the commit identities, for silent passes and for passes that only refuse at admission. It also repairs the starvation of one category by void work of the other, and the host that cannot open a log after a silent pass. It meets the acceptance that [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206) has had from the start, that a reopened host has the live tick, without recording a pass. The estimate for this is 6 hours.
+
+The second turns come after all first ones for a reason. A filesystem log takes one Tick transaction per pass and undoes a pass with more ([flyingrobots/echo#819](https://github.com/flyingrobots/echo/issues/819)). If a second turn could record beside the commit of another head, each pass would be undone, and the next one would be the same. If something was recorded, no second turn is needed: the tick moves, and the parity gives the next pass to the other category. The older limit stays: two heads whose first turns both record are refused, with or without void work.
 
 It does **not** repair the interrupted contest, starvation inside a category, the starvation of a category by direct commits, or the influence of other worldlines. The tick stays in every record and digest.
 
@@ -299,7 +302,7 @@ One value still keeps a rebuilt log from being equal in every byte. The sequence
 
 The owner answered on 2026-12-23. Two answers cover the first four points and the sixth: "Approve recorded-round semantics now, including the WASM interface version change and a separate operational pass counter. WAL v2 serves both categories in bounded rounds, Actions first. Treat that priority as explicit, versioned execution policy. Preserve fairness, durable readiness evidence and atomic publication of consequential round results."
 
-1. **`GlobalTick` stops counting passes that record nothing, before WAL v2: decided.** "Count only rounds that record consequential work." It comes with the void rule, with `SchedulerPass` as a counter of its own, and with `ABI_VERSION` 13 ([flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206)).
+1. **`GlobalTick` stops counting passes that record nothing, before WAL v2: decided and implemented.** "Count only rounds that record consequential work." It comes with the void rule, with `SchedulerPass` as a counter of its own, and with `ABI_VERSION` 13 ([flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206)).
 2. **The tick leaves the requests and all causal records, in the same break as WAL v2: decided** ([flyingrobots/echo#1830](https://github.com/flyingrobots/echo/issues/1830), [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831)).
 3. **Both categories in every round, Actions first, and all consequential results of a round in one transaction: decided, with three conditions** ([flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831)). The mechanism of turns goes: "Removing the turn-taking mechanism entirely is an elegant solution."
     - **The priority is a policy with a version.** "**Actions first is an explicit execution policy**. It should be versioned, documented and represented in the applicable execution semantics. Changing it later could change history." Which of the commitments in section 9 covers it is open. That a log written under another version is not replayed under this one without notice is a reading of this page, which [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831) has as an acceptance.
@@ -314,7 +317,7 @@ The owner answered on 2026-12-23. Two answers cover the first four points and th
 
 ## 14. Evidence and its limits
 
-The experiment fails when an obligation is broken that is not on its list, and also when a repair leaves its entry behind. A repair empties entries, and points the pass count at a new counter in one marked line. It does not touch the comparison. The tests named `known_defect_*` describe today's behavior and are replaced when it changes. One of them is the negative control: in every contested pass of one workload the parity of the tick alone predicts the category.
+The experiment fails when an obligation is broken that is not on its list, and also when a repair leaves its entry behind. A repair empties entries and does not touch the comparison. The first step emptied all of them but the interrupted contest, and pointed the pass count at `SchedulerPass`, which a trusted host shows as `scheduler_passes()`. The tests named `known_defect_*` describe today's behavior and are replaced when it changes. One of them is the negative control: in every contested pass of one workload the parity of the tick alone predicts the category.
 
 `fairness` allows a category two turns in a row when the other one had only void work. The first step can still break it in two cases. **After a void turn** the parity can give the native category a second turn although the Action is no longer void. No workload has that case, so the experiment would not show it. **With direct commits between the passes** one category can be passed over without any bound (section 6). The test `known_defect_direct_commits_starve_a_category` shows it on the code of today, and it passed unchanged in all three trials, so the first step does not repair it. By reading, a value per head or (d) rules out both cases.
 

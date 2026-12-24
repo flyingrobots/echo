@@ -1095,6 +1095,60 @@ fn filesystem_runtime_wal_recovers_replayable_provenance_after_restart() {
     );
 }
 
+/// Issue flyingrobots/echo#1206. A pass that records nothing leaves the global
+/// tick, so a host that reopens the log has the tick of the live one, and the
+/// same next submission commits at the same tick in the same commit.
+#[test]
+fn reopened_host_resumes_the_live_global_tick() {
+    let second = |restart: bool| {
+        let wal_root = temp_runtime_wal_dir("resumes-the-live-global-tick");
+        let open = || {
+            let (runtime, worldline_id) = runtime();
+            let mut host = TrustedRuntimeHost::new(runtime, empty_engine())
+                .expect("trusted host should initialize");
+            host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(&wal_root))
+                .expect("host should open the filesystem runtime WAL");
+            host.register_contract_package(package())
+                .expect("host should install package");
+            (host, worldline_id)
+        };
+        let commit = |host: &mut TrustedRuntimeHost, worldline_id, key: u8| {
+            let submission = host
+                .app()
+                .submit_intent_with_runtime_wal_ack(occurred_eint_envelope(
+                    worldline_id,
+                    key,
+                    [key; 32],
+                    MUTATION_VARS,
+                ))
+                .expect("submission should cross the durable ACK boundary")
+                .submission_id;
+            host.admit_installed_contract_submission(submission)
+                .expect("trusted host should stage the submission");
+            assert_eq!(host.tick_once().expect("the pass runs").len(), 1);
+            host.runtime()
+                .receipt_correlation_for_submission(&submission)
+                .expect("the commit should have a receipt correlation")
+                .clone()
+        };
+        let (mut host, worldline_id) = open();
+        let first = commit(&mut host, worldline_id, 1);
+        assert_eq!(first.commit_global_tick, GlobalTick::from_raw(1));
+        assert!(host.tick_once().expect("the idle pass runs").is_empty());
+        let live = host.runtime().global_tick();
+        assert_eq!(live, GlobalTick::from_raw(1));
+        if restart {
+            drop(host);
+            host = open().0;
+            assert_eq!(host.runtime().global_tick(), live);
+        }
+        commit(&mut host, worldline_id, 2)
+    };
+    let live = second(false);
+    assert_eq!(live.commit_global_tick, GlobalTick::from_raw(2));
+    assert_eq!(second(true), live);
+}
+
 /// A session has no worldline semantics. The worldline here has one commit,
 /// so a coordinate that moved or was lost would show.
 #[test]

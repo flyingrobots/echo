@@ -5061,12 +5061,17 @@ fn an_older_copy_of_the_segment_is_not_the_log() {
 }
 
 /// The write of a fork does not ask the log afterwards, so only the store
-/// knows that its sync failed. The host does not answer from memory then.
+/// knows that its sync failed. Returns the host, its worldline, and a submission
+/// that waits.
 #[cfg(feature = "host_test")]
-#[test]
-fn a_failed_sync_of_a_strand_fork_is_a_storage_failure() {
-    let wal_root = temp_runtime_wal_dir("fork-sync");
-    let (mut host, worldline_id) = host_on(&wal_root);
+fn host_with_a_fork_that_is_not_durable(
+    wal_root: &Path,
+) -> (
+    TrustedRuntimeHost,
+    WorldlineId,
+    warp_core::IntentSubmissionHandle,
+) {
+    let (mut host, worldline_id) = host_on(wal_root);
     let (source, _) = host.runtime().heads().iter().next().expect("a head");
     let source = *source;
     host.register_contract_package(package())
@@ -5088,7 +5093,28 @@ fn a_failed_sync_of_a_strand_fork_is_a_storage_failure() {
     .expect("the fault plan installs");
     host.fork_local_operation_strand_v1(source, "never-synced")
         .expect_err("the fork is not durable");
+    (host, worldline_id, waiting)
+}
 
+/// Nothing but the store says that the storage failed. The first write after
+/// the fork gets that answer all the same.
+#[cfg(feature = "host_test")]
+#[test]
+fn the_first_write_after_a_fork_that_is_not_durable_gets_the_storage_failure() {
+    let wal_root = temp_runtime_wal_dir("fork-sync-submission");
+    let (mut host, worldline_id, _) = host_with_a_fork_that_is_not_durable(&wal_root);
+    let sent = occurred_eint_envelope(worldline_id, 8, [8; 32], &[8]);
+    assert_storage_failed(host.app().submit_intent_with_runtime_wal_ack(sent));
+    drop(host);
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
+/// The host does not answer from memory after such a fork.
+#[cfg(feature = "host_test")]
+#[test]
+fn a_failed_sync_of_a_strand_fork_is_a_storage_failure() {
+    let wal_root = temp_runtime_wal_dir("fork-sync");
+    let (mut host, worldline_id, waiting) = host_with_a_fork_that_is_not_durable(&wal_root);
     let outcome = host.app().observe_intent_outcome(&waiting.submission_id);
     assert!(
         matches!(outcome, IntentOutcome::Obstructed { .. }),

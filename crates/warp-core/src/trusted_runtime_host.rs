@@ -4223,7 +4223,7 @@ impl TrustedRuntimeWal {
     /// Makes every transaction appended with [`CommitSync::Deferred`] durable
     /// with one storage sync, and only then counts its acceptances as durable.
     fn sync_deferred_commits(&mut self) -> Result<(), TrustedRuntimeWalError> {
-        if self.storage_failed {
+        if self.storage_failed() {
             return Err(TrustedRuntimeWalError::StorageFailed);
         }
         if let TrustedRuntimeWalStore::Filesystem(store) = &mut self.store {
@@ -4310,10 +4310,8 @@ impl TrustedRuntimeWal {
         // reopening the WAL recovers. The store knows when a commit record
         // was written and its sync failed; that is the case in which the log
         // would show the record as committed.
-        if self.store.commit_sync_failed() {
+        if self.storage_failed() {
             self.fail_storage();
-        }
-        if self.storage_failed {
             return Err(TrustedRuntimeWalError::StorageFailed);
         }
         self.operation_context_index = None;
@@ -4922,7 +4920,7 @@ impl TrustedRuntimeWal {
         transaction: WalCommittedTransaction,
         sync: CommitSync,
     ) -> Result<WalTransactionCommit, TrustedRuntimeWalError> {
-        if self.storage_failed {
+        if self.storage_failed() {
             return Err(TrustedRuntimeWalError::StorageFailed);
         }
         let next_causal_history_frontier = logical_causal_history_frontier_digest(

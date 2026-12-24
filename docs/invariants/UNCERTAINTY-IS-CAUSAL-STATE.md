@@ -19,7 +19,7 @@ Two principles of the owner belong to it:
 
 And, about a normal shutdown:
 
-> **The absence of an event is itself consequential information that must be witnessed.**
+> […] **the absence of an event is itself consequential information that must be witnessed.**
 
 ## Rulings
 
@@ -75,13 +75,13 @@ The owner's states of an operation:
 | `Committed`      | Successful settlement established                                   |
 | `Refused`        | Definitive refusal established                                      |
 
-"A clean shutdown is a positive assertion that certain things did _not_ happen." So a normal shutdown can preserve `Pending` across a restart. That a host merely ended asserts nothing. The assertion holds only until Echo runs again: it MUST be consumed or ended durably before resumed work can have an acknowledged effect, and it MUST NOT come back because later history was lost. A rollback of the whole store is the documented limit.
+"A clean shutdown is a positive assertion that certain things did _not_ happen." So a normal shutdown can preserve `Pending` across a restart. That a host merely ended asserts nothing. The assertion holds only until Echo runs again: it MUST be consumed or ended durably before resumed work can have an acknowledged effect, and it MUST NOT come back because later history was lost. What cannot be excluded inside one store is documented with [the design](../architecture/shutdown-certificate.md#8-what-the-next-opening-finds-after-a-loss), a rollback of the whole store above all.
 
 ## What Echo does today
 
 - **R1 and R2** hold for a file operation that was forgotten ([File aperture](../topics/FileAperture.md#forgotten-decisions)). They do not hold for a submission that the log holds without a settlement: the file aperture's runtime binding decides it when it opens. After a Tick whose write failed the same host decides nothing more, and the next opening does. They do not hold either for an operation in an unfinished submission, which the binding decides as a new one when it is sent again. A Tick that was refused before anything was written demonstrably settled nothing, and its submission may be decided again. [flyingrobots/echo#1837](https://github.com/flyingrobots/echo/issues/1837) holds a submission without an established outcome back, and [flyingrobots/echo#1838](https://github.com/flyingrobots/echo/issues/1838) answers `OutcomeUnknown`. The owner decided that this holds for the log of today, also for a request of which no trace of a settlement is left, unless the certificate of a normal shutdown covers it ([WAL v2, decision 18](../architecture/wal-v2-rfc.md#11-the-owners-decisions)).
 - **R3 and R4** have no mechanism for submitted operations and file saves: nothing records there that an outcome is unresolved, or what depends on it. [flyingrobots/echo#1838](https://github.com/flyingrobots/echo/issues/1838) adds both for file saves. For other submissions [flyingrobots/echo#1837](https://github.com/flyingrobots/echo/issues/1837) lets one go on only if recorded facts show that it does not depend on a held one. External actions do have a durable `OutcomeUnknown` settlement ([ADR 0026](../adr/0026-durable-external-action-settlement.md)).
 - **R5** holds while an aperture is open: an acknowledgement that covers an undecided operation is refused. The runtime binding loses its acknowledgements at a restart. [flyingrobots/echo#1839](https://github.com/flyingrobots/echo/issues/1839) adds a recorded way for a session to go on.
-- **R6** is not kept everywhere. The reader of the writer epoch ledger and the search for segments take an error for an absence, because they ask `Path::exists` ([Shutdown certificate, section 4](../architecture/shutdown-certificate.md#4-present-absent-indeterminate)). [flyingrobots/echo#1842](https://github.com/flyingrobots/echo/issues/1842) has another case, a failed write that is followed by a failed read.
+- **R6** has no common type yet, and it is not kept everywhere. A known case is a write that failed and a read after it that failed too ([flyingrobots/echo#1842](https://github.com/flyingrobots/echo/issues/1842)). [The design of the shutdown certificate](../architecture/shutdown-certificate.md#4-present-absent-indeterminate) proposes the type. It also says which readers have to keep the rule before a certificate can be trusted.
 - **R7** has no mechanism. No host shuts down in a way that the log shows. [flyingrobots/echo#1844](https://github.com/flyingrobots/echo/issues/1844) adds it, and [its design](../architecture/shutdown-certificate.md) is a proposal.
 - WAL v2 is designed to keep these rulings and is not built. [Its RFC](../architecture/wal-v2-rfc.md#an-operation-whose-outcome-is-unknown) has the details and the open points.

@@ -41,9 +41,11 @@ use crate::{
     CausalSiteId, FileAperture, FileApertureError, FileApertureIncarnation, FileBasisToken,
     FileBindingFailure, FileCapabilityRef, FileContentDecision, FileContentDigest,
     FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileContentRevision,
-    FileContractVersion, FileDiscoveryError, FileEvidence, FileObstructionReason, FileOperationId,
-    FileOpticAperture, FileOpticLaw, FileProposalError, FileReadError, FileSessionAuthority,
-    FileSessionError, FileSessionId, FileSessionLimits, FileSiteId, HostFileIdentity,
+    FileContractVersion, FileDiscoveryError, FileEvidence, FileGroupId, FileLabel, FileLabelError,
+    FileName, FileNameBasisToken, FileNameGeneration, FileNameReadError, FileNameTarget,
+    FileObstructionReason, FileOperationId, FileOpticAperture, FileOpticLaw, FileProposalError,
+    FileReadError, FileSessionAuthority, FileSessionError, FileSessionId, FileSessionLimits,
+    FileSiteId, HostFileIdentity,
 };
 
 /// What a case ends with. The error says what the implementation did wrong.
@@ -77,7 +79,7 @@ pub trait Subject {
     /// Opens a fresh aperture that holds exactly `files`, each bound to a
     /// causal site of its own, with no session open and room for `limits`.
     /// Its caller may discover and read every site, also one it does not
-    /// hold.
+    /// hold. The aperture has no names.
     ///
     /// # Errors
     ///
@@ -158,11 +160,12 @@ pub fn failures<S: Subject>(subject: &S) -> Vec<(&'static str, String)> {
 }
 
 /// The cases about authority to read, in the order of [`cases`].
-const ABOUT_AUTHORITY_TO_READ: [&str; 4] = [
+const ABOUT_AUTHORITY_TO_READ: [&str; 5] = [
     "a_read_without_authority_gets_one_denial_whether_or_not_the_site_is_there",
     "a_caller_that_may_only_discover_is_told_what_is_there_and_no_content",
     "a_caller_that_may_only_read_content_is_told_of_no_absence",
     "a_caller_that_may_discover_and_read_is_told_both",
+    "a_name_read_without_the_authority_to_discover_gets_one_denial",
 ];
 
 /// The cases about authority to propose, in the order of [`cases`].
@@ -218,17 +221,21 @@ cases![
     tokens_read_at_different_coordinates_are_both_valid_for_an_unwritten_site,
     a_commit_to_one_site_leaves_a_token_for_another_valid,
     a_token_never_issued_for_the_site_is_unknown_and_nothing_changes,
+    the_token_of_a_name_is_unknown_as_a_basis_for_content,
     a_read_at_the_same_coordinate_reissues_the_same_token,
     the_basis_a_commit_answers_with_needs_no_read_to_be_valid,
     an_unchanged_proposal_keeps_the_basis_it_was_made_on,
     // Readings.
     a_reading_names_its_causal_site_coordinate_law_and_aperture,
     two_causal_sites_holding_identical_bytes_yield_different_readings_and_tokens,
+    // Names.
+    a_name_at_an_aperture_without_names_is_refused_and_names_no_file,
     // Authority to read.
     a_read_without_authority_gets_one_denial_whether_or_not_the_site_is_there,
     a_caller_that_may_only_discover_is_told_what_is_there_and_no_content,
     a_caller_that_may_only_read_content_is_told_of_no_absence,
     a_caller_that_may_discover_and_read_is_told_both,
+    a_name_read_without_the_authority_to_discover_gets_one_denial,
     // Authority to propose.
     a_proposal_without_authority_gets_one_denial_whatever_it_names,
     a_denied_proposal_takes_no_operation_id,
@@ -322,6 +329,14 @@ const MADE_UP: FileBasisToken = FileBasisToken::from_bytes([0xEE; 32]);
 
 fn identity(name: &[u8]) -> Result<HostFileIdentity, FileApertureError> {
     HostFileIdentity::new(name, Some(name.to_vec()))
+}
+
+/// `label` in the root group.
+fn root_name(label: &[u8]) -> Result<FileName, FileLabelError> {
+    Ok(FileName {
+        group: FileGroupId::ROOT,
+        label: FileLabel::new(label)?,
+    })
 }
 
 fn site(name: &[u8]) -> Result<FileSiteId, FileApertureError> {
@@ -687,6 +702,65 @@ fn a_token_never_issued_for_the_site_is_unknown_and_nothing_changes<S: Subject>(
     Ok(())
 }
 
+/// The two kinds of token are two types. Their bytes are not each other's
+/// either: those of a name that leads to the file are no basis for its content.
+fn the_token_of_a_name_is_unknown_as_a_basis_for_content<S: Subject>(subject: &S) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let causal_site = writer.read(FILE)?.reading.causal_site;
+    let token = FileNameBasisToken::derive(
+        &root_name(FILE)?,
+        FileNameGeneration::FIRST,
+        FileNameTarget::File(causal_site),
+    );
+    let basis = FileBasisToken::from_bytes(*token.as_bytes());
+    for (number, bytes) in (1..).zip([HELD, b"two"]) {
+        let receipt = writer.propose(number, FILE, basis, bytes)?;
+        ensure_eq!(receipt.decision, UNKNOWN_BASIS, "the token of a name");
+    }
+    ensure_eq!(writer.read(FILE)?.bytes, HELD, "the site after them");
+    Ok(())
+}
+
+/// An aperture has names only when it was made with them. One without them
+/// says so, whatever the name, and does not take a label for what a host
+/// calls a file. Its files are read and saved as before.
+fn a_name_at_an_aperture_without_names_is_refused_and_names_no_file<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let mut writer = Writer::open(subject)?;
+    let before = writer.read(FILE)?;
+    let absent = writer.run.aperture.resolve(site(ABSENT)?);
+    ensure!(absent.is_err(), "the absent one resolves");
+    let name = root_name(FILE)?;
+    let below = FileName {
+        group: FileGroupId::under(&name),
+        label: name.label.clone(),
+    };
+    for asked in [&name, &root_name(ABSENT)?, &below, &name] {
+        let answer = writer.run.aperture.read_name(asked);
+        ensure_eq!(
+            answer,
+            Err(FileNameReadError::WithoutNames),
+            "a name at an aperture without names"
+        );
+    }
+    ensure_eq!(
+        seen(&writer.read(FILE)?),
+        seen(&before),
+        "the file after it"
+    );
+    let after = writer.run.aperture.resolve(site(ABSENT)?);
+    ensure_eq!(after, absent, "the absent one after it");
+    let receipt = writer.propose(1, FILE, before.basis, b"two")?;
+    ensure!(committed(&receipt), "got {:?}", receipt.decision);
+    ensure_eq!(
+        writer.run.aperture.read_name(&name),
+        Err(FileNameReadError::WithoutNames),
+        "the name after a save"
+    );
+    Ok(())
+}
+
 /// A token is not minted for each read.
 fn a_read_at_the_same_coordinate_reissues_the_same_token<S: Subject>(subject: &S) -> CaseResult {
     let mut writer = Writer::open(subject)?;
@@ -901,6 +975,28 @@ fn a_caller_that_may_discover_and_read_is_told_both<S: Subject>(subject: &S) -> 
     ensure_eq!(absent, Err(FileDiscoveryError::Absent), "the absent one");
     let read = aperture.projection(site(ABSENT)?);
     ensure_eq!(read, Err(FileReadError::Absent), "reading the absent one");
+    Ok(())
+}
+
+/// The denial comes before anything about the name, its group or whether the
+/// aperture has names. The authority to read content does not help.
+fn a_name_read_without_the_authority_to_discover_gets_one_denial<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let name = root_name(FILE)?;
+    let below = FileName {
+        group: FileGroupId::under(&name),
+        label: name.label.clone(),
+    };
+    for read_content in [false, true] {
+        let Some(mut aperture) = granted(subject, false, read_content, &[FILE, ABSENT])? else {
+            return Ok(());
+        };
+        for asked in [&name, &root_name(ABSENT)?, &below] {
+            let answer = aperture.read_name(asked);
+            ensure_eq!(answer, Err(FileNameReadError::Denied), "a name read");
+        }
+    }
     Ok(())
 }
 

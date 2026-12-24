@@ -53,6 +53,10 @@
 //! [`FileDiscoveryError`]. A denial in either carries nothing of the site it
 //! was asked about.
 //!
+//! A [`FileName`] is a label in a group and leads to a file, a group or
+//! nothing. Only an aperture made with names has any. Reading one gives a
+//! [`FileNameBasisToken`], which is not a [`FileBasisToken`].
+//!
 //! [`FileAperture`] is the part of the contract a reader and a writer use,
 //! and [`conformance`] holds its behavioral cases, to run against any
 //! implementation. [`InMemoryFileAperture`] is the reference one.
@@ -65,6 +69,7 @@ pub mod conformance;
 mod evidence;
 #[cfg(test)]
 mod history_tests;
+mod name;
 mod read;
 mod session;
 mod transition;
@@ -79,6 +84,10 @@ pub use binding::{FileBindingNotHeld, FileBindingRecord, FileBindingVersion};
 pub use evidence::{
     FileCommitId, FileContentRevision, FileEvidence, FileEvidenceGap, FileEvidenceRef,
     FileRuntimeEvidence, FileSettlementTick, FileStateRoot, FileSubmissionId,
+};
+pub use name::{
+    FileGroupId, FileLabel, FileLabelError, FileName, FileNameBasisToken, FileNameGeneration,
+    FileNameReadError, FileNameReading, FileNameTarget, FileNames, FileNamesError,
 };
 pub use read::{FileDiscoveryError, FileReadError};
 
@@ -1186,6 +1195,13 @@ pub enum FileApertureError {
         /// The host file site whose binding names it, or named it last.
         host_site: FileSiteId,
     },
+    /// Host material was observed for a causal site that no name leads to, in
+    /// an aperture with names. Every file there has one.
+    #[error("no name leads to causal site {causal_site}, and the aperture has names")]
+    FileWithoutName {
+        /// The causal site.
+        causal_site: CausalSiteId,
+    },
     /// Host materialization evidence named a different file site.
     #[error("host file identity mapped to {observed_site_id}, expected {expected_site_id}")]
     SiteIdentityMismatch {
@@ -1252,7 +1268,8 @@ pub enum FileApertureError {
 /// change to a causal site it holds and to a binding declared to it, in
 /// order. Two of these issue the same coordinate only when they were opened
 /// in one scope and have seen the same changes, and then they hold the same
-/// content.
+/// content. The names an aperture was opened with are not part of it, because
+/// a coordinate is of content.
 ///
 /// It remembers what it decided for every operation its caller is not
 /// finished with, within its [`FileSessionLimits`]. It has no storage, so a
@@ -1279,6 +1296,8 @@ pub struct InMemoryFileAperture {
     /// The authority proposals have to claim, when the aperture is bound to
     /// one.
     bound_to: Option<FileCapabilityRef>,
+    /// Its names, when it was opened with them.
+    names: Option<FileNames>,
 }
 
 impl InMemoryFileAperture {
@@ -1309,6 +1328,25 @@ impl InMemoryFileAperture {
             issued: IssuedBases(BTreeMap::new()),
             sessions: Sessions::new(incarnation, limits),
             bound_to: None,
+            names: None,
+        }
+    }
+
+    /// Builds an aperture as [`InMemoryFileAperture::with_session_limits`]
+    /// does, that has names and starts with these.
+    ///
+    /// Only an aperture built here has any. A name can lead to a file whose
+    /// host material was not observed yet.
+    #[must_use]
+    pub fn with_names(
+        scope: FileBindingScope,
+        incarnation: FileApertureIncarnation,
+        limits: FileSessionLimits,
+        names: FileNames,
+    ) -> Self {
+        Self {
+            names: Some(names),
+            ..Self::with_session_limits(scope, incarnation, limits)
         }
     }
 
@@ -1625,9 +1663,32 @@ impl InMemoryFileAperture {
         Ok((bound, state))
     }
 
+    /// Whether the aperture may take in a file at `causal_site`. One with
+    /// names holds no file without one.
+    fn may_hold(&self, causal_site: CausalSiteId) -> bool {
+        self.names
+            .as_ref()
+            .is_none_or(|names| names.lead_to(causal_site))
+    }
+
     /// The coordinate a reading taken now is taken at.
     fn coordinate_now(&self) -> FileReadingCoordinate {
         coordinate_of(self.scope, self.history)
+    }
+
+    /// Reads what `name` leads to, for every caller. This reference enforces
+    /// no policy on a read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FileNameReadError::WithoutNames`] when the aperture was not
+    /// built by [`InMemoryFileAperture::with_names`], and
+    /// [`FileNameReadError::UnknownGroup`] when it has no such group.
+    pub fn read_name(&self, name: &FileName) -> Result<FileNameReading, FileNameReadError> {
+        self.names
+            .as_ref()
+            .ok_or(FileNameReadError::WithoutNames)?
+            .read(name)
     }
 
     /// Accepts host file material and returns a reconciled Echo projection.
@@ -1647,7 +1708,9 @@ impl InMemoryFileAperture {
     ///
     /// Returns [`FileApertureError::UnresolvedFileSite`] when no binding, or
     /// more than one, is declared for the host file site. Nothing is
-    /// observed for it. Returns [`FileApertureError::LengthOverflow`] if
+    /// observed for it. Returns [`FileApertureError::FileWithoutName`]
+    /// when the aperture has names, holds nothing at the causal site and has
+    /// no name for it. Returns [`FileApertureError::LengthOverflow`] if
     /// host identity evidence cannot be encoded deterministically.
     pub fn observe(
         &mut self,
@@ -1666,6 +1729,7 @@ impl InMemoryFileAperture {
             .ok_or(FileApertureError::LengthOverflow)?;
 
         let fingerprint = snapshot.fingerprint;
+        let may_hold = self.may_hold(binding.causal_site);
         let posture = match self.sites.get_mut(&binding.causal_site) {
             Some(state) if state.content_digest == fingerprint.content_digest => {
                 HostObservationPosture::Unchanged
@@ -1682,6 +1746,11 @@ impl InMemoryFileAperture {
                     .map_err(|RevisionExhausted| FileApertureError::LengthOverflow)?;
                 self.history = state.recorded_in(self.history, binding);
                 HostObservationPosture::ExternalChange
+            }
+            None if !may_hold => {
+                return Err(FileApertureError::FileWithoutName {
+                    causal_site: binding.causal_site,
+                });
             }
             None => {
                 let state = FileState::new(

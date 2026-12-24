@@ -3,7 +3,7 @@
 
 # How the file-aperture contract names files
 
-- **Status:** Accepted by the owner under flyingrobots/echo#1770, [with amendments](#the-owners-ruling). **Not implemented.** Nothing here describes what Echo does unless it says "today".
+- **Status:** Accepted by the owner under flyingrobots/echo#1770, [with amendments](#the-owners-ruling). **Implemented in part:** the contract and its in-memory reference read names, since flyingrobots/echo#1804. Nothing else here describes what Echo does unless it says "today".
 - **Date:** Proposed, amended and accepted on 2026-12-23
 - **Depends on:** [File aperture](../topics/FileAperture.md), and [action validity across ticks](../topics/GeneratedRules.md#action-validity-across-ticks).
 - **Related:** [The direct read of one atom](one-admission-path.md#the-direct-read-of-one-atom), and [ADR 0024](../adr/0024-anchored-node-creation-from-absence.md), whose creation program this adds a program beside.

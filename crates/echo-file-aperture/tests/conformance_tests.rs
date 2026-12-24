@@ -11,9 +11,11 @@ use echo_file_aperture::{
     FileBindingFailure, FileBindingScope, FileCapabilityRef, FileContentDecision,
     FileContentDigest, FileContentIntentReceipt, FileContentProjection, FileContentProposal,
     FileContentRevision, FileContractVersion, FileDiscoveryError, FileEvidence, FileEvidenceGap,
-    FileObstructionReason, FileOperationId, FileProposalError, FileReadError, FileReadingKey,
-    FileRuntimeEvidence, FileSessionAuthority, FileSessionError, FileSessionId, FileSessionLimits,
-    FileSiteBinding, FileSiteId, HostFileIdentity, HostFileSnapshot, InMemoryFileAperture,
+    FileName, FileNameBasisToken, FileNameGeneration, FileNameReadError, FileNameReading,
+    FileNameTarget, FileObstructionReason, FileOperationId, FileProposalError, FileReadError,
+    FileReadingKey, FileRuntimeEvidence, FileSessionAuthority, FileSessionError, FileSessionId,
+    FileSessionLimits, FileSiteBinding, FileSiteId, HostFileIdentity, HostFileSnapshot,
+    InMemoryFileAperture,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -145,6 +147,11 @@ enum Policy {
     HidesThatTheContentIsWithheld,
     /// An absence is answered as an aperture without a policy does.
     CallsAnAbsenceUnresolved,
+    /// A name is read for anybody.
+    ReadsANameForAnybody,
+    /// The authority to read content is taken for the authority to discover a
+    /// name.
+    TakesReadingForDiscoveringAName,
     /// A caller that may read content and not discover is told that a site
     /// has more than one binding.
     TellsAReaderOfAnAmbiguity,
@@ -175,6 +182,8 @@ const POLICIES: &[Policy] = &[
     Policy::DeniesEveryAbsence,
     Policy::HidesThatTheContentIsWithheld,
     Policy::CallsAnAbsenceUnresolved,
+    Policy::ReadsANameForAnybody,
+    Policy::TakesReadingForDiscoveringAName,
 ];
 
 /// The reference, held by a caller with some authority to read.
@@ -321,6 +330,20 @@ impl FileAperture for Guarded {
         }
     }
 
+    fn read_name(&mut self, name: &FileName) -> Result<FileNameReading, FileNameReadError> {
+        // A grant here covers host file sites, and so no name.
+        let may = match self.policy {
+            Policy::ReadsANameForAnybody => true,
+            Policy::TakesReadingForDiscoveringAName => self.read_content,
+            _ => self.discover && self.covers.is_none(),
+        };
+        if may {
+            self.inner.read_name(name)
+        } else {
+            Err(FileNameReadError::Denied)
+        }
+    }
+
     fn propose_content(
         &mut self,
         proposal: FileContentProposal,
@@ -421,6 +444,7 @@ fn the_cases_an_aperture_without_a_policy_skips_are_named() {
             "a_caller_that_may_only_discover_is_told_what_is_there_and_no_content",
             "a_caller_that_may_only_read_content_is_told_of_no_absence",
             "a_caller_that_may_discover_and_read_is_told_both",
+            "a_name_read_without_the_authority_to_discover_gets_one_denial",
         ])
     );
     assert_eq!(
@@ -430,6 +454,7 @@ fn the_cases_an_aperture_without_a_policy_skips_are_named() {
             "a_caller_that_may_only_discover_is_told_what_is_there_and_no_content",
             "a_caller_that_may_only_read_content_is_told_of_no_absence",
             "a_caller_that_may_discover_and_read_is_told_both",
+            "a_name_read_without_the_authority_to_discover_gets_one_denial",
             "a_proposal_without_authority_gets_one_denial_whatever_it_names",
             "a_denied_proposal_takes_no_operation_id",
             "a_denied_proposal_moves_no_window_and_forgets_nothing",
@@ -522,6 +547,8 @@ faults![
     LetsAnybodyEndASession,
     /// A session of an earlier life is taken for one of this life.
     TakesAnotherLifeForThisOne,
+    /// An aperture without names answers that a name leads to nothing.
+    CallsEveryNameVacant,
 ];
 
 /// The reference with one fault put in front of it.
@@ -828,6 +855,21 @@ impl FileAperture for Faulty {
         Ok(reading)
     }
 
+    fn read_name(&mut self, name: &FileName) -> Result<FileNameReading, FileNameReadError> {
+        let leads_to = FileNameTarget::Nothing;
+        match self.fault {
+            Fault::CallsEveryNameVacant => Ok(FileNameReading {
+                leads_to,
+                basis: FileNameBasisToken::derive(
+                    name,
+                    FileNameGeneration::NEVER_WRITTEN,
+                    leads_to,
+                ),
+            }),
+            _ => self.inner.read_name(name),
+        }
+    }
+
     fn propose_content(
         &mut self,
         mut proposal: FileContentProposal,
@@ -935,6 +977,7 @@ fn the_rules_table_names_every_case_and_nothing_that_does_not_exist() {
             "tests/binding_model_tests.rs",
             include_str!("binding_model_tests.rs"),
         ),
+        ("tests/name_tests.rs", include_str!("name_tests.rs")),
         ("tests/receipt_tests.rs", include_str!("receipt_tests.rs")),
         ("tests/session_tests.rs", include_str!("session_tests.rs")),
         (
@@ -1027,6 +1070,7 @@ fn skipping_the_basis_when_the_bytes_match_fails_the_cases_about_it() {
             "a_token_never_issued_for_the_site_is_unknown_and_nothing_changes",
             "an_acknowledgement_only_moves_forward",
             "one_number_in_two_sessions_is_two_operations",
+            "the_token_of_a_name_is_unknown_as_a_basis_for_content",
             "two_writers_with_one_basis_and_the_same_bytes_get_two_decisions",
         ])
     );

@@ -118,7 +118,9 @@ const WAL_SEGMENTS_DIR: &str = "segments";
 const SEGMENT_DIRECTORIES: [&str; 2] = [WAL_SEGMENTS_DIR, ""];
 const WAL_LOCK_FILE: &str = "writer-epoch.lock";
 const WAL_MANIFEST_FILE: &str = "manifest.ecwal";
+const WAL_MANIFEST_TEMPORARY: &str = ".manifest.ecwal.tmp";
 const WAL_WRITER_EPOCH_LEDGER_FILE: &str = "writer-epochs.ecwal";
+const WAL_WRITER_EPOCH_LEDGER_TEMPORARY: &str = ".writer-epochs.ecwal.tmp";
 pub(crate) const TRUSTED_RUNTIME_WAL_DOMAIN: &[u8] = b"echo:trusted-runtime-wal:v1\0";
 
 /// WSC schema label for materialized WAL projection graph facts.
@@ -5864,11 +5866,11 @@ impl FilesystemWalStore {
         let mut sync_evidence = Vec::new();
         if !log.exists(&segment)? {
             ensure_segment_is_next(&log, segment_id)?;
-            let _creation_lease = acquire_writer_epoch_lock(&log)?;
+            let creation_lease = acquire_writer_epoch_lock(&log)?;
             // Another store can have started the segment since.
             if !log.exists(&segment)? {
                 ensure_segment_is_next(&log, segment_id)?;
-                start_segment(&log, segment_id, &mut sync_evidence)?;
+                start_segment(&creation_lease, segment_id, &mut sync_evidence)?;
             }
         }
         Ok(Self {
@@ -6001,9 +6003,14 @@ impl FilesystemWalStore {
         Ok(())
     }
 
-    fn persist_writer_epoch_ledger(&self) -> Result<(), WalStoreError> {
+    /// Writes the ledger under the lease in `taken`, or the one this store
+    /// holds already.
+    fn persist_writer_epoch_ledger(
+        &self,
+        taken: Option<&FilesystemWriterLease>,
+    ) -> Result<(), WalStoreError> {
         write_writer_epoch_ledger_atomic(
-            &self.log,
+            taken.map_or_else(|| self.writer_lease(), Ok)?,
             self.active_epoch.as_ref(),
             &self.closed_epochs,
             &self.epoch_closures,
@@ -6102,7 +6109,7 @@ impl FilesystemWalStore {
                 .or_default();
             self.closed_epochs.push(recovered_active_epoch);
             self.retain_latest_closed_writer_epoch();
-            if let Err(error) = self.persist_writer_epoch_ledger() {
+            if let Err(error) = self.persist_writer_epoch_ledger(writer_lock.as_ref()) {
                 self.install_writer_epoch_ledger(previous_ledger);
                 return Err(error);
             }
@@ -6176,7 +6183,7 @@ impl FilesystemWalStore {
         )?;
         let closed_ledger = self.writer_epoch_ledger();
         self.active_epoch = Some(epoch.clone());
-        if let Err(error) = self.persist_writer_epoch_ledger() {
+        if let Err(error) = self.persist_writer_epoch_ledger(writer_lock.as_ref()) {
             self.install_writer_epoch_ledger(closed_ledger);
             return Err(error);
         }
@@ -6582,7 +6589,11 @@ impl FilesystemWalStore {
         {
             return Err(WalStoreError::DuplicateSegment(next_segment_id));
         }
-        start_segment(&self.log, next_segment_id, &mut self.sync_evidence)?;
+        let lease = self
+            .writer_lock
+            .as_ref()
+            .ok_or(WalStoreError::WriterEpochLeaseUnavailable)?;
+        start_segment(lease, next_segment_id, &mut self.sync_evidence)?;
         self.segment_id = next_segment_id;
         Ok(seal)
     }
@@ -6613,7 +6624,7 @@ impl WalStorePort for FilesystemWalStore {
             request,
         )?;
         self.active_epoch = Some(epoch.clone());
-        if let Err(error) = self.persist_writer_epoch_ledger() {
+        if let Err(error) = self.persist_writer_epoch_ledger(writer_lock.as_ref()) {
             self.active_epoch = None;
             return Err(error);
         }
@@ -6783,7 +6794,7 @@ impl WalStorePort for FilesystemWalStore {
                 "injected filesystem WAL publish_manifest failure".to_owned(),
             ));
         }
-        write_manifest_atomic(&self.log, &manifest)?;
+        write_manifest_atomic(self.writer_lease()?, &manifest)?;
         self.sync_evidence.push(FilesystemSyncEvidence::unscoped(
             FilesystemSyncBoundary::ManifestTempFileSynced,
         ));
@@ -6810,7 +6821,7 @@ impl WalStorePort for FilesystemWalStore {
         self.epoch_closures.entry(epoch_id).or_default();
         self.closed_epochs.push(epoch);
         self.retain_latest_closed_writer_epoch();
-        if let Err(error) = self.persist_writer_epoch_ledger() {
+        if let Err(error) = self.persist_writer_epoch_ledger(None) {
             self.install_writer_epoch_ledger(previous_ledger);
             return Err(error);
         }
@@ -6915,14 +6926,15 @@ impl FilesystemWriterLease {
     }
 
     /// [`Self::recover_writable`], calling `at_step` at each point where
-    /// another writer could get between two of its steps.
+    /// another writer could get between two of its steps. The argument says
+    /// whether the lease was checked just before, for a change to a segment.
     #[cfg(test)]
     pub(crate) fn recover_writable_with_steps_for_test(
         &self,
-        at_step: &mut dyn FnMut(),
+        at_step: &mut dyn FnMut(bool),
     ) -> Result<RecoveryScanReport, WalRecoveryError> {
-        self.recover_with_steps(&mut |_| {
-            at_step();
+        self.recover_with_steps(&mut |step| {
+            at_step(step == TruncationStep::LeaseChecked);
             Ok(())
         })
     }
@@ -8506,12 +8518,14 @@ enum DiskWalRecord<'a> {
 }
 
 /// Makes an empty segment, durable with its name. The caller holds the lease
-/// and has seen that the segment is the next one.
+/// and has seen that the segment is the next one. The lease is checked again.
 fn start_segment(
-    log: &LogDirectory,
+    lease: &FilesystemWriterLease,
     segment_id: WalSegmentId,
     evidence: &mut Vec<FilesystemSyncEvidence>,
 ) -> Result<(), WalStoreError> {
+    let log = &*lease.log;
+    lease.ensure_exclusive()?;
     let directory = Path::new(WAL_SEGMENTS_DIR);
     if !log.exists(directory)? {
         log.create_directory(directory)?;
@@ -8724,6 +8738,8 @@ enum TruncationStep {
     RemovedBytesNamed,
     /// A segment's kept records are in a synced scratch file beside it.
     ScratchWritten,
+    /// The lease was checked for the change to a segment that comes next.
+    LeaseChecked,
     /// The scratch file has replaced the segment.
     SegmentReplaced,
     /// A segment that kept no record has been removed.
@@ -8810,7 +8826,11 @@ impl SegmentTruncationPlan {
 /// history, possibly with the tail still present. Running the truncation
 /// again finishes it.
 ///
-/// The lease is checked again before every change to a segment.
+/// The lease is checked again before every change to a segment. The change
+/// itself is one rename that needs a scratch entry made before that check.
+/// Whoever takes a lease removes scratch entries first, see
+/// [`acquire_writer_epoch_lock`]. So the rename fails if another writer took a
+/// lease after the check, and it cannot take a save of that writer along.
 fn truncate_filesystem_segments(
     lease: &FilesystemWriterLease,
     keep_through: Option<Lsn>,
@@ -8858,6 +8878,7 @@ fn truncate_filesystem_segments(
         write_synced(log, &scratch, &plan.kept)?;
         on_step(TruncationStep::ScratchWritten)?;
         lease.ensure_exclusive()?;
+        on_step(TruncationStep::LeaseChecked)?;
         log.rename(&scratch, &plan.path)?;
         on_step(TruncationStep::SegmentReplaced)?;
         sync_containing_directory(log, &plan.path)?;
@@ -8865,9 +8886,17 @@ fn truncate_filesystem_segments(
     }
 
     for plan in plans[first_removed..].iter().rev() {
+        // Not a plain removal, which would take whatever is there by then.
+        // The segment moves into a scratch directory, and that directory is
+        // gone if somebody took a lease after the check.
+        let scratch = rewrite_scratch_path(&plan.path);
+        log.create_directory(&scratch)?;
+        on_step(TruncationStep::ScratchWritten)?;
         lease.ensure_exclusive()?;
-        log.remove_file(&plan.path)?;
+        on_step(TruncationStep::LeaseChecked)?;
+        log.rename(&plan.path, &scratch.join(WAL_REMOVED_DIR))?;
         on_step(TruncationStep::SegmentRemoved)?;
+        remove_scratch(log, &scratch)?;
         sync_containing_directory(log, &plan.path)?;
         on_step(TruncationStep::DirectorySynced)?;
     }
@@ -8939,11 +8968,24 @@ fn remove_stale_rewrite_scratch_files(log: &LogDirectory) -> Result<(), WalStore
                 .is_some_and(|extension| extension == WAL_SEGMENT_REWRITE_SUFFIX)
         });
         for path in &stale {
-            log.remove_file(path)?;
+            remove_scratch(log, path)?;
         }
         if !stale.is_empty() {
             log.sync(Path::new(directory))?;
         }
+    }
+    Ok(())
+}
+
+/// Removes a scratch file, or a scratch directory with the segment in it.
+fn remove_scratch(log: &LogDirectory, path: &Path) -> Result<(), WalStoreError> {
+    if log.is_directory(path)? {
+        for entry in log.entries(path)? {
+            log.remove_file(&entry)?;
+        }
+        log.remove_directory(path)?;
+    } else {
+        log.remove_file(path)?;
     }
     Ok(())
 }
@@ -8964,7 +9006,7 @@ fn is_segment_path(path: &Path) -> bool {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("ecwal"))
 }
 
-//\/ The segments of a log in order, by their paths in its directory.
+/// The segments of a log in order, by their paths in its directory.
 fn segment_paths(log: &LogDirectory) -> Result<Vec<PathBuf>, WalStoreError> {
     let mut paths = Vec::new();
     for directory in SEGMENT_DIRECTORIES {
@@ -9065,23 +9107,32 @@ fn decode_manifest(bytes: &[u8]) -> Result<WalManifest, WalDecodeError> {
     })
 }
 
-fn write_manifest_atomic(log: &LogDirectory, manifest: &WalManifest) -> Result<(), WalStoreError> {
+fn write_manifest_atomic(
+    lease: &FilesystemWriterLease,
+    manifest: &WalManifest,
+) -> Result<(), WalStoreError> {
     replace_file(
-        log,
+        lease,
         Path::new(WAL_MANIFEST_FILE),
-        Path::new(".manifest.ecwal.tmp"),
+        Path::new(WAL_MANIFEST_TEMPORARY),
         &encode_manifest(manifest),
     )
 }
 
-//\/ Writes a file beside the segments in one step, by way of `temporary`.
+/// Writes a file beside the segments in one step, by way of `temporary`.
+///
+/// Like a change to a segment, the rename fails if another writer took a lease
+/// after the check before it.
 fn replace_file(
-    log: &LogDirectory,
+    lease: &FilesystemWriterLease,
     path: &Path,
     temporary: &Path,
     bytes: &[u8],
 ) -> Result<(), WalStoreError> {
+    let log = &*lease.log;
+    lease.ensure_exclusive()?;
     write_synced(log, temporary, bytes)?;
+    lease.ensure_exclusive()?;
     log.rename(temporary, path)?;
     log.sync(Path::new(""))?;
     Ok(())
@@ -9321,15 +9372,15 @@ fn read_writer_epoch_ledger(log: &LogDirectory) -> Result<WriterEpochLedger, Wal
 }
 
 fn write_writer_epoch_ledger_atomic(
-    log: &LogDirectory,
+    lease: &FilesystemWriterLease,
     active_epoch: Option<&WriterEpoch>,
     closed_epochs: &[WriterEpoch],
     epoch_closures: &BTreeMap<WriterEpochId, WriterEpochClosure>,
 ) -> Result<(), WalStoreError> {
     replace_file(
-        log,
+        lease,
         Path::new(WAL_WRITER_EPOCH_LEDGER_FILE),
-        Path::new(".writer-epochs.ecwal.tmp"),
+        Path::new(WAL_WRITER_EPOCH_LEDGER_TEMPORARY),
         &writer_epoch_ledger_file_bytes(active_epoch, closed_epochs, epoch_closures),
     )
 }
@@ -9410,6 +9461,16 @@ fn acquire_writer_epoch_lock(
         file,
     };
     lease.ensure_exclusive()?;
+    // This is a protection and not only tidiness. An earlier holder whose lock
+    // file was moved away can be about to change a file. Its change needs the
+    // scratch entry that goes here.
+    remove_stale_rewrite_scratch_files(log)?;
+    for temporary in [WAL_MANIFEST_TEMPORARY, WAL_WRITER_EPOCH_LEDGER_TEMPORARY] {
+        let temporary = Path::new(temporary);
+        if log.exists(temporary)? {
+            log.remove_file(temporary)?;
+        }
+    }
     Ok(lease)
 }
 
@@ -9431,6 +9492,41 @@ mod writer_lease_tests {
             }
         }
         panic!("no unclaimed scratch directory");
+    }
+
+    #[test]
+    fn a_lease_whose_lock_file_moved_writes_no_file_and_the_next_one_clears_scratch() {
+        let root = scratch_root();
+        let log = LogDirectory::open(&root).expect("open").expect("present");
+        let log = Arc::new(log);
+        let lease = acquire_writer_epoch_lock(&log).expect("first writer");
+        log.rename(Path::new(WAL_LOCK_FILE), Path::new("moved.lock"))
+            .expect("move the lock file");
+        let unavailable = Err(WalStoreError::WriterEpochLeaseUnavailable);
+        let target = Path::new("target");
+        assert_eq!(
+            replace_file(&lease, target, Path::new("temporary"), b"late"),
+            unavailable
+        );
+        assert_eq!(
+            start_segment(&lease, WalSegmentId::from_raw(1), &mut Vec::new()),
+            unavailable
+        );
+        assert_eq!(log.entries(Path::new("")).expect("entries").len(), 1);
+
+        let scratch = [
+            WAL_MANIFEST_TEMPORARY,
+            WAL_WRITER_EPOCH_LEDGER_TEMPORARY,
+            "segment-1.ecwal.rewrite-tmp",
+        ];
+        for path in scratch {
+            write_synced(&log, Path::new(path), b"scratch").expect("scratch");
+        }
+        let _next = acquire_writer_epoch_lock(&log).expect("next writer");
+        for path in scratch {
+            assert!(!log.exists(Path::new(path)).expect("look"), "{path}");
+        }
+        fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");
     }
 
     #[test]

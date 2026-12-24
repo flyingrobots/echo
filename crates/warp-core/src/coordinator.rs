@@ -230,6 +230,12 @@ pub enum RuntimeError {
         "executable-operation Actions on a WAL-enabled host require submit_intent_with_runtime_wal_ack"
     )]
     EchoOperationActionRequiresRuntimeWalAck,
+    /// The storage of the runtime log failed. The log can hold what the host
+    /// does not know, so it takes no new submission until the log is opened
+    /// again.
+    #[cfg(feature = "trusted_runtime")]
+    #[error("trusted runtime WAL storage failed; reopen the WAL to submit")]
+    RuntimeWalStorageFailed,
     /// A commit against a worldline frontier failed.
     #[error(transparent)]
     Engine(#[from] EngineError),
@@ -4825,7 +4831,8 @@ fn scheduler_fault_scope_for_error(
         }
         #[cfg(feature = "trusted_runtime")]
         RuntimeError::EchoOperationActionAdmissionMissing(_)
-        | RuntimeError::EchoOperationActionRequiresRuntimeWalAck => SchedulerFaultScope::Runtime,
+        | RuntimeError::EchoOperationActionRequiresRuntimeWalAck
+        | RuntimeError::RuntimeWalStorageFailed => SchedulerFaultScope::Runtime,
     }
 }
 
@@ -5492,6 +5499,10 @@ fn scheduler_error_cause_digest(err: &RuntimeError) -> Hash {
         #[cfg(feature = "trusted_runtime")]
         RuntimeError::EchoOperationActionRequiresRuntimeWalAck => {
             hasher.update(b"echo-operation-action-requires-runtime-wal-ack");
+        }
+        #[cfg(feature = "trusted_runtime")]
+        RuntimeError::RuntimeWalStorageFailed => {
+            hasher.update(b"runtime-wal-storage-failed");
         }
         RuntimeError::FrontierTickOverflow(worldline_id) => {
             hasher.update(b"frontier-tick-overflow");

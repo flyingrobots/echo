@@ -652,6 +652,31 @@ fn a_failed_sync_of_another_entry_makes_sessions_unavailable() {
     every_call_is_unavailable(&mut host, session);
 }
 
+/// A log that was moved away issued its sessions all the same. This host does
+/// not say that it never did, and knows them again when the log is back.
+#[test]
+fn a_missing_segment_does_not_show_that_no_session_was_issued() {
+    let log = LogDir::new("missing-segment");
+    let mut host = open(&log);
+    let session = host.issue_host_session(OWNER).unwrap();
+    let segment = log.segment();
+    let aside = log.0.join("aside");
+    fs::rename(&segment, &aside).unwrap();
+    let issued = host.issue_host_session(OWNER);
+    assert!(
+        matches!(issued, Err(HostSessionError::MayBeRecorded { .. })),
+        "{issued:?}"
+    );
+    let state = host.host_session_state(session);
+    assert!(
+        matches!(state, Err(HostSessionError::Unavailable { .. })),
+        "{state:?}"
+    );
+    fs::rename(&aside, &segment).unwrap();
+    let state = host.host_session_state(session).unwrap();
+    assert_eq!(state, Some(HostSessionState::Issued));
+}
+
 fn activate(host: &mut TrustedRuntimeHost, log: &LogDir) -> Result<(), TrustedRuntimeHostError> {
     host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(&log.0))
 }

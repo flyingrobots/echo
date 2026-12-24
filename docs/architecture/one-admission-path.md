@@ -3369,10 +3369,10 @@ _Table 64. The council's three rounds, archived with the council bundle of 2026-
 ### N1. The attempt record
 
 1. **Transaction.** A settlement unit that makes no application commit and has at least one recorded member is written as one `SchedulerTick` transaction. Its only frame is the record kind `ActionAttemptRecorded`, which takes the next free `WalRecordKind` code. The transaction has no `TickReceiptRecorded` and no `RuntimeStateDeltaRecorded`, and it advances a new affected frontier, `ActionAttemptIndex`.
-
-    _Decision 3 of [Scheduler time and causal time, section 13](scheduler-and-causal-time.md#13-the-owners-decisions) supersedes “is written as one `SchedulerTick` transaction” and “Its only frame” for WAL v2: the attempt record goes into the one transaction of its round, beside the other consequential results. Not implemented: the code changes with [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831)._
     - The recovery reader dispatches on the first frame's kind.
     - Receipt and runtime-state frontier folds skip attempt transactions.
+
+    _Decision 3 of [Scheduler time and causal time, section 13](scheduler-and-causal-time.md#13-the-owners-decisions) supersedes this rule for WAL v2, except for the record kind and the frontier `ActionAttemptIndex`. The attempt record goes into the one transaction of its round, beside the other consequential results. So it is not the only frame, the transaction can hold a `TickReceiptRecorded` and a `RuntimeStateDeltaRecorded` of other units, the first frame's kind does not tell what the transaction holds, and folds cannot skip a transaction because it holds an attempt. How a reader tells the units apart is open. Not implemented: the code changes with [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831)._
 
 2. **Layout.**
 

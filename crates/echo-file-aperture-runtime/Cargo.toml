@@ -18,5 +18,8 @@ echo-file-aperture = { workspace = true }
 thiserror = "2"
 warp-core = { workspace = true, features = ["trusted_runtime"] }
 
+[dev-dependencies]
+warp-core = { workspace = true, features = ["host_test", "trusted_runtime"] }
+
 [lints]
 workspace = true

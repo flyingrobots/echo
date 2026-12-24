@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use echo_file_aperture::FileApertureIncarnation;
 
+use crate::disk::Disk;
 use crate::genesis::FileGenesis;
 use crate::OpenError;
 
@@ -26,6 +27,7 @@ pub const LOG_DIRECTORY: &str = "log";
 
 /// A creation that has started. [`Creation::finish`] makes it an aperture.
 pub(crate) struct Creation<'a> {
+    disk: &'a Disk,
     root: &'a Path,
 }
 
@@ -33,6 +35,7 @@ impl<'a> Creation<'a> {
     /// Claims `root`, which has to be an empty directory, and stores
     /// `genesis` there under its unfinished name.
     pub(crate) fn start(
+        disk: &'a Disk,
         root: &'a Path,
         genesis: &FileGenesis,
         store: FileApertureIncarnation,
@@ -40,11 +43,12 @@ impl<'a> Creation<'a> {
         if fs::read_dir(root)?.next().is_some() {
             return Err(OpenError::NotEmpty);
         }
-        Self::claim(root, genesis, store)
+        Self::claim(disk, root, genesis, store)
     }
 
     /// [`Creation::start`] after it found `root` empty.
     fn claim(
+        disk: &'a Disk,
         root: &'a Path,
         genesis: &FileGenesis,
         store: FileApertureIncarnation,
@@ -60,9 +64,9 @@ impl<'a> Creation<'a> {
         }
         let mut record = File::create_new(root.join(UNFINISHED_GENESIS_FILE))?;
         record.write_all(&genesis.encode(store))?;
-        record.sync_all()?;
-        sync_directory(root)?;
-        Ok(Self { root })
+        (disk.sync)(&record)?;
+        disk.sync_directory(root)?;
+        Ok(Self { disk, root })
     }
 
     pub(crate) fn log(&self) -> PathBuf {
@@ -78,7 +82,7 @@ impl<'a> Creation<'a> {
             self.root.join(UNFINISHED_GENESIS_FILE),
             self.root.join(GENESIS_FILE),
         )?;
-        sync_directory(self.root)?;
+        self.disk.sync_directory(self.root)?;
         Ok(())
     }
 }
@@ -86,6 +90,7 @@ impl<'a> Creation<'a> {
 /// Reads the genesis and the name of the store in `root`, and names the log
 /// beside them. Creates nothing.
 pub(crate) fn read(
+    disk: &Disk,
     root: &Path,
 ) -> Result<(FileGenesis, FileApertureIncarnation, PathBuf), OpenError> {
     let stored = match fs::read(root.join(GENESIS_FILE)) {
@@ -105,17 +110,13 @@ pub(crate) fn read(
     let (genesis, store) = FileGenesis::decode(&stored)?;
     // The creation can have stopped between the rename and its sync. A save
     // must not depend on a name that a power loss can undo.
-    sync_directory(root)?;
+    disk.sync_directory(root)?;
     let log = root.join(LOG_DIRECTORY);
     if log.is_dir() {
         Ok((genesis, store, log))
     } else {
         Err(OpenError::LogMissing)
     }
-}
-
-fn sync_directory(path: &Path) -> io::Result<()> {
-    File::open(path)?.sync_all()
 }
 
 #[cfg(test)]
@@ -154,9 +155,10 @@ mod tests {
     #[test]
     fn a_late_creator_leaves_nothing_in_the_directory_of_another() {
         let root = empty_directory("late");
+        let disk = Disk::default();
         fs::create_dir(root.join(LOG_DIRECTORY)).unwrap();
         fs::write(root.join(GENESIS_FILE), b"finished").unwrap();
-        let late = Creation::claim(&root, &no_files(), STORE).map(drop);
+        let late = Creation::claim(&disk, &root, &no_files(), STORE).map(drop);
         assert!(matches!(late, Err(OpenError::NotEmpty)), "{late:?}");
         assert!(!root.join(UNFINISHED_GENESIS_FILE).exists());
     }
@@ -164,7 +166,8 @@ mod tests {
     #[test]
     fn a_creation_does_not_finish_before_its_log_exists() {
         let root = empty_directory("early");
-        let creation = Creation::start(&root, &no_files(), STORE).unwrap();
+        let disk = Disk::default();
+        let creation = Creation::start(&disk, &root, &no_files(), STORE).unwrap();
         let early = creation.finish();
         assert!(matches!(early, Err(OpenError::LogMissing)), "{early:?}");
         assert!(!root.join(GENESIS_FILE).exists());

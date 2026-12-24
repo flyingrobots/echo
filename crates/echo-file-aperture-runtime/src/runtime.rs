@@ -3,12 +3,11 @@
 
 //! The trusted runtime host of one aperture, and what is asked of it.
 //!
-//! Everything that names a type of `warp-core` is here or in
-//! [`crate::names`]. A failure is reported as text, because the runtime's
-//! error types are not part of this crate's interface.
+//! Everything that names a type of `warp-core` is here, in
+//! [`crate::names`] or in [`crate::disk`]. A failure is reported as text,
+//! because the runtime's error types are not part of this crate's interface.
 
 use std::num::NonZeroUsize;
-use std::path::Path;
 
 use echo_file_aperture::{CausalSiteId, FileCapabilityRef, FileSessionError, FileSiteId};
 use warp_core::causal_wal::WalStoreError;
@@ -124,14 +123,20 @@ pub(crate) struct Runtime {
     installed: InstalledEchoOperation,
     /// Whether the log can hold a submission that no Tick has decided.
     undecided: bool,
+    /// Why the log is not used any more. It failed to take a record, and may
+    /// hold it. The host then does not know everything that its log holds, and
+    /// says so only while the log cannot be read. A Tick with nothing to
+    /// decide succeeds all the same. So this stays until the log is opened
+    /// again.
+    failed: Option<Failure>,
 }
 
 /// Where the runtime's log is, and whether it has to hold something.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Log<'a> {
+#[derive(Clone, Debug)]
+pub(crate) enum Log {
     InMemory,
-    New(&'a Path),
-    Existing(&'a Path),
+    New(TrustedRuntimeWalConfig),
+    Existing(TrustedRuntimeWalConfig),
 }
 
 impl Runtime {
@@ -140,7 +145,7 @@ impl Runtime {
     pub(crate) fn start(
         genesis: &FileGenesis,
         granted: FileCapabilityRef,
-        log: Log<'_>,
+        log: Log,
     ) -> Result<Self, OpenError> {
         let id = genesis.id();
         let (store, root) = genesis_graph(genesis);
@@ -166,9 +171,10 @@ impl Runtime {
             .map_err(refused)?;
         let engine = EngineBuilder::new(store, root).build();
         let mut host = TrustedRuntimeHost::new(runtime, engine).map_err(refused)?;
+        let exists = matches!(log, Log::Existing(_));
         host.enable_runtime_wal(match log {
             Log::InMemory => TrustedRuntimeWalConfig::in_memory(),
-            Log::New(path) | Log::Existing(path) => TrustedRuntimeWalConfig::filesystem(path),
+            Log::New(config) | Log::Existing(config) => config,
         })
         .map_err(log_refused)?;
 
@@ -177,7 +183,7 @@ impl Runtime {
         // The package belongs to one genesis, and creation writes it to the
         // log. So a log without it was not created here, also when it holds
         // no submission that names a worldline.
-        if matches!(log, Log::Existing(_))
+        if exists
             && host
                 .engine()
                 .installed_echo_operation_package(package_id)
@@ -212,7 +218,15 @@ impl Runtime {
             head,
             installed,
             undecided,
+            failed: None,
         })
+    }
+
+    /// Makes the log fail as `plan` says.
+    #[cfg(test)]
+    pub(crate) fn fail_for_test(&mut self, plan: warp_core::causal_wal::FilesystemWalFaultPlan) {
+        let injected = self.host.inject_runtime_wal_filesystem_fault_for_test(plan);
+        assert!(injected.is_ok(), "{injected:?}");
     }
 
     /// Whether the runtime's policy admits the authority `capability` claims.
@@ -223,8 +237,26 @@ impl Runtime {
             .admits_authority_grant(&authority_grant(capability))
     }
 
+    /// Refuses while it is not known whether this host shows everything that its
+    /// log holds.
+    fn in_step_with_the_log(&self) -> Result<(), Failure> {
+        self.failed.clone().map_or(Ok(()), Err)
+    }
+
+    /// Uses the log no more after a write to it `failed`.
+    fn give_up<T>(&mut self, written: Result<T, Failure>) -> Result<T, Failure> {
+        if let Err(detail) = &written {
+            self.failed.get_or_insert_with(|| detail.clone());
+        }
+        written
+    }
+
     /// The content of `causal_site` now, and the basis of this read.
+    ///
+    /// Fails after the log failed. What this host holds could be older than
+    /// what its log holds, and the next host shows that.
     pub(crate) fn read(&self, causal_site: CausalSiteId) -> Result<Read, Failure> {
+        self.in_step_with_the_log()?;
         let node = node(causal_site);
         let frontier = self
             .host
@@ -254,6 +286,7 @@ impl Runtime {
 
     /// The sessions of `owner` that are not closed, the oldest first.
     pub(crate) fn live_sessions(&self, owner: Hash) -> Result<Vec<(u64, SessionState)>, Failure> {
+        self.in_step_with_the_log()?;
         let live = self.host.live_host_sessions().map_err(failure)?;
         Ok(live
             .into_iter()
@@ -265,8 +298,10 @@ impl Runtime {
     /// Issues a session to `owner` and returns its ordinal, once the log
     /// durably holds it.
     pub(crate) fn issue_session(&mut self, owner: Hash) -> Result<u64, FileSessionError> {
-        let session = self.host.issue_host_session(owner);
-        session.map(HostSessionId::ordinal).map_err(session_failure)
+        let issued = self.host.issue_host_session(owner);
+        issued
+            .map(HostSessionId::ordinal)
+            .map_err(|error| self.session_failure(error))
     }
 
     /// Records that `owner` has session `ordinal`, which waits for that.
@@ -276,9 +311,8 @@ impl Runtime {
         ordinal: u64,
     ) -> Result<(), FileSessionError> {
         let session = HostSessionId::from_parts(owner, ordinal);
-        self.host
-            .confirm_host_session(session)
-            .map_err(session_failure)
+        let changed = self.host.confirm_host_session(session);
+        changed.map_err(|error| self.session_failure(error))
     }
 
     /// Ends session `ordinal` of `owner`, which the log issued.
@@ -288,9 +322,25 @@ impl Runtime {
         ordinal: u64,
     ) -> Result<(), FileSessionError> {
         let session = HostSessionId::from_parts(owner, ordinal);
-        self.host
-            .close_host_session(session)
-            .map_err(session_failure)
+        let changed = self.host.close_host_session(session);
+        changed.map_err(|error| self.session_failure(error))
+    }
+
+    /// What a caller is told of a change to sessions that failed.
+    fn session_failure(&mut self, error: HostSessionError) -> FileSessionError {
+        match error {
+            // The log's own bound. A log of no sessions has no bound to state.
+            HostSessionError::NoRoom { limit } => FileSessionError::NoRoom {
+                limit: NonZeroUsize::new(limit).unwrap_or(NonZeroUsize::MIN),
+            },
+            HostSessionError::Exhausted => FileSessionError::Exhausted,
+            // The host read its log again, and the change is not in it.
+            HostSessionError::NotRecorded { .. } => FileSessionError::NotRecorded,
+            error => {
+                self.failed.get_or_insert_with(|| failure(error));
+                FileSessionError::NotRecorded
+            }
+        }
     }
 
     /// How session `ordinal` of `owner` stands, or `None` when the log never
@@ -300,6 +350,7 @@ impl Runtime {
         owner: Hash,
         ordinal: u64,
     ) -> Result<Option<SessionState>, Failure> {
+        self.in_step_with_the_log()?;
         let session = HostSessionId::from_parts(owner, ordinal);
         self.host.host_session_state(session).map_err(failure)
     }
@@ -417,17 +468,16 @@ impl Runtime {
         )
         .map_err(failure)?;
         self.undecided = true;
-        let handle = self
-            .host
-            .app()
-            .submit_intent_with_runtime_wal_ack(envelope)
-            .map_err(failure)?;
-        Ok(handle.submission_id)
+        let sent = self.host.app().submit_intent_with_runtime_wal_ack(envelope);
+        self.give_up(sent.map(|handle| handle.submission_id).map_err(failure))
     }
 
-    /// Runs one Tick, which settles everything that was submitted.
+    /// Runs one Tick, which settles everything that was submitted. Runs none
+    /// after the log failed.
     pub(crate) fn tick(&mut self) -> Result<(), Failure> {
-        self.host.tick_once().map(drop).map_err(failure)
+        self.in_step_with_the_log()?;
+        let ran = self.host.tick_once().map(drop).map_err(failure);
+        self.give_up(ran)
     }
 
     /// Notes that the one submission without a decision has one now.
@@ -436,16 +486,18 @@ impl Runtime {
     }
 
     /// Decides what the log holds without a decision, so that nothing shares
-    /// a Tick with the next proposal. A restart leaves such a submission, and
-    /// so does a Tick that failed.
+    /// a Tick with the next proposal. A restart leaves such a submission.
+    /// Decides nothing after the log failed.
     pub(crate) fn settle_undecided(&mut self) -> Result<(), Failure> {
         if !self.undecided {
             return Ok(());
         }
+        self.in_step_with_the_log()?;
         let pending = self.host.runtime().pending_witnessed_submission_count() as u64;
         // Each pass decides something or is the last one.
         let passes = pending.saturating_mul(2).saturating_add(2);
-        self.host.run_until_idle(passes).map_err(failure)?;
+        let ran = self.host.run_until_idle(passes).map(drop).map_err(failure);
+        self.give_up(ran)?;
         self.undecided = false;
         Ok(())
     }
@@ -552,18 +604,6 @@ impl Runtime {
         let of_proposed =
             echo_operation_anchored_node_application_basis_v1(node, content_type(), proposed);
         Ok((read.application_basis() == of_proposed).then(|| point_of(&read)))
-    }
-}
-
-/// What a caller is told of a change to sessions that failed.
-fn session_failure(error: HostSessionError) -> FileSessionError {
-    match error {
-        // The log's own bound. A log of no sessions has no bound to state.
-        HostSessionError::NoRoom { limit } => FileSessionError::NoRoom {
-            limit: NonZeroUsize::new(limit).unwrap_or(NonZeroUsize::MIN),
-        },
-        HostSessionError::Exhausted => FileSessionError::Exhausted,
-        _ => FileSessionError::NotRecorded,
     }
 }
 

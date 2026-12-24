@@ -103,7 +103,9 @@ The global Tick advances once on each pass that records a commit or an attempt,
 so the choice alternates over those passes, and a pass that records nothing does
 not change it. A turn whose Actions are all void goes to the other category in
 the same pass. When only one category is pending, it proceeds immediately.
-Inside either category, ingress order is canonical. Private bounded
+Inside either category, ingress order is canonical. A void Action stays pending
+and does not use up the budget of its head: the next one is evaluated in its
+place, up to the candidate limit of one batch. Private bounded
 evaluation yields either a complete prepared candidate or a typed no-mutation
 obstruction. The scheduler reserves successful candidate footprints, constructs
 one composite consequence, and emits one Tick receipt entry per Action.

@@ -5871,7 +5871,7 @@ impl SchedulerCoordinator {
                 .inbox_mut(key)
                 .ok_or(RuntimeError::UnknownHead(*key))?;
             #[cfg(feature = "trusted_runtime")]
-            let admitted = if is_after_void_turn {
+            let mut admitted = if is_after_void_turn {
                 inbox.admit_outside_partition(
                     crate::echo_operation::echo_operation_action_intent_kind_v1(),
                 )
@@ -5948,7 +5948,11 @@ impl SchedulerCoordinator {
                         let mut unit_members = BTreeMap::new();
                         // Admitted effects with their selected keys (#1258).
                         let mut effects = Vec::new();
-                        for envelope in &admitted {
+                        // The batch grows while its members turn out void, so it is read
+                        // by index.
+                        let mut next_member = 0;
+                        while let Some(envelope) = admitted.get(next_member) {
+                            next_member += 1;
                             let ingress_id = envelope.ingress_id();
                             let submission_id = runtime
                                 .witnessed_submission_id_for_target(*key, ingress_id)
@@ -6064,6 +6068,10 @@ impl SchedulerCoordinator {
                                 preparation
                             };
 
+                            let is_void = matches!(
+                                preparation,
+                                crate::echo_operation::EchoOperationPreparationV1::Void(_)
+                            );
                             candidates.push(SchedulerEchoOperationCandidateV1 {
                                 submission_id,
                                 ingress_id,
@@ -6077,6 +6085,23 @@ impl SchedulerCoordinator {
                                 rule_id: admitted_action.installed_operation_id().as_hash(),
                                 preparation,
                             });
+                            // A void member does not use up the budget: the next id
+                            // joins the unit in its place. The unit is then one that
+                            // a larger budget admits, and never more than one batch
+                            // (flyingrobots/echo#1834).
+                            if is_void {
+                                let next = runtime
+                                    .heads
+                                    .inbox_mut(key)
+                                    .ok_or(RuntimeError::UnknownHead(*key))?
+                                    .admit_after_void(
+                                        crate::echo_operation::echo_operation_action_intent_kind_v1(
+                                        ),
+                                        crate::echo_operation::ACTION_BATCH_CANDIDATE_LIMIT_V1,
+                                        admitted.len(),
+                                    );
+                                admitted.extend(next);
+                            }
                         }
                         let (candidates, carried) =
                             crate::echo_operation::settlement::carry_void_forward_v1(candidates);

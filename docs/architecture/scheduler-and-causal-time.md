@@ -66,7 +66,7 @@ Further findings from the same tests:
 - **Another worldline decides too.** The counter belongs to the whole runtime, so one commit on worldline 2 reverses the order on worldline 1.
 - **Void work can starve the other category.** A pass whose Actions are all void records nothing. If the process restarts after each such pass, the Actions are chosen each time, and the native request never runs.
 - **Direct commits can starve a category.** If the host commits once directly between every two passes, the tick has the same parity at each pass. With both categories refilled each time, eight passes ran eight Actions and no native request.
-- **Void work can starve its own category.** With a budget of one, a request that is void each time keeps every Action with a larger id waiting, also in a process that lives on. An abort does not do this, since its violator is terminal.
+- **Void work could starve its own category. Repaired by [flyingrobots/echo#1834](https://github.com/flyingrobots/echo/issues/1834).** With a budget of one, a request that was void each time kept every Action with a larger id waiting, also in a process that lived on. An abort did not do this, since its violator is terminal. Now a void request does not use up the budget (section 6).
 - **A silent pass can keep a host from opening a log** (`trusted_runtime_host.rs:3409`).
 - **A recorded refusal could keep a log from opening. Repaired by [flyingrobots/echo#1829](https://github.com/flyingrobots/echo/issues/1829).** This has nothing to do with passes. An Action that names a value its basis never held is refused with `PreconditionMismatch`, and the refusal is recorded with that claim. Recovery required the claim to be true and refused the whole log, each time. Now it checks that the refusal was lawful at the reconstructed parent, and not that the claim was true, so such a log opens, also one written before the repair. For a request that commits, the claim must still be true. The writer does not check that for a compare-and-set whose expected value is right, so such a commit still keeps the log from opening (`known_defect_a_commit_with_an_invented_value_keeps_the_log_closed`).
 
@@ -213,7 +213,9 @@ Whether a request waits depends on acts of the host that the log does not show: 
 
 ### Order and starvation inside a category
 
-This stays as it is in every option above. The smallest ids go first, and under a budget a steady flow of smaller ids can hold back a larger one. The case with void work has a repair without any state: a void request does not use up the budget of its pass, so the next id is evaluated. It was not tried, and it lets one pass evaluate more than its budget. Since the work of each category in a round has to be bounded (section 13), such a repair needs a bound of its own, as [flyingrobots/echo#1834](https://github.com/flyingrobots/echo/issues/1834) asks.
+The order stays as it is in every option above. The smallest ids go first, and under a budget a steady flow of smaller ids can hold back a larger one.
+
+Void work had the same effect, and that is repaired without any state ([flyingrobots/echo#1834](https://github.com/flyingrobots/echo/issues/1834)). A void request does not use up the budget of its pass: the next id joins the unit in its place. The unit is then one that a larger budget would have admitted, so its rules and its record are the same as before. A pass can evaluate more than its budget, but never more than one batch for each head, which is 64 Actions. The void request stays pending, and each later pass evaluates it again. Behind 64 requests that are all void in each pass, the next one still waits, because nothing records that they were void.
 
 ## 7. The proposal
 
@@ -227,7 +229,7 @@ The owner accepted the first step now and the second with WAL v2. The alternativ
 
 It repairs the order of categories, the winner between Actions and the commit identities, for silent passes and for passes that only refuse at admission. It also repairs the starvation of one category by void work of the other, and the host that cannot open a log after a silent pass. It meets the acceptance that [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206) has had from the start, that a reopened host has the live tick, without recording a pass. The estimate for this is 6 hours.
 
-It does **not** repair the interrupted contest, starvation inside a category, the starvation of a category by direct commits, or the influence of other worldlines. The tick stays in every record and digest.
+It does **not** repair the interrupted contest, starvation inside a category ([flyingrobots/echo#1834](https://github.com/flyingrobots/echo/issues/1834) later did this for void work, up to one batch of it), the starvation of a category by direct commits, or the influence of other worldlines. The tick stays in every record and digest.
 
 **With WAL v2.**
 

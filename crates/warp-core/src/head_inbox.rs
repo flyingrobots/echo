@@ -1044,6 +1044,10 @@ pub enum InboxPolicy {
     /// Accept only envelopes whose intent kind is in the filter set.
     KindFilter(BTreeSet<IntentKind>),
     /// Accept up to `max_per_tick` envelopes per SuperTick.
+    ///
+    /// An executable-operation Action that is void stays pending and does not
+    /// count: the next one is evaluated in its place, up to
+    /// `ACTION_BATCH_CANDIDATE_LIMIT_V1` evaluations.
     Budgeted {
         /// Maximum envelopes to admit per SuperTick.
         max_per_tick: u32,
@@ -1233,7 +1237,8 @@ impl HeadInbox {
     /// every value of the coordinate. A turn that records nothing is followed
     /// by [`Self::admit_outside_partition`]. When only one category is pending,
     /// it proceeds immediately. Existing per-Tick limits still bound the
-    /// selected category.
+    /// selected category, and [`Self::admit_after_void`] replaces its void
+    /// members.
     #[cfg(feature = "trusted_runtime")]
     pub(crate) fn admit_partitioned(
         &mut self,
@@ -1273,6 +1278,24 @@ impl HeadInbox {
         partition_kind: IntentKind,
     ) -> Vec<IngressEnvelope> {
         self.admit_category(partition_kind, false, self.policy_limit())
+    }
+
+    /// Admits one more envelope of `partition_kind`, in place of one that was
+    /// admitted and is void, while the batch holds fewer than
+    /// `partition_limit` envelopes. The void ones count here, although they
+    /// do not count towards the budget: they were evaluated, and one pass
+    /// evaluates a bounded number.
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn admit_after_void(
+        &mut self,
+        partition_kind: IntentKind,
+        partition_limit: usize,
+        admitted: usize,
+    ) -> Option<IngressEnvelope> {
+        if admitted >= partition_limit {
+            return None;
+        }
+        self.admit_category(partition_kind, true, 1).pop()
     }
 
     #[cfg(feature = "trusted_runtime")]
@@ -1575,6 +1598,41 @@ mod tests {
                 "each head must switch categories on the next scheduler round"
             );
         }
+    }
+
+    /// In place of a void envelope one more joins the batch: the next id of
+    /// the same category, and none once the batch is full.
+    #[cfg(feature = "trusted_runtime")]
+    #[test]
+    fn admission_after_void_takes_the_next_id_up_to_the_batch_limit() {
+        let mut inbox = HeadInbox::new(
+            WriterHeadKey {
+                worldline_id: wl(1),
+                head_id: crate::head::make_head_id("default"),
+            },
+            InboxPolicy::Budgeted { max_per_tick: 1 },
+        );
+        let mut ids = Vec::new();
+        for index in 0..4_u8 {
+            for kind in [test_kind(), other_kind()] {
+                let envelope = make_envelope(kind, &[index]);
+                if kind == test_kind() {
+                    ids.push(envelope.ingress_id());
+                }
+                assert_eq!(inbox.ingest(envelope), InboxIngestResult::Accepted);
+            }
+        }
+        ids.sort_unstable();
+        let mut batch = inbox.admit_partitioned(test_kind(), 3, crate::GlobalTick::ZERO);
+        while let Some(next) = inbox.admit_after_void(test_kind(), 3, batch.len()) {
+            batch.push(next);
+        }
+        let admitted = batch
+            .iter()
+            .map(IngressEnvelope::ingress_id)
+            .collect::<Vec<_>>();
+        assert_eq!(admitted, ids[..3]);
+        assert_eq!(inbox.pending_count(), 5, "the rest stays pending");
     }
 
     #[cfg(feature = "trusted_runtime")]

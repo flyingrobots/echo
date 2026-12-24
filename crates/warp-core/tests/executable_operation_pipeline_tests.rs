@@ -580,6 +580,7 @@ fn install_fixture_operation_at(
         .expect("the admitted fixture package installs")
 }
 
+#[cfg(feature = "host_test")]
 fn admit_fixture_operation(host: &TrustedRuntimeHost) -> AdmittedExecutableOperationPackage {
     admit_fixture_operation_at(host, OPERATION_COORDINATE)
 }

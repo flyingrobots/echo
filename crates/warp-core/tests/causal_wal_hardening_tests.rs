@@ -30,20 +30,20 @@ use warp_core::causal_wal::{
     CausalCommitEvidencePosture, CausalCommitEvidenceSource, CheckpointPublicationRecord,
     CheckpointRecord, CheckpointValidationPosture, EvidenceMaterialPosture,
     ExistingMaterializedArtifact, FilesystemSyncBoundary, FilesystemSyncEvidenceError,
-    FilesystemWalStore, InMemoryWalStore, Lsn, MaterialInspectionPosture,
+    FilesystemWalStore, FilesystemWriterLease, InMemoryWalStore, Lsn, MaterialInspectionPosture,
     MaterializationIntentRecord, MaterializationObservationRecord, MaterializationReplayPosture,
     MissingMaterialScope, ObjectStoreCapabilityError, ObjectStoreManifestCommitMode,
     ObjectStoreManifestCommitShape, ObjectStoreReadAfterWritePosture, ObjectStoreWalCapabilities,
     PayloadCodecId, PayloadSchemaId, ReadingRefRecord, RecoveredState, RecoveredSubmissionPosture,
-    RecoveryAccessMode, RecoveryTailPosture, RetainedMaterialKind, RetainedMaterialRecord,
-    ShadowReplayMismatch, SubmissionAcceptanceRecord, SubmissionRetryPosture, TickReceiptRecord,
-    WalAppendAuthority, WalBuildError, WalCommittedTransaction, WalCrashpointBoundary,
-    WalCrashpointExecution, WalDoctorPosture, WalDoctorReport, WalDurabilityMode, WalManifest,
-    WalReceiptCorrelationRecord, WalRecordKind, WalRecoveryError, WalReplayError, WalSegmentDamage,
-    WalSegmentId, WalSegmentIdError, WalSegmentPlacementKind, WalSegmentPlacementPolicy,
-    WalSegmentPlacementPolicyError, WalStoreError, WalStorePort, WalTickDecision,
-    WalTransactionBuilder, WalTransactionId, WalTransactionKind, WalValidationError, WriterEpochId,
-    WriterEpochRequest,
+    RecoveryAccessMode, RecoveryScanReport, RecoveryTailPosture, RetainedMaterialKind,
+    RetainedMaterialRecord, ShadowReplayMismatch, SubmissionAcceptanceRecord,
+    SubmissionRetryPosture, TickReceiptRecord, WalAppendAuthority, WalBuildError,
+    WalCommittedTransaction, WalCrashpointBoundary, WalCrashpointExecution, WalDoctorPosture,
+    WalDoctorReport, WalDurabilityMode, WalManifest, WalReceiptCorrelationRecord, WalRecordKind,
+    WalRecoveryError, WalReplayError, WalSegmentDamage, WalSegmentId, WalSegmentIdError,
+    WalSegmentPlacementKind, WalSegmentPlacementPolicy, WalSegmentPlacementPolicyError,
+    WalStoreError, WalStorePort, WalTickDecision, WalTransactionBuilder, WalTransactionId,
+    WalTransactionKind, WalValidationError, WriterEpochId, WriterEpochRequest,
 };
 use warp_core::{CausalTickReceiptRef, GlobalTick, Hash, WorldlineId, WorldlineTick};
 
@@ -87,6 +87,12 @@ fn must_err<T: std::fmt::Debug, E>(result: Result<T, E>, context: &str) -> E {
         Err(error) => error,
         Ok(value) => panic!("{context}: expected Err(..), got Ok({value:?})"),
     }
+}
+
+/// Takes the writer lease and recovers the log with it, as after a writer that
+/// stopped.
+fn recover_writable(root: impl AsRef<Path>) -> Result<RecoveryScanReport, WalRecoveryError> {
+    FilesystemWriterLease::acquire(root)?.recover_writable()
 }
 
 fn must_some<T>(option: Option<T>, context: &str) -> T {
@@ -458,7 +464,7 @@ impl WalHardeningFixture {
     fn recover_read_only(
         &self,
     ) -> Result<warp_core::causal_wal::RecoveryScanReport, WalRecoveryError> {
-        recover_filesystem_store(&self.root, RecoveryAccessMode::ReadOnly)
+        recover_filesystem_store(&self.root)
     }
 }
 
@@ -1494,10 +1500,7 @@ fn filesystem_synced_commit_and_epoch_close_cover_deferred_commits() {
     );
     drop(store);
 
-    let report = must_ok(recover_filesystem_store(
-        &root,
-        RecoveryAccessMode::ReadOnly,
-    ));
+    let report = must_ok(recover_filesystem_store(&root));
     assert_eq!(report.transactions.len(), 3);
     must_ok(fs::remove_dir_all(root));
 }
@@ -1514,10 +1517,7 @@ fn filesystem_takeover_refuses_unreconciled_tail_before_reusing_its_lsn() {
         "takeover must not reuse an occupied uncommitted coordinate",
     );
     assert!(matches!(error, WalStoreError::SegmentHasUncommittedTail(_)));
-    let report = must_ok(recover_filesystem_store(
-        &root,
-        RecoveryAccessMode::Writable,
-    ));
+    let report = must_ok(recover_writable(&root));
     assert_eq!(report.tail_posture, RecoveryTailPosture::TruncatedAll);
     let epoch = must_ok(store.acquire_fresh_writer_epoch(Lsn::from_raw(0)));
     let builder = WalTransactionBuilder::new(
@@ -1547,10 +1547,7 @@ fn filesystem_takeover_refuses_unreconciled_tail_before_reusing_its_lsn() {
         ))),
     );
     drop(store);
-    let report = must_ok(recover_filesystem_store(
-        &root,
-        RecoveryAccessMode::ReadOnly,
-    ));
+    let report = must_ok(recover_filesystem_store(&root));
     assert_eq!(report.tail_posture, RecoveryTailPosture::Clean);
     assert_eq!(report.last_committed_lsn(), Some(Lsn::from_raw(1)));
     must_ok(fs::remove_dir_all(root));
@@ -3045,10 +3042,7 @@ fn legacy_flat_segment_scan_remains_readable() {
         segment_bytes,
     ));
 
-    let report = must_ok(recover_filesystem_store(
-        &legacy_root,
-        RecoveryAccessMode::ReadOnly,
-    ));
+    let report = must_ok(recover_filesystem_store(&legacy_root));
 
     assert_eq!(report.transactions.len(), 1);
 }
@@ -3103,10 +3097,7 @@ fn writable_recovery_rewrite_preserves_canonical_segments_directory() {
     // The writer stops. Its lease keeps every other recovery from the tail.
     drop(fixture.store);
 
-    let report = must_ok(recover_filesystem_store(
-        &fixture.root,
-        RecoveryAccessMode::Writable,
-    ));
+    let report = must_ok(recover_writable(&fixture.root));
 
     assert_eq!(
         report.tail_posture,

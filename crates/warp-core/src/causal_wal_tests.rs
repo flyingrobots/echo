@@ -33,7 +33,7 @@ use crate::causal_wal::{
     write_checkpoint_record_atomic, AffectedFrontier, AffectedFrontierKind,
     BraidShellRetentionRecord, CheckpointPublicationRecord, CheckpointRecord,
     CheckpointValidationPosture, EvidenceMaterialPosture, ExistingMaterializedArtifact,
-    FilesystemWalStore, InMemoryWalStore, Lsn, MaterializationIntentRecord,
+    FilesystemWalStore, FilesystemWriterLease, InMemoryWalStore, Lsn, MaterializationIntentRecord,
     MaterializationObservationRecord, MaterializationRecoveryPosture, MaterializationReplayPosture,
     MissingMaterialScope, ObjectStoreCapabilityError, ObjectStoreReadAfterWritePosture,
     ObjectStoreWalCapabilities, PayloadCodecId, PayloadSchemaId, ReadingRefRecord,
@@ -136,6 +136,12 @@ fn must_err<T, E>(result: Result<T, E>, context: &str) -> E {
         Ok(_) => panic!("expected Err(..): {context}"),
         Err(error) => error,
     }
+}
+
+/// Takes the writer lease and recovers the log with it, as after a writer that
+/// stopped.
+fn recover_writable(root: impl AsRef<Path>) -> Result<RecoveryScanReport, WalRecoveryError> {
+    FilesystemWriterLease::acquire(root)?.recover_writable()
 }
 
 fn deterministic_test_dir(prefix: &str, label: &str) -> PathBuf {
@@ -632,7 +638,7 @@ fn wal_projection_from_recovery() {
     let segment_before = must_ok(fs::read(store.segment_path()));
     let manifest_before = must_ok(fs::read(dir.join("manifest.ecwal")));
 
-    let report = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let report = must_ok(recover_filesystem_store(&dir));
     let certificate = build_recovery_certificate(
         &report,
         None,
@@ -981,7 +987,7 @@ fn recovery_plan_bootstraps_from_wal_root() {
     };
     must_ok(store.publish_manifest(epoch_id(), manifest.clone()));
 
-    let report = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let report = must_ok(recover_filesystem_store(&dir));
     let checkpoint_digest = digest("recovery-plan:checkpoint");
     let certificate = build_recovery_certificate(
         &report,
@@ -1166,7 +1172,7 @@ fn wal_recovery_rebuilds_all_durability_indexes() {
     };
     must_ok(store.publish_manifest(epoch_id(), manifest));
 
-    let clean_report = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let clean_report = must_ok(recover_filesystem_store(&dir));
     let writer_epoch = WalWriterEpoch::from_writer_epoch(&writer_epoch);
     let clean_projection = project_filesystem_wal_recovery(
         &dir,
@@ -1232,7 +1238,7 @@ fn wal_recovery_rebuilds_all_durability_indexes() {
 
     let tail_tx = durable_submission_transaction("uncommitted-tail", Lsn::from_raw(14));
     must_ok(store.append_uncommitted_frame(epoch_id(), tail_tx.frames[0].clone()));
-    let tail_report = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let tail_report = must_ok(recover_filesystem_store(&dir));
     let tail_projection = project_filesystem_wal_recovery(
         &dir,
         &tail_report,
@@ -1305,7 +1311,7 @@ fn wsc_ref_only_export_preserves_wal_identity() {
     };
     must_ok(store.publish_manifest(epoch_id(), manifest));
 
-    let report = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let report = must_ok(recover_filesystem_store(&dir));
     let certificate = build_recovery_certificate(
         &report,
         None,
@@ -1492,7 +1498,7 @@ fn wsc_self_contained_export_replays_segment_bytes() {
     };
     must_ok(store.publish_manifest(epoch_id(), manifest));
 
-    let report = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let report = must_ok(recover_filesystem_store(&dir));
     let certificate = build_recovery_certificate(
         &report,
         None,
@@ -1689,7 +1695,7 @@ fn wsc_cas_addressed_export_requires_present_blobs() {
     };
     must_ok(store.publish_manifest(epoch_id(), manifest));
 
-    let report = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let report = must_ok(recover_filesystem_store(&dir));
     let certificate = build_recovery_certificate(
         &report,
         None,
@@ -1911,7 +1917,7 @@ fn assert_wsc_materialized_anchor_import_rejected(
         },
     ));
 
-    let report = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let report = must_ok(recover_filesystem_store(&dir));
     let causal_anchors = must_ok(observe_causal_anchor_admissions(&report));
     let certificate = build_recovery_certificate(
         &report,
@@ -2041,7 +2047,7 @@ fn wsc_retained_evidence_export_modes() {
     };
     must_ok(store.publish_manifest(epoch_id(), manifest));
 
-    let report = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let report = must_ok(recover_filesystem_store(&dir));
     let causal_anchors = must_ok(observe_causal_anchor_admissions(&report));
     assert_eq!(causal_anchors.len(), 1);
     let certificate = build_recovery_certificate(
@@ -2387,7 +2393,7 @@ fn dind_durability_convergence_gate() {
         Some(&digest("dind-convergence:reading:after"))
     );
 
-    let report = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let report = must_ok(recover_filesystem_store(&dir));
     let recovered_submissions = must_ok(recover_submission_index(&report));
     let recovered_receipts = must_ok(recover_receipt_index(&report));
     let recovered_retention = must_ok(recover_retention_index(&report));
@@ -4491,7 +4497,7 @@ fn filesystem_wal_adapter_recovers_committed_transaction_from_disk() {
         Lsn::from_raw(0),
     )));
 
-    let report = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let report = must_ok(recover_filesystem_store(&dir));
     let index = must_ok(recover_submission_index(&report));
 
     assert_eq!(report.tail_posture, RecoveryTailPosture::Clean);
@@ -4521,7 +4527,7 @@ fn filesystem_read_only_recovery_reports_uncommitted_tail_without_truncating() {
     must_ok(store.append_uncommitted_frame(epoch_id(), tx.frames[0].clone()));
     let before = must_ok(fs::metadata(store.segment_path())).len();
 
-    let report = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let report = must_ok(recover_filesystem_store(&dir));
     let after = must_ok(fs::metadata(store.segment_path())).len();
 
     assert_eq!(
@@ -4548,8 +4554,8 @@ fn filesystem_writable_recovery_truncates_uncommitted_tail() {
     must_ok(store.append_uncommitted_frame(epoch_id(), tx.frames[0].clone()));
     drop(store);
 
-    let writable = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::Writable));
-    let read_only_after = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let writable = must_ok(recover_writable(&dir));
+    let read_only_after = must_ok(recover_filesystem_store(&dir));
 
     assert_eq!(
         writable.tail_posture,
@@ -4579,7 +4585,7 @@ fn filesystem_torn_final_record_is_reported_as_tail_not_history() {
     let file = must_ok(OpenOptions::new().write(true).open(&segment_path));
     must_ok(file.set_len(original_len.saturating_sub(13)));
 
-    let report = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let report = must_ok(recover_filesystem_store(&dir));
     let receipts = must_ok(recover_receipt_index(&report));
 
     assert_eq!(
@@ -5016,7 +5022,7 @@ fn filesystem_truncation_stopped_at_any_step_loses_no_committed_transaction() {
 
         // What a crash at this boundary leaves must still hold both
         // committed transactions.
-        let stopped = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+        let stopped = must_ok(recover_filesystem_store(&dir));
         assert_eq!(
             stopped.transactions.len(),
             2,
@@ -5024,8 +5030,8 @@ fn filesystem_truncation_stopped_at_any_step_loses_no_committed_transaction() {
         );
 
         // And a later writable recovery finishes the job.
-        must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::Writable));
-        let finished = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+        must_ok(recover_writable(&dir));
+        let finished = must_ok(recover_filesystem_store(&dir));
         assert_eq!(finished.tail_posture, RecoveryTailPosture::Clean);
         assert_eq!(finished.transactions.len(), 2);
     }
@@ -5037,7 +5043,7 @@ fn filesystem_truncation_keeps_committed_records_in_their_segments() {
     let (first_segment, second_segment) = rotated_log_with_torn_uncommitted_tail(&dir);
     let first_before = must_ok(fs::read(&first_segment));
 
-    let report = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::Writable));
+    let report = must_ok(recover_writable(&dir));
 
     assert_eq!(
         report.tail_posture,
@@ -5048,7 +5054,7 @@ fn filesystem_truncation_keeps_committed_records_in_their_segments() {
     // The second transaction stays in the segment it was committed to.
     assert!(second_segment.exists());
     assert!(must_ok(fs::metadata(&second_segment)).len() > 0);
-    let after = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let after = must_ok(recover_filesystem_store(&dir));
     assert_eq!(after.tail_posture, RecoveryTailPosture::Clean);
     assert_eq!(after.transactions.len(), 2);
     // No rewrite scratch file is left behind.
@@ -5082,11 +5088,11 @@ fn filesystem_truncation_removes_a_segment_that_held_only_uncommitted_records() 
     let second_segment = store.segment_path();
     drop(store);
 
-    must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::Writable));
+    must_ok(recover_writable(&dir));
 
     // Rotation refuses an existing next segment, so an emptied one must go.
     assert!(!second_segment.exists());
-    let after = must_ok(recover_filesystem_store(&dir, RecoveryAccessMode::ReadOnly));
+    let after = must_ok(recover_filesystem_store(&dir));
     assert_eq!(after.tail_posture, RecoveryTailPosture::Clean);
     assert_eq!(after.transactions.len(), 1);
 }

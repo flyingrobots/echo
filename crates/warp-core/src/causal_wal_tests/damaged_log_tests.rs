@@ -5,8 +5,8 @@
 
 use super::*;
 use crate::causal_wal::{
-    canonical_segment_path, recover_filesystem_store_with_steps_for_test,
-    recover_wal_segment_bytes, truncate_filesystem_segments_failing_at_for_test,
+    canonical_segment_path, recover_wal_segment_bytes,
+    truncate_filesystem_segments_failing_at_for_test,
 };
 
 /// The log in which a damaged length first lost history: a file aperture's
@@ -105,12 +105,14 @@ fn segment_bytes(root: &Path, segment: WalSegmentId) -> Vec<u8> {
 fn refusal(root: &Path, context: &str) -> (WalSegmentId, u64, WalSegmentDamage) {
     let before = contents(root);
     let mut answers = Vec::new();
-    for mode in [RecoveryAccessMode::ReadOnly, RecoveryAccessMode::Writable].repeat(2) {
-        match recover_filesystem_store(root, mode) {
+    let read_only: fn(&Path) -> _ = |root| recover_filesystem_store(root);
+    let writable: fn(&Path) -> _ = |root| recover_writable(root);
+    for (mode, recover) in [("read-only", read_only), ("writable", writable)].repeat(2) {
+        match recover(root) {
             Err(WalRecoveryError::Store(error)) => answers.push(error),
-            other => panic!("{context}: {mode:?} recovery answered {other:?}"),
+            other => panic!("{context}: {mode} recovery answered {other:?}"),
         }
-        assert_eq!(contents(root), before, "{context}: {mode:?} changed it");
+        assert_eq!(contents(root), before, "{context}: {mode} changed it");
     }
     match FilesystemWalStore::open(root, FIRST) {
         Err(error) => answers.push(error),
@@ -135,7 +137,7 @@ fn at(offset: usize) -> u64 {
 
 /// Writable recovery of a log with a torn last write.
 fn recovered(root: &Path, context: &str) -> RecoveryScanReport {
-    match recover_filesystem_store(root, RecoveryAccessMode::Writable) {
+    match recover_writable(root) {
         Ok(report) => report,
         Err(error) => panic!("{context}: {error}"),
     }
@@ -249,10 +251,7 @@ fn transaction_with_envelope(
 fn the_observed_damage_is_refused() {
     assert_eq!(THREE_SAVES.len(), 27_944);
     let root = log_of("damage-observed", &[THREE_SAVES]);
-    let whole = must_ok(recover_filesystem_store(
-        &root,
-        RecoveryAccessMode::ReadOnly,
-    ));
+    let whole = must_ok(recover_filesystem_store(&root));
     assert_eq!(whole.tail_posture, RecoveryTailPosture::Clean);
     assert_eq!(
         whole.transactions.len(),
@@ -276,11 +275,7 @@ fn the_observed_damage_is_refused() {
             stored: 311 + (1 << 16)
         }
     );
-    let text = must_err(
-        recover_filesystem_store(&root, RecoveryAccessMode::Writable),
-        "refused above",
-    )
-    .to_string();
+    let text = must_err(recover_writable(&root), "refused above").to_string();
     assert!(
         text.contains(&format!("WAL segment 1 is damaged at byte {offset}")),
         "{text}"
@@ -432,10 +427,7 @@ fn a_write_torn_at_any_byte_is_recovered_and_its_bytes_are_kept() {
         let context = format!("cut at {cut}");
         let root = log_of("damage-torn", &[&whole[..cut]]);
         let before = contents(&root);
-        let read_only = must_ok(recover_filesystem_store(
-            &root,
-            RecoveryAccessMode::ReadOnly,
-        ));
+        let read_only = must_ok(recover_filesystem_store(&root));
         assert_eq!(read_only.transactions.len(), 1, "{context}");
         assert_eq!(contents(&root), before, "{context}: a reader changed it");
 
@@ -613,10 +605,7 @@ fn a_torn_frame_that_does_not_follow_the_segment_before_it_is_refused() {
             );
         }
         put_segment(&root, FIRST, &first);
-        let report = must_ok(recover_filesystem_store(
-            &root,
-            RecoveryAccessMode::ReadOnly,
-        ));
+        let report = must_ok(recover_filesystem_store(&root));
         assert_eq!(report.transactions.len(), 2, "frame cut at {cut}");
     }
     // A part of the LSN is enough to see that it is another one.
@@ -847,10 +836,7 @@ fn a_cut_before_an_empty_last_segment_is_refused_except_between_transactions() {
     for cut in 0..first.len() {
         put_segment(&root, FIRST, &first[..cut]);
         if cut == 0 || ends.contains(&cut) {
-            let report = must_ok(recover_filesystem_store(
-                &root,
-                RecoveryAccessMode::ReadOnly,
-            ));
+            let report = must_ok(recover_filesystem_store(&root));
             assert_eq!(report.tail_posture, RecoveryTailPosture::Clean, "{cut}");
         } else {
             assert_eq!(refusal(&root, &format!("cut at {cut}")).0, FIRST);
@@ -1299,7 +1285,7 @@ fn a_store_goes_on_after_its_recovery_emptied_its_segment() {
         must_ok(store.append_transaction(next));
     };
     let recover: Step = |store| {
-        must_ok(store.recover(RecoveryAccessMode::Writable));
+        must_ok(must_ok(store.held_writer_lease()).recover_writable());
     };
     let ways: [(&str, &[Step], WalSegmentId, usize); 5] = [
         ("append", &[append], SECOND, 2),
@@ -1319,12 +1305,12 @@ fn a_store_goes_on_after_its_recovery_emptied_its_segment() {
             )));
             must_ok(store.rotate_segment(epoch_id()));
             for _ in 0..before_rotation {
-                must_ok(store.recover(RecoveryAccessMode::Writable));
+                must_ok(must_ok(store.held_writer_lease()).recover_writable());
             }
             append_frame(&mut store);
             let first = segment_bytes(&root, FIRST);
             let tail = segment_bytes(&root, SECOND);
-            must_ok(store.recover(RecoveryAccessMode::Writable));
+            must_ok(must_ok(store.held_writer_lease()).recover_writable());
             assert_eq!(segment_bytes(&root, FIRST), first, "{label}");
             assert_eq!(segment_bytes(&root, SECOND), b"", "{label}");
             assert_eq!(
@@ -1446,7 +1432,7 @@ fn is_refused_without_the_lease<T: std::fmt::Debug>(answer: Result<T, WalRecover
 #[test]
 fn a_recovery_does_not_cut_a_live_save() {
     let (root, mut live, save) = in_the_middle_of_a_save("during-a-save");
-    let answer = recover_filesystem_store(&root, RecoveryAccessMode::Writable);
+    let answer = recover_writable(&root);
     finish_the_save(&mut live, &save);
     drop(live);
     assert_eq!(recovered(&root, "after the save").transactions.len(), 2);
@@ -1460,10 +1446,12 @@ fn a_recovery_does_not_cut_a_live_save() {
 fn a_recovery_does_not_replace_a_segment_a_save_was_acknowledged_in() {
     let (root, mut live, save) = in_the_middle_of_a_save("before-the-cut");
     let mut unfinished = true;
-    let answer = recover_filesystem_store_with_steps_for_test(&root, &mut |_| {
-        if std::mem::take(&mut unfinished) {
-            finish_the_save(&mut live, &save);
-        }
+    let answer = FilesystemWriterLease::acquire(&root).and_then(|lease| {
+        lease.recover_writable_with_steps_for_test(&mut || {
+            if std::mem::take(&mut unfinished) {
+                finish_the_save(&mut live, &save);
+            }
+        })
     });
     if unfinished {
         finish_the_save(&mut live, &save);
@@ -1473,30 +1461,6 @@ fn a_recovery_does_not_replace_a_segment_a_save_was_acknowledged_in() {
     is_refused_without_the_lease(answer);
 }
 
-/// The writer finishes its save and stops after the recovery first read the
-/// log. What decides is what the log holds under the lease.
-#[test]
-fn a_recovery_judges_the_log_again_under_the_lease() {
-    let (root, mut live, save) = in_the_middle_of_a_save("judged-twice");
-    finish_the_save(&mut live, &save);
-    let finished = contents(&root);
-    drop(live);
-
-    let (root, live, save) = in_the_middle_of_a_save("judged-again");
-    let mut live = Some(live);
-    let report = must_ok(recover_filesystem_store_with_steps_for_test(
-        &root,
-        &mut |_| {
-            if let Some(mut live) = live.take() {
-                finish_the_save(&mut live, &save);
-            }
-        },
-    ));
-    assert_eq!(report.transactions.len(), 2);
-    assert_eq!(report.tail_posture, RecoveryTailPosture::Clean);
-    assert!(finished.values().eq(contents(&root).values()));
-}
-
 /// Recovery holds the lease from its judgement to its last step, and gives it
 /// back.
 #[test]
@@ -1504,21 +1468,17 @@ fn no_writer_starts_while_a_recovery_cuts() {
     let (root, live, _) = in_the_middle_of_a_save("cut");
     drop(live);
     let mut writer = must_ok(FilesystemWalStore::open(&root, FIRST));
+    let lease = must_ok(FilesystemWriterLease::acquire(&root));
     let mut steps = 0;
-    let report = must_ok(recover_filesystem_store_with_steps_for_test(
-        &root,
-        &mut |under_the_lease| {
-            if !under_the_lease {
-                return;
-            }
-            steps += 1;
-            assert_eq!(
-                writer.acquire_writer_lease(),
-                Err(WalStoreError::WriterEpochLeaseUnavailable),
-                "step {steps}"
-            );
-        },
-    ));
+    let report = must_ok(lease.recover_writable_with_steps_for_test(&mut || {
+        steps += 1;
+        assert_eq!(
+            writer.acquire_writer_lease(),
+            Err(WalStoreError::WriterEpochLeaseUnavailable),
+            "step {steps}"
+        );
+    }));
+    drop(lease);
     assert_eq!(report.transactions.len(), 1);
     assert!(steps > 4, "{steps} steps");
     must_ok(writer.acquire_writer_lease());
@@ -1537,13 +1497,16 @@ fn no_store_cuts_a_log_without_the_lease() {
             Err(WalStoreError::WriterEpochLeaseUnavailable),
             "{writer}"
         );
-        is_refused_without_the_lease(bystander.recover(RecoveryAccessMode::Writable));
+        assert_eq!(
+            bystander.held_writer_lease().map(drop),
+            Err(WalStoreError::WriterEpochLeaseUnavailable)
+        );
         assert_eq!(contents(&root), before, "{writer}");
         drop(live.take());
     }
     must_ok(bystander.acquire_writer_lease());
     must_ok(bystander.truncate_tail_after(Lsn::from_raw(1)));
-    let report = must_ok(bystander.recover(RecoveryAccessMode::Writable));
+    let report = must_ok(must_ok(bystander.held_writer_lease()).recover_writable());
     assert_eq!(report.transactions.len(), 1);
 }
 

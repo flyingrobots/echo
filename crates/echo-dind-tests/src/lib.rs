@@ -156,11 +156,10 @@ mod tests {
         causal_wal::{
             build_submission_acceptance_transaction, recover_filesystem_store,
             recover_submission_index, AffectedFrontier, AffectedFrontierKind, FilesystemWalStore,
-            Lsn, PayloadCodecId, PayloadSchemaId, RecoveredSubmissionPosture, RecoveryAccessMode,
-            RecoveryTailPosture, SubmissionAcceptanceRecord, WalAppendAuthority,
-            WalCommittedTransaction, WalDurabilityMode, WalSegmentId, WalStorePort,
-            WalTransactionBuilder, WalTransactionId, WalTransactionKind, WriterEpochId,
-            WriterEpochRequest,
+            Lsn, PayloadCodecId, PayloadSchemaId, RecoveredSubmissionPosture, RecoveryTailPosture,
+            SubmissionAcceptanceRecord, WalAppendAuthority, WalCommittedTransaction,
+            WalDurabilityMode, WalSegmentId, WalStorePort, WalTransactionBuilder, WalTransactionId,
+            WalTransactionKind, WriterEpochId, WriterEpochRequest,
         },
         Hash,
     };
@@ -184,8 +183,8 @@ mod tests {
         let after_root = root.join("after-wal-commit");
         let after_acceptance = acceptance("after-wal-commit");
         run_and_kill_child(AFTER_COMMIT_MODE, &after_root);
-        let after_report = recover_filesystem_store(&after_root, RecoveryAccessMode::ReadOnly)
-            .expect("recover after-commit WAL root");
+        let after_report =
+            recover_filesystem_store(&after_root).expect("recover after-commit WAL root");
         let after_index =
             recover_submission_index(&after_report).expect("recover after-commit index");
         let after_entry = after_index
@@ -201,8 +200,8 @@ mod tests {
         let before_root = root.join("before-wal-commit");
         let before_acceptance = acceptance("before-wal-commit");
         run_and_kill_child(BEFORE_COMMIT_MODE, &before_root);
-        let before_report = recover_filesystem_store(&before_root, RecoveryAccessMode::ReadOnly)
-            .expect("recover before-commit WAL root");
+        let before_report =
+            recover_filesystem_store(&before_root).expect("recover before-commit WAL root");
         let before_index =
             recover_submission_index(&before_report).expect("recover before-commit index");
         assert_eq!(

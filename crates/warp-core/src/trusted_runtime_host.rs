@@ -5051,15 +5051,14 @@ impl TrustedRuntimeWalStore {
     fn recover_for_writer(&self) -> Result<RecoveryScanReport, WalRecoveryError> {
         match self {
             Self::InMemory(store) => recover_runtime_wal_store_read_only(store),
-            // The store refuses this without the lease.
-            Self::Filesystem(store) => store.recover(RecoveryAccessMode::Writable),
+            Self::Filesystem(store) => store.held_writer_lease()?.recover_writable(),
         }
     }
 
     fn recover_read_only(&self) -> Result<RecoveryScanReport, WalRecoveryError> {
         match self {
             Self::InMemory(store) => recover_runtime_wal_store_read_only(store),
-            Self::Filesystem(store) => store.recover(RecoveryAccessMode::ReadOnly),
+            Self::Filesystem(store) => store.recover(),
         }
     }
 

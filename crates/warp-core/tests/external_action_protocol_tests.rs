@@ -873,10 +873,7 @@ fn filesystem_reopen_recovers_settlement_without_adapter_reexecution() {
         (candidate, admitted)
     };
 
-    let report = must_ok(recover_filesystem_store(
-        &wal_dir.0,
-        RecoveryAccessMode::ReadOnly,
-    ));
+    let report = must_ok(recover_filesystem_store(&wal_dir.0));
     assert_eq!(report.tail_posture, RecoveryTailPosture::Clean);
     let index = must_ok(observe_external_actions(&report));
     let recovered = match index.get(request.request_id()) {
@@ -1002,10 +999,7 @@ fn filesystem_external_action_lifecycle_crosses_independent_processes() {
         );
     }
 
-    let report = must_ok(recover_filesystem_store(
-        &wal_dir.0,
-        RecoveryAccessMode::ReadOnly,
-    ));
+    let report = must_ok(recover_filesystem_store(&wal_dir.0));
     let request = request_with("filesystem-process", 31, 128);
     let recovered = must_ok(observe_external_actions(&report));
     let entry = recovered

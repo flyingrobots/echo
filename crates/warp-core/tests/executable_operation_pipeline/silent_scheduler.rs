@@ -1423,13 +1423,8 @@ fn known_defect_a_recorded_refusal_can_keep_the_log_from_opening() {
     let commits = rig.wal_digests();
     drop(rig.host.take());
     let path = rig.wal.as_ref().expect("a filesystem log").path();
-    let recovered = || {
-        warp_core::causal_wal::recover_filesystem_store(
-            path,
-            warp_core::causal_wal::RecoveryAccessMode::ReadOnly,
-        )
-        .expect("the records are whole")
-    };
+    let recovered =
+        || warp_core::causal_wal::recover_filesystem_store(path).expect("the records are whole");
     let before = recovered();
     for _ in 0..3 {
         let (mut host, _, _) = Rig::bare(Shape::Single);

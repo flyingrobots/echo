@@ -221,7 +221,7 @@ impl TrustedRuntimeWal {
         }
         // A read after an uncertain append resolves retained truth, but does not
         // restore permission to append from the old writer cursor.
-        let report = self.store.recover_read_only().map_err(error)?;
+        let report = self.read_log().map_err(error)?;
         Ok(std::borrow::Cow::Owned(Contexts::from_recovery(&report)?))
     }
 

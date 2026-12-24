@@ -70,10 +70,12 @@ use crate::{CausalTickReceiptRef, CAUSAL_TICK_RECEIPT_REF_LEN};
 
 mod log_directory;
 mod segment_scan;
+mod unfinished_pieces;
 
 use log_directory::LogDirectory;
 pub use segment_scan::WalSegmentDamage;
 use segment_scan::{damaged, scan_segment, SegmentScan, DISK_RECORD_COMMIT, DISK_RECORD_FRAME};
+pub use unfinished_pieces::{WalPieceContents, WalRemovedFiles, WalUnfinishedPiece};
 
 const WAL_FRAME_DOMAIN: &[u8] = b"echo:causal_wal:frame:v1\0";
 const WAL_PAYLOAD_DOMAIN: &[u8] = b"echo:causal_wal:payload:v1\0";
@@ -5932,9 +5934,25 @@ impl FilesystemWalStore {
     ///
     /// # Errors
     ///
-    /// Returns a store error if the log is damaged.
+    /// Returns a store error if the log is damaged, or lacks this store's
+    /// segment.
     pub fn recover(&self) -> Result<RecoveryScanReport, WalRecoveryError> {
         self.recover_segments(None)
+    }
+
+    /// Reports what writable recoveries of this log cut off and kept, by file
+    /// name. Nothing here was committed as far as the log shows, but a commit
+    /// can have been lost: an operation named here may have been decided.
+    ///
+    /// The report is read from the log's `removed` directory now, so it covers
+    /// earlier openings too. Nothing shows that somebody deleted a file there.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error if the directory cannot be listed. A file in it
+    /// that cannot be read is in the report.
+    pub fn removed_files(&self) -> Result<WalRemovedFiles, WalStoreError> {
+        unfinished_pieces::read_removed_files(&self.log)
     }
 
     /// The writer lease this store holds, to recover the log writably with it.
@@ -7050,7 +7068,7 @@ fn recover_filesystem_segments(
         commits,
         torn_tail,
         ..
-    } = read_log(log)?;
+    } = read_log_in_steps(log, active, || ())?;
     decoded(frames.len() as u64);
     let mut report = recover_from_frames_and_commits(&frames, &commits, mode)?;
     if torn_tail && matches!(report.tail_posture, RecoveryTailPosture::Clean) {
@@ -8646,14 +8664,29 @@ fn append_segment_record(
 fn read_filesystem_segments(
     log: &LogDirectory,
 ) -> Result<(Vec<WalFrame>, Vec<WalTransactionCommit>, bool), WalStoreError> {
+    read_segments_with(log, None)
+}
+
+/// [`read_filesystem_segments`], refusing a log in which the reading does not
+/// find the segment `active`.
+fn read_segments_with(
+    log: &LogDirectory,
+    active: Option<WalSegmentId>,
+) -> Result<(Vec<WalFrame>, Vec<WalTransactionCommit>, bool), WalStoreError> {
+    let active_path = active.map(canonical_segment_relative_path);
+    let mut active_found = false;
     let mut all_frames = Vec::new();
     let mut all_commits = Vec::new();
     let mut torn_tail = false;
-    visit_filesystem_segments(log, &mut |_, scan, _| {
+    visit_filesystem_segments(log, &mut |path, scan, _| {
+        active_found |= active_path.as_ref() == Some(&path);
         all_frames.extend(scan.frames);
         all_commits.extend(scan.commits);
         torn_tail |= scan.torn_at.is_some();
     })?;
+    if let Some(active) = active.filter(|_| !active_found) {
+        return Err(WalStoreError::SegmentMissing(active));
+    }
     all_frames.sort_by_key(|frame| frame.header.lsn);
     all_commits.sort_by_key(|commit| commit.last_lsn);
     Ok((all_frames, all_commits, torn_tail))
@@ -8725,14 +8758,29 @@ struct LogScan {
 /// The ledger is read first. A writer beside this reader makes the log longer
 /// before it writes a ledger that knows the new commits.
 fn read_log(log: &LogDirectory) -> Result<LogScan, WalStoreError> {
-    read_log_in_steps(log, || ())
+    read_log_in_steps(log, None, || ())
 }
 
-/// [`read_log`], calling `between` after the ledger and before the log.
-fn read_log_in_steps(log: &LogDirectory, between: impl FnOnce()) -> Result<LogScan, WalStoreError> {
+/// [`read_log`] for a store that writes to the segment `active`, calling
+/// `between` after the ledger and before the log.
+///
+/// Opening a store makes its segment. Without it, what is there is not the
+/// whole log and may look like an empty one. A recovery through the store's own
+/// lease keeps the segment, see [`HeldWriterLease::recover_writable`]. One
+/// through [`FilesystemWriterLease::recover_writable`] knows no store. It
+/// removes a last segment that keeps nothing, also under a store that is open
+/// without a lease, and that store then gets [`WalStoreError::SegmentMissing`].
+///
+/// The segments that were read answer this, and not a look of its own, so none
+/// can vanish between a look and the reading.
+fn read_log_in_steps(
+    log: &LogDirectory,
+    active: Option<WalSegmentId>,
+    between: impl FnOnce(),
+) -> Result<LogScan, WalStoreError> {
     let ledger = read_writer_epoch_ledger(log)?;
     between();
-    let (frames, commits, torn_tail) = read_filesystem_segments(log)?;
+    let (frames, commits, torn_tail) = read_segments_with(log, active)?;
     ensure_log_reaches_ledger(&ledger, &commits)?;
     Ok(LogScan {
         ledger,
@@ -8742,15 +8790,16 @@ fn read_log_in_steps(log: &LogDirectory, between: impl FnOnce()) -> Result<LogSc
     })
 }
 
-/// [`read_log`], running `step` between its two readings. Returns the number
-/// of commits it read.
+/// What a store with the segment `active` reads of its log, running `step`
+/// between the two readings. Returns the number of commits it read.
 #[cfg(test)]
 pub(crate) fn read_log_with_step_for_test(
     root: &Path,
+    active: WalSegmentId,
     step: impl FnOnce(),
 ) -> Result<usize, WalStoreError> {
     let log = LogDirectory::open(root)?.ok_or(WalStoreError::NoActiveWriterEpoch)?;
-    read_log_in_steps(&log, step).map(|scan| scan.commits.len())
+    read_log_in_steps(&log, Some(active), step).map(|scan| scan.commits.len())
 }
 
 /// Refuses a log that lacks a commit the stored ledger knows.
@@ -9094,7 +9143,8 @@ fn truncate_filesystem_segments(
 /// Makes the bytes a truncation is about to remove durable in the log's
 /// `removed` directory, one file for each segment that loses any.
 ///
-/// Recovery never reads that directory and never deletes from it. The file's
+/// Recovery never deletes from that directory, and what is in it changes no
+/// decision. [`FilesystemWalStore::removed_files`] reports it. The file's
 /// name holds the segment, the offset the bytes were at and their BLAKE3
 /// digest. So a later tail at the same offset gets a file of its own, and a
 /// truncation that is repeated after a crash writes the same file again. The
@@ -9111,11 +9161,10 @@ fn keep_removed_bytes(
     log.create_directory(directory)?;
     log.sync(Path::new(""))?;
     for plan in plans.iter().filter(|plan| !plan.removed.is_empty()) {
-        let kept = directory.join(format!(
-            "segment-{:020}-at-{}-{}.bin",
-            parse_segment_id(&plan.path)?.as_u64(),
+        let kept = directory.join(unfinished_pieces::piece_name(
+            parse_segment_id(&plan.path)?,
             plan.removed_at,
-            blake3::hash(&plan.removed).to_hex(),
+            blake3::hash(&plan.removed),
         ));
         let scratch = rewrite_scratch_path(&kept);
         write_synced(log, &scratch, &plan.removed)?;
@@ -11321,6 +11370,12 @@ pub enum WalStoreError {
         /// Actual segment id.
         actual: WalSegmentId,
     },
+    /// The segment of an open store is not in the log. It was moved or deleted,
+    /// with whatever it held. Or the store has no lease, and somebody recovered
+    /// the log through a [`FilesystemWriterLease`], which removes a last segment
+    /// that keeps nothing.
+    #[error("WAL segment {} is missing", .0.as_u64())]
+    SegmentMissing(WalSegmentId),
     /// Multiple segment files claim the same segment id.
     #[error("duplicate WAL segment id {0:?}")]
     DuplicateSegment(WalSegmentId),

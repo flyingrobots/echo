@@ -376,7 +376,51 @@ fn a_reader_beside_a_writer_that_closes_reports_no_loss() {
         save(&mut store, &epoch, 2, "two");
         must_ok(store.close_epoch(epoch.epoch_id));
     };
-    assert_eq!(read_log_with_step_for_test(&root, writer), Ok(2));
+    assert_eq!(read_log_with_step_for_test(&root, FIRST, writer), Ok(2));
     let report = must_ok(recover_filesystem_store(&root));
     assert_eq!(report.transactions.len(), 2);
+}
+
+/// The segment of a store is gone after the reading began. What is left is a
+/// whole log without a commit, and it is not the log of this store.
+#[test]
+fn a_segment_that_vanishes_while_the_log_is_read_is_missing() {
+    let root = temp_wal_dir("vanishes");
+    let mut store = must_ok(FilesystemWalStore::open(&root, FIRST));
+    must_ok(store.acquire_writer_lease());
+    let segment = canonical_segment_path(&root, FIRST);
+    let aside = root.join("aside");
+    let vanish = || must_ok(fs::rename(&segment, &aside));
+    assert_eq!(
+        read_log_with_step_for_test(&root, FIRST, vanish),
+        Err(WalStoreError::SegmentMissing(FIRST))
+    );
+    must_ok(fs::rename(&aside, &segment));
+    assert_eq!(read_log_with_step_for_test(&root, FIRST, || ()), Ok(0));
+}
+
+/// A lease without a store does not know of a store that is open without one.
+/// Its recovery removes a last segment that keeps nothing. The other store then
+/// does not take the rest for its log.
+#[test]
+fn a_store_whose_segment_a_recovery_removed_says_that_it_is_missing() {
+    let root = temp_wal_dir("removed");
+    let (mut store, epoch) = taken_over(&root, 0);
+    save(&mut store, &epoch, 0, "one");
+    must_ok(store.rotate_segment(epoch.epoch_id));
+    let unfinished = save_in_epoch(epoch.epoch_id, SECOND, lsn(2), "two");
+    must_ok(store.append_frame(epoch.epoch_id, unfinished.frames[0].clone()));
+    drop(store);
+
+    let other = must_ok(FilesystemWalStore::open(&root, SECOND));
+    must_ok(other.recover());
+    let mut lease = must_ok(FilesystemWriterLease::acquire(&root));
+    must_ok(lease.recover_writable());
+    assert!(!canonical_segment_path(&root, SECOND).exists());
+    match other.recover() {
+        Err(WalRecoveryError::Store(error)) => {
+            assert_eq!(error, WalStoreError::SegmentMissing(SECOND));
+        }
+        answer => panic!("{answer:?}"),
+    }
 }

@@ -2142,7 +2142,21 @@ impl TrustedRuntimeHost {
     /// recording run as in production.
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     pub fn inject_bounded_read_void_for_test(&mut self) {
-        self.runtime.inject_bounded_read_void_for_test();
+        self.inject_bounded_read_voids_for_test(1);
+    }
+
+    /// As [`Self::inject_bounded_read_void_for_test`], for the next `count`
+    /// evaluations of a bounded read.
+    #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+    pub fn inject_bounded_read_voids_for_test(&mut self, count: usize) {
+        self.runtime.inject_bounded_read_voids_for_test(count);
+    }
+
+    /// How many injected voids no evaluation has met yet.
+    #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+    #[must_use]
+    pub const fn bounded_read_voids_left_for_test(&self) -> usize {
+        self.runtime.bounded_read_voids_left_for_test()
     }
 
     /// Injects one scheduler Action Tick construction failure for a targeted

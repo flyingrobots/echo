@@ -251,8 +251,8 @@ enum Shape {
     TwoWorldlines,
     /// One worldline with the bounded-read package, for attempts.
     Reads,
-    /// As `Reads`, with one envelope admitted per pass.
-    BudgetedReads,
+    /// As `Reads`, with at most this many envelopes admitted per pass.
+    BudgetedReads(u32),
 }
 
 #[derive(Clone, Copy)]
@@ -299,9 +299,13 @@ struct Observed {
     wal_commits: Vec<Id>,
 }
 
-/// The worldline of `host` in a new host whose head admits one envelope per
-/// pass.
-fn budgeted(host: &TrustedRuntimeHost, head: WriterHeadKey) -> TrustedRuntimeHost {
+/// The worldline of `host` in a new host whose head admits at most
+/// `max_per_tick` envelopes per pass.
+fn budgeted(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    max_per_tick: u32,
+) -> TrustedRuntimeHost {
     let state = host
         .runtime()
         .worldlines()
@@ -317,7 +321,7 @@ fn budgeted(host: &TrustedRuntimeHost, head: WriterHeadKey) -> TrustedRuntimeHos
         .register_writer_head(WriterHead::with_routing(
             head,
             PlaybackMode::Play,
-            InboxPolicy::Budgeted { max_per_tick: 1 },
+            InboxPolicy::Budgeted { max_per_tick },
             None,
             true,
         ))
@@ -365,7 +369,7 @@ impl Rig {
             }
             Shape::Budgeted => {
                 let (host, head, nodes) = fixture_host_with_independent_nodes(4);
-                (budgeted(&host, head), vec![head], nodes)
+                (budgeted(&host, head, 1), vec![head], nodes)
             }
             Shape::SharedWorldline => {
                 let (host, first, second, nodes) = fixture_host_with_holding_head();
@@ -379,10 +383,10 @@ impl Rig {
                 let (host, head) = bounded_read_reopen::bare_host(b"hello");
                 (host, vec![head], vec![bounded_read_reopen::root()])
             }
-            Shape::BudgetedReads => {
+            Shape::BudgetedReads(max_per_tick) => {
                 let (host, head) = bounded_read_reopen::bare_host(b"hello");
                 (
-                    budgeted(&host, head),
+                    budgeted(&host, head, max_per_tick),
                     vec![head],
                     vec![bounded_read_reopen::root()],
                 )
@@ -400,7 +404,7 @@ impl Rig {
                 }),
         )
         .expect("the log opens");
-        let installed = if matches!(shape, Shape::Reads | Shape::BudgetedReads) {
+        let installed = if matches!(shape, Shape::Reads | Shape::BudgetedReads(_)) {
             install_package(&mut host);
             None
         } else {
@@ -465,7 +469,7 @@ impl Rig {
                     self.seen.decisions
                 )
             });
-        if matches!(self.shape, Shape::Reads | Shape::BudgetedReads) {
+        if matches!(self.shape, Shape::Reads | Shape::BudgetedReads(_)) {
             install_grant(&mut host, &bounded_read_reopen::grant());
         } else {
             host.install_echo_operation_action_admission_policy_v1(invocation_policy());
@@ -1592,23 +1596,127 @@ fn known_defect_a_restart_forgets_what_was_waiting() {
     assert_eq!(first(true, true), live);
 }
 
-/// KNOWN DEFECT. The order inside a category is that of the ids, and work
-/// that is void goes back to its place. With a budget of one, a request that
-/// is void each time keeps every larger id waiting.
-#[test]
-fn known_defect_void_work_starves_its_own_category() {
-    let mut rig = Rig::new(Shape::BudgetedReads, Schedule::at(0, 0, false), false);
-    rig.read(b"hello", true, "R1");
-    rig.read(b"hellp", true, "R2");
-    for _ in 0..16 {
-        rig.void_once();
-        rig.host_mut().tick_once().expect("the void pass runs");
-        for (_, id, action) in rig.waiting.clone() {
-            assert_eq!(rig.decision(&id, action), None, "nothing is decided");
-        }
+/// Submits `count` reads that name a value the atom does not hold. Each is
+/// decided alone, in an attempt record, and leaves the others as they are.
+/// Returns their submissions in the order of the inbox.
+fn failing_reads(rig: &mut Rig, count: usize) -> Vec<Id> {
+    for index in 0..count {
+        rig.read(
+            format!("not this {index}").as_bytes(),
+            true,
+            &format!("R{index}"),
+        );
     }
-    rig.settle();
-    assert_eq!(rig.finish().admission.len(), 2, "one is decided per pass");
+    let runtime = rig.host().runtime();
+    let mut by_ingress = rig
+        .waiting
+        .iter()
+        .map(|(_, id, _)| {
+            let submission = runtime
+                .witnessed_submission(id)
+                .expect("the read is submitted");
+            (submission.ingress_id, *id)
+        })
+        .collect::<Vec<_>>();
+    by_ingress.sort_unstable();
+    by_ingress.into_iter().map(|(_, id)| id).collect()
+}
+
+fn decided(rig: &mut Rig, reads: &[Id]) -> Vec<bool> {
+    reads
+        .iter()
+        .map(|id| rig.decision(id, true).is_some())
+        .collect()
+}
+
+/// flyingrobots/echo#1834. The order inside a category is that of the ids,
+/// and work that is void goes back to its place. It does not use up the
+/// budget, so with a budget of one the read behind it is decided in the same
+/// pass, however often the first one is void. The first one stays pending
+/// and is decided as soon as it is not void.
+#[test]
+fn void_work_does_not_block_its_own_category() {
+    let mut rig = Rig::new(Shape::BudgetedReads(1), Schedule::at(0, 0, false), false);
+    let reads = failing_reads(&mut rig, 4);
+    for (behind, tick) in [(1, 1), (2, 2), (3, 3)] {
+        rig.void_once();
+        rig.host_mut().tick_once().expect("the pass runs");
+        let expected = (0..4)
+            .map(|index| (1..=behind).contains(&index))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            decided(&mut rig, &reads),
+            expected,
+            "one read behind the void one is decided per pass"
+        );
+        assert_eq!(rig.global_tick(), tick, "each pass records its decision");
+    }
+    rig.void_once();
+    rig.host_mut().tick_once().expect("the void pass runs");
+    assert_eq!(rig.decision(&reads[0], true), None, "it is still pending");
+    assert_eq!(rig.global_tick(), 3, "a pass of void work only is silent");
+    rig.host_mut().tick_once().expect("the pass runs");
+    assert_eq!(
+        rig.decision(&reads[0], true).as_deref(),
+        Some("BoundedRead")
+    );
+}
+
+/// The place that void work gives up goes to one request, not to the whole
+/// queue: a budget of two decides two.
+#[test]
+fn a_budget_counts_what_is_not_void() {
+    let mut rig = Rig::new(Shape::BudgetedReads(2), Schedule::at(0, 0, false), false);
+    let reads = failing_reads(&mut rig, 6);
+    rig.host_mut().inject_bounded_read_voids_for_test(3);
+    rig.host_mut().tick_once().expect("the pass runs");
+    assert_eq!(
+        decided(&mut rig, &reads),
+        [false, false, false, true, true, false]
+    );
+    assert_eq!(rig.global_tick(), 1, "one unit decides both");
+}
+
+/// The unit's record names its void members beside the decided one, although
+/// they are more than the budget. The log opens, and they are still pending.
+#[test]
+fn a_unit_larger_than_its_budget_opens_again() {
+    let mut rig = Rig::new(Shape::BudgetedReads(1), Schedule::at(0, 0, false), true);
+    let reads = failing_reads(&mut rig, 3);
+    rig.host_mut().inject_bounded_read_voids_for_test(2);
+    rig.host_mut().tick_once().expect("the pass runs");
+    assert_eq!(decided(&mut rig, &reads), [false, false, true]);
+    rig.restart();
+    assert_eq!(decided(&mut rig, &reads), [false, false, true]);
+    assert_eq!(rig.global_tick(), 1);
+    rig.host_mut().tick_once().expect("the next pass runs");
+    assert_eq!(decided(&mut rig, &reads), [true, false, true]);
+    rig.host_mut().tick_once().expect("the last pass runs");
+    assert_eq!(decided(&mut rig, &reads), [true, true, true]);
+}
+
+/// One pass evaluates at most a whole batch, whatever is void. Behind that
+/// many void requests the next one still waits: nothing records that they
+/// were void, so the next pass starts with the same ones.
+#[test]
+fn a_pass_evaluates_at_most_one_batch_of_void_work() {
+    let mut rig = Rig::new(Shape::BudgetedReads(1), Schedule::at(0, 0, false), false);
+    let batch = warp_core::ACTION_BATCH_CANDIDATE_LIMIT_V1;
+    let reads = failing_reads(&mut rig, batch + 2);
+    for _ in 0..2 {
+        rig.host_mut()
+            .inject_bounded_read_voids_for_test(10 * batch);
+        rig.host_mut().tick_once().expect("the void pass runs");
+        let left = rig.host().bounded_read_voids_left_for_test();
+        assert_eq!(10 * batch - left, batch, "the reads that were evaluated");
+        assert!(!decided(&mut rig, &reads).contains(&true));
+    }
+    rig.host_mut().inject_bounded_read_voids_for_test(batch - 1);
+    rig.host_mut().tick_once().expect("the pass runs");
+    let expected = (0..batch + 2)
+        .map(|index| index == batch - 1)
+        .collect::<Vec<_>>();
+    assert_eq!(decided(&mut rig, &reads), expected);
 }
 
 /// KNOWN DEFECT. Both categories always have work, and the host commits once

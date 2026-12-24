@@ -70,10 +70,12 @@ use crate::{CausalTickReceiptRef, CAUSAL_TICK_RECEIPT_REF_LEN};
 
 mod log_directory;
 mod segment_scan;
+mod unfinished_pieces;
 
 use log_directory::LogDirectory;
 pub use segment_scan::WalSegmentDamage;
 use segment_scan::{damaged, scan_segment, SegmentScan, DISK_RECORD_COMMIT, DISK_RECORD_FRAME};
+pub use unfinished_pieces::{WalPieceContents, WalPieceUnreadable, WalUnfinishedPiece};
 
 const WAL_FRAME_DOMAIN: &[u8] = b"echo:causal_wal:frame:v1\0";
 const WAL_PAYLOAD_DOMAIN: &[u8] = b"echo:causal_wal:payload:v1\0";
@@ -5905,6 +5907,21 @@ impl FilesystemWalStore {
         self.recover_segments(None)
     }
 
+    /// Reports what writable recoveries of this log cut off and kept, by file
+    /// name. Nothing here was committed as far as the log shows, but a commit
+    /// can have been lost: an operation named here may have been decided.
+    ///
+    /// The report is read from the log's `removed` directory now, so it covers
+    /// earlier openings too. A file that somebody deleted there is not missed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a store error if the directory cannot be listed. A file in it
+    /// that cannot be read is in the report.
+    pub fn unfinished_pieces(&self) -> Result<Vec<WalUnfinishedPiece>, WalStoreError> {
+        unfinished_pieces::read_unfinished_pieces(&self.log)
+    }
+
     /// The writer lease this store holds, to recover the log writably with it.
     ///
     /// # Errors
@@ -8877,7 +8894,8 @@ fn truncate_filesystem_segments(
 /// Makes the bytes a truncation is about to remove durable in the log's
 /// `removed` directory, one file for each segment that loses any.
 ///
-/// Recovery never reads that directory and never deletes from it. The file's
+/// Recovery never deletes from that directory, and what is in it changes no
+/// decision. [`FilesystemWalStore::unfinished_pieces`] reports it. The file's
 /// name holds the segment, the offset the bytes were at and their BLAKE3
 /// digest. So a later tail at the same offset gets a file of its own, and a
 /// truncation that is repeated after a crash writes the same file again. The
@@ -8894,11 +8912,10 @@ fn keep_removed_bytes(
     log.create_directory(directory)?;
     log.sync(Path::new(""))?;
     for plan in plans.iter().filter(|plan| !plan.removed.is_empty()) {
-        let kept = directory.join(format!(
-            "segment-{:020}-at-{}-{}.bin",
-            parse_segment_id(&plan.path)?.as_u64(),
+        let kept = directory.join(unfinished_pieces::piece_name(
+            parse_segment_id(&plan.path)?,
             plan.removed_at,
-            blake3::hash(&plan.removed).to_hex(),
+            blake3::hash(&plan.removed),
         ));
         let scratch = rewrite_scratch_path(&kept);
         write_synced(log, &scratch, &plan.removed)?;

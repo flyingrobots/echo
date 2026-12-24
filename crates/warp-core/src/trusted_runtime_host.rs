@@ -27,6 +27,7 @@ mod host_sessions;
 mod observation_cache;
 mod observed_context;
 mod retained_strands;
+mod unfinished_work;
 
 pub use granted_read::{
     GrantedAtomRead, GrantedAtomReadError, GrantedDiscoveryError, GrantedNodeDiscovery,
@@ -41,6 +42,7 @@ pub use observation_cache::{
     EchoBoundedReadObservationOutcomeKindV1, DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1,
 };
 pub use observed_context::EchoOperationContextErrorV1;
+pub use unfinished_work::{LateGrantRefusal, UnfinishedWork};
 
 use crate::causal_anchor::prepare_causal_anchor_admission;
 #[cfg(all(feature = "native_rule_bootstrap", feature = "trusted_runtime"))]
@@ -95,6 +97,7 @@ use crate::{
     CausalAnchorRootSupportPolicy, CausalAnchorSupportError, CausalFrontierRef,
     CausalReceiptHistoryObstruction, CausalReceiptHistoryPage, CausalReceiptHistoryRequest,
     ContractInverseDerivation, ContractInverseHistoryObstruction, ContractInverseObstruction,
+    ContractObstruction, ContractObstructionKind, ContractObstructionSubject,
     EchoOperationActionOutcomeV1, EchoOperationAdmissionError, EchoOperationAdmissionPolicy,
     EchoOperationApplicationBasisV1, EchoOperationArtifactErrorV1, EchoOperationCommitErrorV1,
     EchoOperationEvaluationBasisV1, EchoOperationExecutionEvidenceV1,
@@ -103,12 +106,13 @@ use crate::{
     EchoOperationPreparationV1, EchoOperationReceiptV1, EchoOperationTerminalPostureV1, Engine,
     IngressEnvelope, IngressEnvelopeDecodeError, IngressSubmissionGeneration,
     InstalledEchoOperation, IntentOutcome, IntentOutcomeDecision, IntentOutcomeObservation,
-    IntentSubmissionHandle, IntentSubmissionRecord, ObservationArtifact, ObservationError,
-    ObservationRequest, ObservationService, PreparedEchoOperationV1, ProvenanceEntry,
-    ProvenanceService, ProvenanceStore, ReceiptCorrelationPersistenceRecord,
-    ReceiptCorrelationRecord, RetainedProvenanceError, RuntimeError, SchedulerCoordinator,
-    StepRecord, TickReceiptDisposition, TickReceiptRejection, TicketedRuntimeIngressAuthority,
-    WitnessedSubmissionPersistenceRecord, WitnessedSubmissionPersistenceSnapshot, WorldlineRuntime,
+    IntentSubmissionHandle, IntentSubmissionRecord, ObservationArtifact, ObservationAt,
+    ObservationCoordinate, ObservationError, ObservationRequest, ObservationService,
+    PreparedEchoOperationV1, ProvenanceEntry, ProvenanceService, ProvenanceStore,
+    ReceiptCorrelationPersistenceRecord, ReceiptCorrelationRecord, RetainedProvenanceError,
+    RuntimeError, SchedulerCoordinator, StepRecord, StorageObservation, TickReceiptDisposition,
+    TickReceiptRejection, TicketedRuntimeIngressAuthority, WitnessedSubmissionPersistenceRecord,
+    WitnessedSubmissionPersistenceSnapshot, WorldlineRuntime,
 };
 #[cfg(all(feature = "native_rule_bootstrap", feature = "trusted_runtime"))]
 use crate::{
@@ -3027,10 +3031,15 @@ impl TrustedRuntimeHost {
                         )
                     };
                     if let Err(error) = result {
-                        if runtime_wal.recover_filesystem_tick_commit_after_error(first_correlation)
-                        {
+                        if matches!(
+                            runtime_wal
+                                .recover_filesystem_tick_commit_after_error(first_correlation),
+                            StorageObservation::Present(())
+                        ) {
                             continue;
                         }
+                        // After an indeterminate look the storage counts as
+                        // failed, so nothing is built on this rollback.
                         let rollback_error = if runtime_wal.uses_filesystem_store() {
                             None
                         } else if let Some(mark) = runtime_wal_mark {
@@ -4298,38 +4307,70 @@ impl TrustedRuntimeWal {
         Ok(())
     }
 
+    /// Reads the filesystem log again after a failed write. If that fails too,
+    /// nobody knows whether the record is there, and the storage counts as
+    /// failed.
+    fn reread_after_failed_write(&mut self) -> Result<(), TrustedRuntimeWalError> {
+        let read = self.refresh_cursor_from_store_for_writer();
+        if read.is_err() {
+            self.fail_storage();
+        }
+        read
+    }
+
+    /// [`Self::reread_after_failed_write`], with what the log holds then.
+    fn recovery_after_failed_write(
+        &mut self,
+    ) -> Result<TrustedRuntimeWalRecovery, TrustedRuntimeWalError> {
+        self.reread_after_failed_write()?;
+        let recovery = self.recover_read_only();
+        if recovery.is_err() {
+            self.fail_storage();
+        }
+        recovery
+    }
+
+    /// Whether the acceptance is in the log after an append of it failed. An
+    /// in-memory log does not take a record whose append failed.
     fn recover_filesystem_submission_acceptance_after_error(
         &mut self,
         submission_id: Hash,
         canonical_envelope_digest: Hash,
-    ) -> bool {
+    ) -> StorageObservation<(), TrustedRuntimeWalError> {
         if !self.uses_filesystem_store() {
-            return false;
+            return StorageObservation::Absent;
         }
-        if self.refresh_cursor_from_store_for_writer().is_err() {
-            return false;
+        match self.reread_after_failed_write() {
+            Err(error) => StorageObservation::Indeterminate(error),
+            Ok(()) if self.has_submission_acceptance(submission_id, canonical_envelope_digest) => {
+                StorageObservation::Present(())
+            }
+            Ok(()) => StorageObservation::Absent,
         }
-        self.has_submission_acceptance(submission_id, canonical_envelope_digest)
     }
 
+    /// Whether the Tick is in the log after an append of it failed. The caller
+    /// rewinds an in-memory log.
     fn recover_filesystem_tick_commit_after_error(
         &mut self,
         correlation: &ReceiptCorrelationRecord,
-    ) -> bool {
+    ) -> StorageObservation<(), TrustedRuntimeWalError> {
         if !self.uses_filesystem_store() {
-            return false;
+            return StorageObservation::Absent;
         }
-        if self.refresh_cursor_from_store_for_writer().is_err() {
-            return false;
-        }
-        let Ok(recovery) = self.recover_read_only() else {
-            return false;
+        let recovery = match self.recovery_after_failed_write() {
+            Ok(recovery) => recovery,
+            Err(error) => return StorageObservation::Indeterminate(error),
         };
-        recovery
+        let recorded = recovery
             .receipts
             .receipt_by_submission
-            .get(&correlation.submission_id)
-            == Some(&correlation.causal_receipt_ref)
+            .get(&correlation.submission_id);
+        if recorded == Some(&correlation.causal_receipt_ref) {
+            StorageObservation::Present(())
+        } else {
+            StorageObservation::Absent
+        }
     }
 
     /// Writes one attempt transaction (ruling C016 N1 rule 1).
@@ -4394,10 +4435,7 @@ impl TrustedRuntimeWal {
         if !self.uses_filesystem_store() {
             return false;
         }
-        if self.refresh_cursor_from_store_for_writer().is_err() {
-            return false;
-        }
-        let Ok(recovery) = self.recover_read_only() else {
+        let Ok(recovery) = self.recovery_after_failed_write() else {
             return false;
         };
         recovery
@@ -4413,10 +4451,7 @@ impl TrustedRuntimeWal {
         if !self.uses_filesystem_store() {
             return false;
         }
-        if self.refresh_cursor_from_store_for_writer().is_err() {
-            return false;
-        }
-        let Ok(recovery) = self.recover_read_only() else {
+        let Ok(recovery) = self.recovery_after_failed_write() else {
             return false;
         };
         recovery
@@ -4433,7 +4468,7 @@ impl TrustedRuntimeWal {
         if !self.uses_filesystem_store() {
             return None;
         }
-        if self.refresh_cursor_from_store_for_writer().is_err() {
+        if self.reread_after_failed_write().is_err() {
             return None;
         }
         self.causal_anchor_by_claim(claim_digest, Some(support_policy_digest))
@@ -4448,10 +4483,7 @@ impl TrustedRuntimeWal {
         if !self.uses_filesystem_store() {
             return false;
         }
-        if self.refresh_cursor_from_store_for_writer().is_err() {
-            return false;
-        }
-        self.recover_read_only().is_ok_and(|recovery| {
+        self.recovery_after_failed_write().is_ok_and(|recovery| {
             recovery
                 .installed_echo_operations
                 .iter()
@@ -4466,10 +4498,7 @@ impl TrustedRuntimeWal {
         if !self.uses_filesystem_store() {
             return false;
         }
-        if self.refresh_cursor_from_store_for_writer().is_err() {
-            return false;
-        }
-        self.recover_read_only().is_ok_and(|recovery| {
+        self.recovery_after_failed_write().is_ok_and(|recovery| {
             recovery
                 .echo_operation_receipts
                 .iter()
@@ -10503,9 +10532,12 @@ impl TrustedRuntimeApp<'_> {
                     .rollback_intent_submission(submission_rollback, &handle);
                 return Err(error.into());
             }
-            if runtime_wal.recover_filesystem_submission_acceptance_after_error(
-                handle.submission_id,
-                envelope.ingress_id(),
+            if matches!(
+                runtime_wal.recover_filesystem_submission_acceptance_after_error(
+                    handle.submission_id,
+                    envelope.ingress_id(),
+                ),
+                StorageObservation::Present(())
             ) {
                 self.host.track_pending_echo_operation_action_v1(
                     handle.submission_id,
@@ -10594,9 +10626,36 @@ impl TrustedRuntimeApp<'_> {
     }
 
     /// Observes the product-facing outcome for one witnessed submission.
+    ///
+    /// After a storage failure the log can hold a submission or a decision
+    /// that this host does not know. So it does not answer
+    /// [`IntentOutcome::Unknown`] or [`IntentOutcome::Pending`] then, but
+    /// [`IntentOutcome::Obstructed`] by a runtime fault.
     #[must_use]
     pub fn observe_intent_outcome(&self, submission_id: &Hash) -> IntentOutcome {
-        self.host.runtime.observe_app_intent_outcome(submission_id)
+        let outcome = self.host.runtime.observe_app_intent_outcome(submission_id);
+        let undecided = matches!(
+            outcome,
+            IntentOutcome::Unknown { .. } | IntentOutcome::Pending { .. }
+        );
+        if undecided && self.storage_failed() {
+            let submission_id = *submission_id;
+            return IntentOutcome::Obstructed {
+                submission_id,
+                obstruction: ContractObstruction::new(
+                    ContractObstructionKind::RuntimeFault,
+                    ContractObstructionSubject::Submission { submission_id },
+                ),
+            };
+        }
+        outcome
+    }
+
+    fn storage_failed(&self) -> bool {
+        self.host
+            .runtime_wal
+            .as_ref()
+            .is_some_and(TrustedRuntimeWal::storage_failed)
     }
 
     /// Runs a read-only observation through the current installed-query path.
@@ -10604,11 +10663,17 @@ impl TrustedRuntimeApp<'_> {
     /// # Errors
     ///
     /// Returns an observation error when the query is unsupported, malformed, or
-    /// obstructed by the requested basis/aperture/budget.
+    /// obstructed by the requested basis/aperture/budget. After a storage
+    /// failure the latest state is [`ObservationError::ObservationUnavailable`]:
+    /// the log can hold a later one.
     pub fn observe(
         &self,
         request: ObservationRequest,
     ) -> Result<ObservationArtifact, ObservationError> {
+        let ObservationCoordinate { worldline_id, at } = request.coordinate;
+        if at == ObservationAt::Frontier && self.storage_failed() {
+            return Err(ObservationError::ObservationUnavailable { worldline_id, at });
+        }
         ObservationService::observe(
             &self.host.runtime,
             &self.host.provenance,

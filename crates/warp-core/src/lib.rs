@@ -202,6 +202,7 @@ mod settlement;
 mod slot_reading;
 mod snapshot;
 mod snapshot_accum;
+mod storage_observation;
 mod telemetry;
 mod tick_delta;
 mod tick_patch;
@@ -553,6 +554,7 @@ pub use echo_operation::reader_predicate::{
 };
 #[cfg(feature = "trusted_runtime")]
 pub use effect_package_host::{EffectPackageHost, EffectPackageHostError};
+pub use storage_observation::StorageObservation;
 #[cfg(all(feature = "trusted_runtime", feature = "host_test"))]
 pub use trusted_runtime_host::ActionAttemptTamperForTest;
 #[cfg(feature = "trusted_runtime")]
@@ -561,10 +563,10 @@ pub use trusted_runtime_host::{
     EchoBoundedReadObservationLookupV1, EchoBoundedReadObservationOutcomeKindV1,
     EchoOperationContextErrorV1, EvidenceCatalogPosture, GrantedAtomRead, GrantedAtomReadError,
     GrantedDiscoveryError, GrantedNodeDiscovery, GrantedNodePresence, HostSessionError,
-    HostSessionId, HostSessionState, RuntimeWalActivationGap, TrustedRuntimeApp,
+    HostSessionId, HostSessionState, LateGrantRefusal, RuntimeWalActivationGap, TrustedRuntimeApp,
     TrustedRuntimeHost, TrustedRuntimeHostError, TrustedRuntimeHostParts,
     TrustedRuntimeHostRunReport, TrustedRuntimeWal, TrustedRuntimeWalConfig,
-    TrustedRuntimeWalError, TrustedRuntimeWalRecovery, TrustedRuntimeWalStoreKind,
+    TrustedRuntimeWalError, TrustedRuntimeWalRecovery, TrustedRuntimeWalStoreKind, UnfinishedWork,
     WitnessedCausalAnchorAdmission, DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1,
     MAX_GRANTED_ATOM_READ_BYTES, MAX_LIVE_HOST_SESSIONS,
 };

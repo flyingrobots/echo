@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use echo_registry_api::{
@@ -19,21 +19,22 @@ use warp_core::{
         recover_submission_index, FilesystemWalFaultPlan, FilesystemWalFaultTarget,
         FilesystemWalStore, Lsn, RecoveredSubmissionPosture, RecoveryAccessMode,
         RecoveryTailPosture, WalBuildError, WalDurabilityMode, WalManifest, WalRecoveryError,
-        WalSegmentId, WalStoreError, WalStorePort, WalTransactionKind, WriterEpochId,
-        WriterEpochRequest,
+        WalSegmentId, WalStoreError, WalStorePort, WalTransactionKind, WalUnfinishedPiece,
+        WriterEpochId, WriterEpochRequest,
     },
     make_head_id, make_intent_kind, make_node_id, make_type_id, AuthoredObserverPlan,
     CausalAnchorAdmissionRequest, CausalAnchorAppRootRole, CausalAnchorCasRole,
     CausalAnchorPurpose, CausalAnchorRoot, CausalAnchorRootSupportGrant,
     CausalAnchorRootSupportPolicy, CausalAnchorSubject, CausalAnchorSupportError,
-    CausalFrontierRef, CausalTickReceiptRef, ContractMutationHandler, ContractOperationKind,
-    ContractPackageIdentity, ContractQueryObserver, ContractQueryObserverResult, EngineBuilder,
-    GlobalTick, GraphStore, GraphView, Hash, HostSessionState, InboxPolicy, IngressCausalParent,
-    IngressEnvelope, IngressOccurrence, IngressTarget, IntentOutcome, NodeId, NodeRecord,
-    ObservationAt, ObservationCoordinate, ObservationFrame, ObservationPayload,
-    ObservationProjection, ObservationReadBudget, ObservationRequest, ObserverPlanId,
-    OpticAdmissionTicket, OpticArtifactHandle, PatternGraph, PlaybackMode, ProvenanceStore,
-    RuntimeError, RuntimeWalActivationGap, SchedulerKind, TickDelta, TrustedRuntimeHost,
+    CausalFrontierRef, CausalTickReceiptRef, ContractMutationHandler, ContractObstructionKind,
+    ContractOperationKind, ContractPackageIdentity, ContractQueryObserver,
+    ContractQueryObserverResult, EngineBuilder, GlobalTick, GraphStore, GraphView, Hash,
+    HostSessionState, InboxPolicy, IngressCausalParent, IngressEnvelope, IngressOccurrence,
+    IngressTarget, IntentOutcome, NodeId, NodeRecord, ObservationAt, ObservationCoordinate,
+    ObservationError, ObservationFrame, ObservationPayload, ObservationProjection,
+    ObservationReadBudget, ObservationRequest, ObserverPlanId, OpticAdmissionTicket,
+    OpticArtifactHandle, PatternGraph, PlaybackMode, ProvenanceStore, RuntimeError,
+    RuntimeWalActivationGap, SchedulerKind, StorageObservation, TickDelta, TrustedRuntimeHost,
     TrustedRuntimeHostError, TrustedRuntimeWal, TrustedRuntimeWalConfig, TrustedRuntimeWalError,
     TrustedRuntimeWalStoreKind, WarpOp, WorldlineId, WorldlineRuntime, WorldlineState,
     WorldlineTick, WriterHead, WriterHeadKey, CAUSAL_ANCHOR_SCHEMA_VERSION,
@@ -2408,8 +2409,13 @@ fn a_tick_whose_commit_sync_failed_is_not_visible() {
     assert_eq!(host.runtime().receipt_correlation_count(), 0);
     let outcome = host.app().observe_intent_outcome(&submission.submission_id);
     assert!(
-        matches!(outcome, IntentOutcome::Pending { .. }),
-        "no outcome is published for a tick that is not durable: {outcome:?}"
+        matches!(
+            &outcome,
+            IntentOutcome::Obstructed { obstruction, .. }
+                if obstruction.kind == ContractObstructionKind::RuntimeFault
+        ),
+        "no outcome is published for a tick that is not durable, and it is not \
+         called pending, because the log may hold the tick: {outcome:?}"
     );
     // The tick is not retried against a log that may hold its record.
     let error = host.tick_once().expect_err("the WAL is failed closed");
@@ -4682,4 +4688,233 @@ fn application_profile_history_recovers_only_under_its_profile() {
     );
     drop(legacy);
     fs::remove_dir_all(&wal_root).expect("WAL fixture cleanup succeeds");
+}
+
+/// The pieces that a host reports.
+fn unfinished_pieces(host: &TrustedRuntimeHost) -> Vec<WalUnfinishedPiece> {
+    match host
+        .runtime_wal()
+        .expect("the log is open")
+        .unfinished_work()
+    {
+        StorageObservation::Present(work) => work.pieces,
+        StorageObservation::Absent => Vec::new(),
+        StorageObservation::Indeterminate(error) => panic!("no report: {error}"),
+    }
+}
+
+fn host_on(wal_root: &Path) -> (TrustedRuntimeHost, WorldlineId) {
+    let (runtime, worldline_id) = runtime();
+    let mut host =
+        TrustedRuntimeHost::new(runtime, empty_engine()).expect("trusted host should initialize");
+    host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(wal_root))
+        .expect("the log opens");
+    (host, worldline_id)
+}
+
+/// A host that sets a piece aside after a failed write reports it at once, and
+/// the next hosts report the same. The report changes no decision: the
+/// occurrence in it is still taken for a new one.
+#[cfg(feature = "host_test")]
+#[test]
+fn a_running_host_reports_the_piece_of_its_failed_write_as_the_next_ones_do() {
+    let wal_root = temp_runtime_wal_dir("piece-running-host");
+    let (mut host, worldline_id) = host_on(&wal_root);
+    assert_eq!(unfinished_pieces(&host), []);
+    host.inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
+        FilesystemWalFaultTarget::FlushCommit,
+    ))
+    .expect("the fault plan installs");
+    let request = || occurred_eint_envelope(worldline_id, 7, [0xa7; 32], MUTATION_VARS);
+    host.app()
+        .submit_intent_with_runtime_wal_ack(request())
+        .expect_err("the submission has no commit");
+
+    let first = unfinished_pieces(&host);
+    assert_eq!(first.len(), 1);
+    let contents = first[0].contents.clone().expect("the piece is readable");
+    assert_eq!(
+        contents.transaction_kind,
+        Some(WalTransactionKind::SubmissionIntake)
+    );
+    assert_eq!(contents.submissions.len(), 1);
+    assert_eq!(
+        Vec::from_iter(contents.occurrence_keys),
+        [(worldline_id, [7; 32])]
+    );
+    drop(host);
+
+    for _ in 0..2 {
+        let (host, _) = host_on(&wal_root);
+        assert_eq!(unfinished_pieces(&host), first);
+    }
+    let (mut host, _) = host_on(&wal_root);
+    let accepted = host
+        .app()
+        .submit_intent_with_runtime_wal_ack(request())
+        .expect("the request is still taken for a new one");
+    assert_eq!(
+        Vec::from_iter(contents.submissions),
+        [accepted.submission_id],
+        "the piece named this submission"
+    );
+    assert_eq!(unfinished_pieces(&host), first);
+    drop(host);
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
+#[test]
+fn an_in_memory_log_has_no_unfinished_pieces() {
+    let (runtime, _) = runtime();
+    let mut host =
+        TrustedRuntimeHost::new(runtime, empty_engine()).expect("trusted host should initialize");
+    host.enable_runtime_wal(TrustedRuntimeWalConfig::in_memory())
+        .expect("the log opens");
+    assert_eq!(unfinished_pieces(&host), []);
+}
+
+/// Lets a write fail after its commit is on storage, while the log cannot be
+/// read. Then nobody knows whether the record is there.
+#[cfg(all(unix, feature = "host_test"))]
+fn fail_unreadably<T>(
+    host: &mut TrustedRuntimeHost,
+    wal_root: &Path,
+    write: impl FnOnce(&mut TrustedRuntimeHost) -> T,
+) -> T {
+    use std::os::unix::fs::PermissionsExt;
+    host.inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
+        FilesystemWalFaultTarget::CommitMarkerSynced,
+    ))
+    .expect("the fault plan installs");
+    let segment = canonical_segment_path(wal_root, WalSegmentId::from_raw(1));
+    let set_mode = |mode| {
+        fs::set_permissions(&segment, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    set_mode(0o200);
+    assert!(
+        fs::read(&segment).is_err(),
+        "this test needs a user whom file modes bind"
+    );
+    let result = write(host);
+    set_mode(0o600);
+    result
+}
+
+/// The host cannot say that the log holds nothing unfinished, and says so.
+#[cfg(all(unix, feature = "host_test"))]
+fn assert_the_report_is_indeterminate(host: &TrustedRuntimeHost) {
+    let report = host.runtime_wal().expect("the log").unfinished_work();
+    assert!(
+        matches!(
+            report,
+            StorageObservation::Indeterminate(TrustedRuntimeWalError::StorageFailed)
+        ),
+        "{report:?}"
+    );
+}
+
+#[cfg(all(unix, feature = "host_test"))]
+fn assert_storage_failed<T: std::fmt::Debug>(result: Result<T, TrustedRuntimeHostError>) {
+    assert!(
+        matches!(
+            result,
+            Err(TrustedRuntimeHostError::Wal(
+                TrustedRuntimeWalError::StorageFailed
+            ))
+        ),
+        "{result:?}"
+    );
+}
+
+/// A log that cannot be read after a failed write does not show that the
+/// record is missing. A host that took it for missing accepted a second input
+/// under the same occurrence, and then no host could open the log.
+#[cfg(all(unix, feature = "host_test"))]
+#[test]
+fn an_unreadable_log_after_a_failed_submission_fails_the_storage() {
+    let wal_root = temp_runtime_wal_dir("unreadable-submission");
+    let (mut host, worldline_id) = host_on(&wal_root);
+    let sent = |input: u8| occurred_eint_envelope(worldline_id, 7, [input; 32], &[input]);
+    let first = sent(1).ingress_id();
+    fail_unreadably(&mut host, &wal_root, |host| {
+        host.app()
+            .submit_intent_with_runtime_wal_ack(sent(1))
+            .expect_err("the submission is not acknowledged");
+    });
+    assert_the_report_is_indeterminate(&host);
+    for input in [2, 2, 1] {
+        assert_storage_failed(host.app().submit_intent_with_runtime_wal_ack(sent(input)));
+    }
+    drop(host);
+
+    let (host, _) = host_on(&wal_root);
+    let submission = host
+        .runtime()
+        .occurrence_submission(worldline_id, [7; 32])
+        .expect("coverage is complete")
+        .expect("the record was written");
+    let recovered = host
+        .runtime()
+        .witnessed_submission(&submission)
+        .expect("a witnessed submission");
+    assert_eq!(recovered.ingress_id, first);
+    drop(host);
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
+}
+
+/// The same for the decision of a pass. What the host has in memory does not
+/// show it, so the application is not told that the work is pending, and does
+/// not get the latest state from there.
+#[cfg(all(unix, feature = "host_test"))]
+#[test]
+fn an_unreadable_log_after_a_failed_tick_fails_the_storage() {
+    let wal_root = temp_runtime_wal_dir("unreadable-tick");
+    let (mut host, worldline_id) = host_on(&wal_root);
+    host.register_contract_package(package())
+        .expect("host should install package");
+    let submission = host
+        .app()
+        .submit_intent_with_runtime_wal_ack(eint_envelope(worldline_id))
+        .expect("submission acceptance should commit before ACK");
+    host.stage_installed_contract_submission(submission.submission_id, &admission_ticket(107))
+        .expect("trusted host should stage package-supported ticketed ingress");
+    host.app()
+        .observe(query_request(worldline_id))
+        .expect("a healthy host answers");
+    fail_unreadably(&mut host, &wal_root, |host| {
+        host.run_until_idle(4)
+            .expect_err("the tick is not published");
+    });
+    assert_storage_failed(host.run_until_idle(4));
+    assert_the_report_is_indeterminate(&host);
+    let never_sent = [0x5a; 32];
+    for asked in [submission.submission_id, never_sent] {
+        let outcome = host.app().observe_intent_outcome(&asked);
+        assert!(
+            matches!(
+                &outcome,
+                IntentOutcome::Obstructed { submission_id, obstruction }
+                    if *submission_id == asked
+                        && obstruction.kind == ContractObstructionKind::RuntimeFault
+            ),
+            "{outcome:?}"
+        );
+    }
+    let latest = host.app().observe(query_request(worldline_id));
+    assert!(
+        matches!(latest, Err(ObservationError::ObservationUnavailable { .. })),
+        "{latest:?}"
+    );
+    drop(host);
+
+    let (mut host, _) = host_on(&wal_root);
+    let ticks = host.runtime_wal().expect("the log").scheduler_tick_count();
+    assert_eq!(ticks, 1, "the tick was on storage once");
+    let outcome = host.app().observe_intent_outcome(&submission.submission_id);
+    assert!(
+        matches!(outcome, IntentOutcome::Applied { .. }),
+        "{outcome:?}"
+    );
+    drop(host);
+    fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
 }

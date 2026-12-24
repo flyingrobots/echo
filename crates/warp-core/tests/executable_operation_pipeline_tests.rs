@@ -9417,6 +9417,10 @@ mod committed_decision_coordinate;
 #[path = "executable_operation_pipeline/silent_scheduler.rs"]
 mod silent_scheduler;
 
+#[cfg(feature = "host_test")]
+#[path = "executable_operation_pipeline/unfinished_pieces.rs"]
+mod unfinished_pieces;
+
 /// An occurrence does not exempt an Action from being one canonical
 /// invocation. Both ways to wrap one refuse the same bytes the same way.
 #[test]

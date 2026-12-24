@@ -10074,7 +10074,7 @@ mod writer_lease_tests {
         for _ in 0..2 {
             let answer = replace_lease_scratch_in_steps(&log, || {
                 let made = root.join(format!("{WAL_LEASE_SCRATCH_DIR}-0"));
-                fs::set_permissions(made, fs::Permissions::from_mode(0)).expect("close it");
+                fs::set_permissions(made, fs::Permissions::from_mode(0o000)).expect("close it");
             });
             // Root opens it nevertheless, and then it has its final name.
             if let Err(error) = answer {

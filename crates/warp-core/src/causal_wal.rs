@@ -72,7 +72,7 @@ use crate::{CausalTickReceiptRef, CAUSAL_TICK_RECEIPT_REF_LEN};
 mod log_directory;
 mod segment_scan;
 
-use log_directory::LogDirectory;
+use log_directory::{EntryKind, LogDirectory};
 pub use segment_scan::WalSegmentDamage;
 use segment_scan::{damaged, scan_segment, SegmentScan, DISK_RECORD_COMMIT, DISK_RECORD_FRAME};
 
@@ -8636,11 +8636,25 @@ enum DiskWalRecord<'a> {
 }
 
 /// Makes an empty segment, durable with its name. The caller holds the lease
-/// and has seen that the segment is the next one. The lease is checked again.
+/// and has seen that the segment is the next one.
+///
+/// The file is made in the scratch directory of the lease and renamed. So a
+/// holder whose lease was taken over makes none, at whatever moment.
 fn start_segment(
     lease: &FilesystemWriterLease,
     segment_id: WalSegmentId,
     evidence: &mut Vec<FilesystemSyncEvidence>,
+) -> Result<(), WalStoreError> {
+    start_segment_in_steps(lease, segment_id, evidence, || ())
+}
+
+/// [`start_segment`], calling `before_change` between the last check and the
+/// change.
+fn start_segment_in_steps(
+    lease: &FilesystemWriterLease,
+    segment_id: WalSegmentId,
+    evidence: &mut Vec<FilesystemSyncEvidence>,
+    before_change: impl FnOnce(),
 ) -> Result<(), WalStoreError> {
     let log = &*lease.log;
     lease.ensure_exclusive()?;
@@ -8652,8 +8666,14 @@ fn start_segment(
             FilesystemSyncBoundary::SegmentNamespaceDirectorySynced,
         ));
     }
-    log.create_new(&canonical_segment_relative_path(segment_id))?
-        .sync_all()?;
+    let path = canonical_segment_relative_path(segment_id);
+    if log.entry_kind(&path)?.is_some() {
+        return Err(WalStoreError::DuplicateSegment(segment_id));
+    }
+    let scratch = scratch_name(&path);
+    before_change();
+    lease.write_scratch(scratch, &[])?;
+    lease.publish_scratch(scratch, &path)?;
     evidence.push(FilesystemSyncEvidence::segment(
         FilesystemSyncBoundary::SegmentFileCreated,
         segment_id,
@@ -9206,17 +9226,69 @@ fn remove_earlier_scratch_files(log: &LogDirectory) -> Result<(), WalStoreError>
     Ok(())
 }
 
-/// Removes a scratch file, or a scratch directory with what is in it.
+/// Removes a scratch file, or a scratch directory with the files in it.
+///
+/// Anything else at `path` is not from a writer of Echo. It is refused, and
+/// nothing is removed then: a link could lead to the segments. A directory is
+/// opened once without following a link, and is judged and emptied through
+/// that. So its name can lead somewhere else meanwhile.
 fn remove_scratch(log: &LogDirectory, path: &Path) -> Result<(), WalStoreError> {
-    if log.is_directory(path)? {
-        for entry in log.entries(path)? {
-            log.remove_file(&entry)?;
+    match log.entry_kind(path)? {
+        None => Ok(()),
+        // This removes a name and follows no link.
+        Some(EntryKind::File) => log
+            .remove_file(path)
+            .map_err(|error| in_scratch(path, &error)),
+        Some(EntryKind::Directory) => remove_scratch_directory(log, path),
+        Some(EntryKind::Other) => Err(foreign_scratch(path, "it is a link or a special file")),
+    }
+}
+
+fn remove_scratch_directory(log: &LogDirectory, path: &Path) -> Result<(), WalStoreError> {
+    remove_scratch_directory_in_steps(log, path, || ())
+}
+
+/// [`remove_scratch_directory`], calling `once_open` when it was opened.
+fn remove_scratch_directory_in_steps(
+    log: &LogDirectory,
+    path: &Path,
+    once_open: impl FnOnce(),
+) -> Result<(), WalStoreError> {
+    let failed = |error: std::io::Error| in_scratch(path, &error);
+    let directory = log.open_directory(path).map_err(failed)?;
+    once_open();
+    let entries = directory.entries(Path::new("")).map_err(failed)?;
+    for entry in &entries {
+        if directory.entry_kind(entry).map_err(failed)? == Some(EntryKind::Directory) {
+            return Err(foreign_scratch(path, "it holds a directory"));
         }
-        log.remove_directory(path)?;
-    } else {
-        log.remove_file(path)?;
+    }
+    for entry in &entries {
+        directory.remove_file(entry).map_err(failed)?;
+    }
+    log.remove_directory(path).map_err(failed)?;
+    // Nothing can be made in a removed directory. If something can, another
+    // one was removed, and an earlier holder can still work in this one.
+    let probe = Path::new("moved");
+    if directory.create_new(probe).is_ok() {
+        directory.remove_file(probe).map_err(failed)?;
+        return Err(foreign_scratch(path, "it was moved while it was removed"));
     }
     Ok(())
+}
+
+fn foreign_scratch(path: &Path, why: &str) -> WalStoreError {
+    WalStoreError::Io(format!(
+        "`{}` in the WAL directory is not what a writer left there: {why}; it was left as it is, so look at it and move it away",
+        path.display()
+    ))
+}
+
+fn in_scratch(path: &Path, error: &std::io::Error) -> WalStoreError {
+    WalStoreError::Io(format!(
+        "the scratch `{}` in the WAL directory could not be replaced: {error}",
+        path.display()
+    ))
 }
 
 /// Syncs the directory that holds `path`, so a rename, create or remove of
@@ -9701,6 +9773,7 @@ fn reconcile_writer_epoch_closures(
 fn acquire_writer_epoch_lock(
     log: &Arc<LogDirectory>,
 ) -> Result<FilesystemWriterLease, WalStoreError> {
+    ensure_log_is_one_file_system(log)?;
     let file = log.open_lock(Path::new(WAL_LOCK_FILE))?;
     if let Err(error) = file.try_lock() {
         return match error {
@@ -9722,6 +9795,24 @@ fn acquire_writer_epoch_lock(
     Ok(lease)
 }
 
+/// Refuses a log with a directory that is a mount of its own.
+///
+/// A writer puts files in place by a rename out of its scratch directory, and
+/// no rename leads from one mount to another. Without this, such a log could
+/// be written, and not be recovered after a torn write.
+fn ensure_log_is_one_file_system(log: &LogDirectory) -> Result<(), WalStoreError> {
+    for directory in [WAL_SEGMENTS_DIR, WAL_REMOVED_DIR, WAL_LEASE_SCRATCH_DIR] {
+        // An entry that cannot be looked at is refused where it is used, and
+        // not here: a log without a tail does not need `removed`.
+        if matches!(log.is_one_file_system_with(Path::new(directory)), Ok(false)) {
+            return Err(WalStoreError::Io(format!(
+                "`{directory}` in the WAL directory is a mount of its own; a writer renames files between it and the rest, so the whole WAL directory has to be on one mount"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Removes the scratch directory of earlier leases and makes a new one.
 ///
 /// This is what takes the lease away from an earlier holder whose lock file was
@@ -9730,13 +9821,45 @@ fn acquire_writer_epoch_lock(
 /// made, and nothing is left to put in place. So the earlier holder can change
 /// a file by a rename only before this is done, and this writer reads the log
 /// after it. The names of the scratch files do not matter for that.
+///
+/// The new directory is made under a name that was free, opened, and then
+/// renamed. No writer removes such a name, and it is made only once. So what
+/// is opened is what was made, and no two leases hold one directory. A stop in
+/// between leaves an empty directory with such a name.
 fn replace_lease_scratch(log: &LogDirectory) -> Result<LogDirectory, WalStoreError> {
+    replace_lease_scratch_in_steps(log, || ())
+}
+
+/// [`replace_lease_scratch`], calling `before_open` between the making of the
+/// new directory and its opening.
+fn replace_lease_scratch_in_steps(
+    log: &LogDirectory,
+    before_open: impl FnOnce(),
+) -> Result<LogDirectory, WalStoreError> {
     let path = Path::new(WAL_LEASE_SCRATCH_DIR);
-    if log.exists(path)? {
-        remove_scratch(log, path)?;
+    let failed = |error: std::io::Error| in_scratch(path, &error);
+    match log.entry_kind(path).map_err(failed)? {
+        None => {}
+        Some(EntryKind::Directory) => remove_scratch_directory(log, path)?,
+        Some(_) => return Err(foreign_scratch(path, "it is no directory")),
     }
-    log.create_new_directory(path)?;
-    Ok(log.open_directory(path)?)
+    let mut ordinal = 0_u64;
+    let made = loop {
+        let name = PathBuf::from(format!("{WAL_LEASE_SCRATCH_DIR}-{ordinal}"));
+        match log.create_new_directory(&name) {
+            Ok(()) => break name,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => ordinal += 1,
+            Err(error) => return Err(failed(error)),
+        }
+    };
+    before_open();
+    let scratch = log.open_directory(&made).map_err(failed)?;
+    if let Err(error) = log.rename_to(&made, log, path) {
+        // Another lease was taken meanwhile. This name is still this one's.
+        log.remove_directory(&made).map_err(failed)?;
+        return Err(failed(error));
+    }
+    Ok(scratch)
 }
 
 #[cfg(test)]
@@ -9833,6 +9956,76 @@ mod writer_lease_tests {
                 assert_eq!(log.read(path).expect("read"), b"newer");
                 fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");
             }
+        }
+    }
+
+    /// The later writer has frames without a commit in the first segment when
+    /// the earlier one goes on. A second segment would make them damage.
+    #[test]
+    fn an_earlier_holder_starts_no_segment_after_its_last_check() {
+        let segment = WalSegmentId::from_raw(2);
+        let path = canonical_segment_relative_path(segment);
+        for back in [false, true] {
+            let root = scratch_root();
+            let log = LogDirectory::open(&root).expect("open").expect("present");
+            let log = Arc::new(log);
+            let (lock, moved) = (Path::new(WAL_LOCK_FILE), Path::new("moved.lock"));
+            let earlier = acquire_writer_epoch_lock(&log).expect("earlier writer");
+            let mut later = None;
+            let answer = start_segment_in_steps(&earlier, segment, &mut Vec::new(), || {
+                log.rename_to(lock, &log, moved).expect("move the lock");
+                later = Some(acquire_writer_epoch_lock(&log).expect("later writer"));
+                if back {
+                    log.rename_to(moved, &log, lock).expect("put it back");
+                }
+            });
+            assert_eq!(answer, Err(WalStoreError::WriterEpochLeaseUnavailable));
+            assert!(!log.exists(&path).expect("look"));
+            fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");
+        }
+    }
+
+    /// Another lease is taken between the making of the scratch directory and
+    /// its opening. At most one of the two can put a file in place.
+    #[test]
+    fn two_leases_do_not_open_one_scratch_directory() {
+        let root = scratch_root();
+        let log = LogDirectory::open(&root).expect("open").expect("present");
+        let log = Arc::new(log);
+        let mut later = None;
+        let earlier = replace_lease_scratch_in_steps(&log, || {
+            later = Some(acquire_writer_epoch_lock(&log).expect("later writer"));
+        });
+        let later = later.expect("taken");
+        let makes = |scratch: &LogDirectory, name| scratch.create_new(Path::new(name)).is_ok();
+        let earlier = earlier.is_ok_and(|scratch| makes(&scratch, "one"));
+        let later = makes(&later.scratch, "two");
+        assert!(!(earlier && later), "both can write");
+        assert!(earlier || later, "nobody can write");
+        fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");
+    }
+
+    /// The entry changes between its opening and its removal. The files of
+    /// what has its name by then stay, and the change does not go unnoticed.
+    #[test]
+    fn a_scratch_directory_that_is_exchanged_costs_nothing_and_gives_no_lease() {
+        let (path, moved) = (Path::new(WAL_LEASE_SCRATCH_DIR), Path::new("moved"));
+        for with_file in [false, true] {
+            let root = scratch_root();
+            let log = LogDirectory::open(&root).expect("open").expect("present");
+            log.create_new_directory(path).expect("scratch");
+            let file = path.join("file");
+            let answer = remove_scratch_directory_in_steps(&log, path, || {
+                log.rename_to(path, &log, moved).expect("move it away");
+                log.create_new_directory(path).expect("another");
+                if with_file {
+                    log.create_new(&file).expect("a file");
+                }
+            });
+            let error = answer.expect_err("exchanged").to_string();
+            assert!(error.contains(WAL_LEASE_SCRATCH_DIR), "{error}");
+            assert_eq!(log.exists(&file).expect("look"), with_file);
+            fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");
         }
     }
 

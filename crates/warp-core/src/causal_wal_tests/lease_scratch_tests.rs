@@ -175,3 +175,78 @@ fn a_writer_that_was_taken_over_replaces_nothing() {
         }
     }
 }
+
+/// Every file below `directory`, without following a link.
+fn files(directory: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    contents(directory)
+        .into_iter()
+        .filter_map(|(path, bytes)| Some((path, bytes?)))
+        .collect()
+}
+
+/// Whoever takes a lease removes scratch, and removes only what a writer of
+/// Echo can have made. A link in its place led the removal to the segments
+/// and to the kept bytes.
+#[cfg(unix)]
+#[test]
+fn the_next_lease_deletes_nothing_that_is_no_scratch_of_echo() {
+    use std::os::unix::fs::symlink;
+    for (name, at) in [
+        ("writer-scratch", ""),
+        ("segment-1.ecwal.rewrite-tmp", "segments"),
+        ("other.rewrite-tmp", ""),
+    ] {
+        let up = if at.is_empty() { "" } else { "../" };
+        for case in ["segments", "removed", "outside", "nothing", "directory"] {
+            let root = temp_wal_dir(&format!("{name}-{case}"));
+            let mut store = must_ok(FilesystemWalStore::open(&root, FIRST));
+            must_ok(store.acquire_writer_epoch(writer_epoch_request()));
+            must_ok(store.append_transaction(save_in_epoch(epoch_id(), FIRST, lsn(0), "one")));
+            drop(store);
+            must_ok(fs::create_dir_all(root.join("removed")));
+            must_ok(fs::write(root.join("removed/kept.bin"), b"kept"));
+            let outside = temp_wal_dir(&format!("{name}-{case}-outside"));
+            must_ok(fs::write(outside.join("other"), b"other"));
+
+            let entry = root.join(at).join(name);
+            if entry.exists() {
+                must_ok(fs::remove_dir(&entry));
+            }
+            match case {
+                "outside" => must_ok(symlink(&outside, &entry)),
+                "directory" => {
+                    must_ok(fs::create_dir_all(entry.join("sub")));
+                    must_ok(fs::write(entry.join("note"), b"note"));
+                }
+                target => must_ok(symlink(format!("{up}{target}"), &entry)),
+            }
+            let before = [
+                files(&root.join("removed")),
+                BTreeMap::from([(PathBuf::new(), segment_bytes(&root, FIRST))]),
+                files(&outside),
+            ];
+            for attempt in 0..2 {
+                let context = format!("{name}, {case}, attempt {attempt}");
+                let error = must_err(FilesystemWriterLease::acquire(&root), &context);
+                assert!(error.to_string().contains(name), "{context}: {error}");
+                let after = [
+                    files(&root.join("removed")),
+                    BTreeMap::from([(PathBuf::new(), segment_bytes(&root, FIRST))]),
+                    files(&outside),
+                ];
+                assert_eq!(after, before, "{context}");
+                assert!(entry.symlink_metadata().is_ok(), "{context}");
+                assert!(case != "directory" || entry.join("note").exists());
+            }
+            must_ok(fs::rename(&entry, outside.join("moved")));
+            must_ok(FilesystemWriterLease::acquire(&root));
+            assert_eq!(saves(&root), 1);
+        }
+    }
+    // A file is no scratch directory either.
+    let root = temp_wal_dir("file");
+    must_ok(fs::write(root.join("writer-scratch"), b"note"));
+    let error = must_err(FilesystemWriterLease::acquire(&root), "a file");
+    assert!(error.to_string().contains("writer-scratch"), "{error}");
+    assert_eq!(must_ok(fs::read(root.join("writer-scratch"))), b"note");
+}

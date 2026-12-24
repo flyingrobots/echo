@@ -56,6 +56,10 @@ impl LogDirectory {
         Ok(if_present(self.dir.metadata(path))?.is_some())
     }
 
+    pub(super) fn is_directory(&self, path: &Path) -> io::Result<bool> {
+        Ok(self.dir.metadata(path)?.is_dir())
+    }
+
     pub(super) fn length(&self, path: &Path) -> io::Result<u64> {
         Ok(self.dir.metadata(path)?.len())
     }
@@ -119,6 +123,11 @@ impl LogDirectory {
         self.dir.remove_file(path)
     }
 
+    /// Removes an empty directory.
+    pub(super) fn remove_directory(&self, path: &Path) -> io::Result<()> {
+        self.dir.remove_dir(path)
+    }
+
     /// Syncs `directory`, the log directory itself when it is empty.
     ///
     /// The handle in `dir` can be one that only names the directory, which
@@ -149,6 +158,12 @@ impl LogDirectory {
         if_present(Err(io::ErrorKind::Unsupported.into()))
     }
     pub(super) fn exists(&self, _path: &Path) -> io::Result<bool> {
+        match self.unsupported {}
+    }
+    pub(super) fn is_directory(&self, _path: &Path) -> io::Result<bool> {
+        match self.unsupported {}
+    }
+    pub(super) fn remove_directory(&self, _path: &Path) -> io::Result<()> {
         match self.unsupported {}
     }
     pub(super) fn length(&self, _path: &Path) -> io::Result<u64> {

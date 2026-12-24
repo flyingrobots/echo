@@ -20,6 +20,7 @@ struct ReadmeExamples;
 
 mod aperture;
 mod directory;
+mod disk;
 mod genesis;
 mod names;
 mod runtime;

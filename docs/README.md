@@ -92,6 +92,7 @@ relationships.
 - [Strand contract](invariants/STRAND-CONTRACT.md)
 - [Fixed timestep](invariants/FIXED-TIMESTEP.md)
 - [Declarative rule authorship](invariants/DECLARATIVE-RULE-AUTHORSHIP.md)
+- [Uncertainty is part of the causal state](invariants/UNCERTAINTY-IS-CAUSAL-STATE.md) (normative for new work, not kept everywhere yet)
 
 ## Determinism Evidence
 

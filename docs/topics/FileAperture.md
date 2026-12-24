@@ -191,6 +191,8 @@ An operation's settlement does not change because an aperture forgot it. The own
 
 A forgotten operation is not evaluated again merely because its record expired. `OutcomeUnknown` is the answer when the original decision cannot be established. This topic reads the ruling as meaning that `OutcomeUnknown` is not a refusal: it says nothing about what the original decision was. A new attempt after a definitive refusal is a new operation and gets a new operation identity.
 
+The owner ruled on 2026-12-23 that this also holds after a crash, for the log of today: a request that is found without its settlement is no permission to decide it, and an unresolved operation must not block later saves that are causally independent of it. **That is not implemented.** Today the runtime binding decides such a submission when it opens. The ruling is in [Uncertainty is part of the causal state](../invariants/UNCERTAINTY-IS-CAUSAL-STATE.md).
+
 `OutcomeUnknown` is not a decision and not a malformed request. Nothing was submitted for the proposal it answers. A caller that keeps the rules above sees it for an operation it still waits for in two cases: an aperture without storage was started again, or somebody else closed its session. A caller must not read it as a refusal. The operation may have committed, and proposing the same content under a new identity can then write it twice.
 
 An aperture with storage has more to keep, which a model of the protocol found and flyingrobots/echo#1765 records. The reference has no storage, so it tests neither:

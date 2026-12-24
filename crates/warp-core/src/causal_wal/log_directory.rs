@@ -111,12 +111,35 @@ impl LogDirectory {
         Ok((found.dev(), found.ino()) == (held.dev(), held.ino()))
     }
 
+    /// Whether `path` still leads to the open `directory`.
+    pub(super) fn leads_to_directory(&self, path: &Path, directory: &Self) -> io::Result<bool> {
+        let Some(found) = if_present(self.dir.metadata(path))? else {
+            return Ok(false);
+        };
+        let held = directory.dir.dir_metadata()?;
+        Ok((found.dev(), found.ino()) == (held.dev(), held.ino()))
+    }
+
+    /// Opens a directory in this one. It stays open under any other name, and
+    /// after it was removed.
+    pub(super) fn open_directory(&self, path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            dir: self.dir.open_dir(path)?,
+        })
+    }
+
+    /// Creates a directory, and refuses if there is one.
+    pub(super) fn create_new_directory(&self, path: &Path) -> io::Result<()> {
+        self.dir.create_dir(path)
+    }
+
     pub(super) fn create_directory(&self, path: &Path) -> io::Result<()> {
         self.dir.create_dir_all(path)
     }
 
-    pub(super) fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.dir.rename(from, &self.dir, to)
+    /// Renames `from` in this directory to `to` in `directory`.
+    pub(super) fn rename_to(&self, from: &Path, directory: &Self, to: &Path) -> io::Result<()> {
+        self.dir.rename(from, &directory.dir, to)
     }
 
     pub(super) fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -193,7 +216,16 @@ impl LogDirectory {
     pub(super) fn create_directory(&self, _path: &Path) -> io::Result<()> {
         match self.unsupported {}
     }
-    pub(super) fn rename(&self, _from: &Path, _to: &Path) -> io::Result<()> {
+    pub(super) fn leads_to_directory(&self, _path: &Path, _directory: &Self) -> io::Result<bool> {
+        match self.unsupported {}
+    }
+    pub(super) fn open_directory(&self, _path: &Path) -> io::Result<Self> {
+        match self.unsupported {}
+    }
+    pub(super) fn create_new_directory(&self, _path: &Path) -> io::Result<()> {
+        match self.unsupported {}
+    }
+    pub(super) fn rename_to(&self, _from: &Path, _directory: &Self, _to: &Path) -> io::Result<()> {
         match self.unsupported {}
     }
     pub(super) fn remove_file(&self, _path: &Path) -> io::Result<()> {

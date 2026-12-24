@@ -28,6 +28,7 @@
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -118,9 +119,11 @@ const WAL_SEGMENTS_DIR: &str = "segments";
 const SEGMENT_DIRECTORIES: [&str; 2] = [WAL_SEGMENTS_DIR, ""];
 const WAL_LOCK_FILE: &str = "writer-epoch.lock";
 const WAL_MANIFEST_FILE: &str = "manifest.ecwal";
-const WAL_MANIFEST_TEMPORARY: &str = ".manifest.ecwal.tmp";
 const WAL_WRITER_EPOCH_LEDGER_FILE: &str = "writer-epochs.ecwal";
-const WAL_WRITER_EPOCH_LEDGER_TEMPORARY: &str = ".writer-epochs.ecwal.tmp";
+/// The directory in which the holder of the lease prepares its files.
+const WAL_LEASE_SCRATCH_DIR: &str = "writer-scratch";
+/// Where earlier versions prepared the manifest and the epoch ledger.
+const WAL_EARLIER_TEMPORARIES: [&str; 2] = [".manifest.ecwal.tmp", ".writer-epochs.ecwal.tmp"];
 pub(crate) const TRUSTED_RUNTIME_WAL_DOMAIN: &[u8] = b"echo:trusted-runtime-wal:v1\0";
 
 /// WSC schema label for materialized WAL projection graph facts.
@@ -6936,6 +6939,9 @@ pub fn recover_filesystem_store(
 pub struct FilesystemWriterLease {
     log: Arc<LogDirectory>,
     file: File,
+    /// The directory in which this lease prepares what it puts in place. The
+    /// next lease removes it, and then nothing can be made in it any more.
+    scratch: LogDirectory,
 }
 
 impl FilesystemWriterLease {
@@ -6957,14 +6963,56 @@ impl FilesystemWriterLease {
         Ok(acquire_writer_epoch_lock(&Arc::new(log))?)
     }
 
-    /// Refuses when the name of the lock file does not lead to the locked file
-    /// any more. Another writer can then hold a lease of its own.
+    /// Refuses when another writer can hold a lease of its own, or held one
+    /// since: the name of the lock file does not lead to the locked file any
+    /// more, or the scratch directory is not the one of this lease. The second
+    /// one stays so when the lock file is put back.
     fn ensure_exclusive(&self) -> Result<(), WalStoreError> {
-        if self.log.leads_to(Path::new(WAL_LOCK_FILE), &self.file)? {
+        if self.log.leads_to(Path::new(WAL_LOCK_FILE), &self.file)?
+            && self
+                .log
+                .leads_to_directory(Path::new(WAL_LEASE_SCRATCH_DIR), &self.scratch)?
+        {
             Ok(())
         } else {
             Err(WalStoreError::WriterEpochLeaseUnavailable)
         }
+    }
+
+    /// Writes and syncs a scratch file of this lease. It fails when a later
+    /// lease was taken.
+    fn write_scratch(&self, name: &OsStr, bytes: &[u8]) -> Result<(), WalStoreError> {
+        let written = self
+            .scratch
+            .create_or_replace(Path::new(name))
+            .and_then(|mut file| {
+                file.write_all(bytes)?;
+                file.sync_all()
+            });
+        self.or_taken_over(written)
+    }
+
+    /// Puts the scratch file `name` in the place of `path` in one step. It
+    /// fails when a later lease was taken, at whatever moment.
+    fn publish_scratch(&self, name: &OsStr, path: &Path) -> Result<(), WalStoreError> {
+        let published = self.scratch.rename_to(Path::new(name), &self.log, path);
+        self.or_taken_over(published)
+    }
+
+    /// Moves `path` into the scratch directory and removes it there. It fails
+    /// when a later lease was taken, and `path` then stays.
+    fn take_away(&self, name: &OsStr, path: &Path) -> Result<(), WalStoreError> {
+        let taken = self.log.rename_to(path, &self.scratch, Path::new(name));
+        self.or_taken_over(taken)
+    }
+
+    /// Answers a failure in the scratch directory with the loss of the lease,
+    /// if that is the reason.
+    fn or_taken_over(&self, result: std::io::Result<()>) -> Result<(), WalStoreError> {
+        result.or_else(|error| {
+            self.ensure_exclusive()?;
+            Err(error.into())
+        })
     }
 
     /// Recovers the committed transactions of the log this lease covers, and
@@ -9015,10 +9063,11 @@ impl SegmentTruncationPlan {
 /// again finishes it.
 ///
 /// The lease is checked again before every change to a segment. The change
-/// itself is one rename that needs a scratch entry made before that check.
-/// Whoever takes a lease removes scratch entries first, see
+/// itself is one rename out of the scratch directory of the lease, or into it.
+/// Whoever takes a lease removes that directory first, see
 /// [`acquire_writer_epoch_lock`]. So the rename fails if another writer took a
-/// lease after the check, and it cannot take a save of that writer along.
+/// lease, before the check or after it, and it cannot take a save of that
+/// writer along.
 fn truncate_filesystem_segments(
     lease: &FilesystemWriterLease,
     keep_through: Option<Lsn>,
@@ -9044,8 +9093,7 @@ fn truncate_filesystem_segments(
         }
     }
 
-    remove_stale_rewrite_scratch_files(log)?;
-    keep_removed_bytes(log, &plans, on_step)?;
+    keep_removed_bytes(lease, &plans, on_step)?;
 
     // The first segment always stays, and so does the active one. Later
     // segments that keep nothing are removed only as a suffix of the sequence.
@@ -9062,12 +9110,12 @@ fn truncate_filesystem_segments(
         if plan.removed.is_empty() {
             continue;
         }
-        let scratch = rewrite_scratch_path(&plan.path);
-        write_synced(log, &scratch, &plan.kept)?;
+        let scratch = scratch_name(&plan.path);
+        lease.write_scratch(scratch, &plan.kept)?;
         on_step(TruncationStep::ScratchWritten)?;
         lease.ensure_exclusive()?;
         on_step(TruncationStep::LeaseChecked)?;
-        log.rename(&scratch, &plan.path)?;
+        lease.publish_scratch(scratch, &plan.path)?;
         on_step(TruncationStep::SegmentReplaced)?;
         sync_containing_directory(log, &plan.path)?;
         on_step(TruncationStep::DirectorySynced)?;
@@ -9075,16 +9123,14 @@ fn truncate_filesystem_segments(
 
     for plan in plans[first_removed..].iter().rev() {
         // Not a plain removal, which would take whatever is there by then.
-        // The segment moves into a scratch directory, and that directory is
-        // gone if somebody took a lease after the check.
-        let scratch = rewrite_scratch_path(&plan.path);
-        log.create_directory(&scratch)?;
-        on_step(TruncationStep::ScratchWritten)?;
+        // The segment moves into the scratch directory, and that is gone if
+        // somebody took a lease after the check.
+        let scratch = scratch_name(&plan.path);
         lease.ensure_exclusive()?;
         on_step(TruncationStep::LeaseChecked)?;
-        log.rename(&plan.path, &scratch.join(WAL_REMOVED_DIR))?;
+        lease.take_away(scratch, &plan.path)?;
         on_step(TruncationStep::SegmentRemoved)?;
-        remove_scratch(log, &scratch)?;
+        lease.scratch.remove_file(Path::new(scratch))?;
         sync_containing_directory(log, &plan.path)?;
         on_step(TruncationStep::DirectorySynced)?;
     }
@@ -9100,13 +9146,14 @@ fn truncate_filesystem_segments(
 /// truncation that is repeated after a crash writes the same file again. The
 /// name appears by a rename of a synced file, so it never names a part.
 fn keep_removed_bytes(
-    log: &LogDirectory,
+    lease: &FilesystemWriterLease,
     plans: &[SegmentTruncationPlan],
     on_step: &mut dyn FnMut(TruncationStep) -> Result<(), WalStoreError>,
 ) -> Result<(), WalStoreError> {
     if plans.iter().all(|plan| plan.removed.is_empty()) {
         return Ok(());
     }
+    let log = &*lease.log;
     let directory = Path::new(WAL_REMOVED_DIR);
     log.create_directory(directory)?;
     log.sync(Path::new(""))?;
@@ -9117,38 +9164,26 @@ fn keep_removed_bytes(
             plan.removed_at,
             blake3::hash(&plan.removed).to_hex(),
         ));
-        let scratch = rewrite_scratch_path(&kept);
-        write_synced(log, &scratch, &plan.removed)?;
+        let scratch = scratch_name(&kept);
+        lease.write_scratch(scratch, &plan.removed)?;
         on_step(TruncationStep::RemovedBytesWritten)?;
-        log.rename(&scratch, &kept)?;
+        lease.publish_scratch(scratch, &kept)?;
         on_step(TruncationStep::RemovedBytesNamed)?;
     }
     log.sync(directory)?;
     on_step(TruncationStep::DirectorySynced)
 }
 
-fn write_synced(log: &LogDirectory, path: &Path, bytes: &[u8]) -> Result<(), WalStoreError> {
-    let mut file = log.create_or_replace(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    Ok(())
+fn scratch_name(path: &Path) -> &OsStr {
+    path.file_name().unwrap_or_default()
 }
 
-fn rewrite_scratch_path(segment: &Path) -> PathBuf {
-    let mut name = segment
-        .file_name()
-        .map(std::ffi::OsStr::to_os_string)
-        .unwrap_or_default();
-    name.push(".");
-    name.push(WAL_SEGMENT_REWRITE_SUFFIX);
-    segment.with_file_name(name)
-}
-
-/// Removes scratch files a crashed truncation left behind.
+/// Removes scratch files that an earlier version left beside the files they
+/// were for.
 ///
 /// Segment discovery ignores them, because their extension is not the segment
 /// extension, so they never count as history.
-fn remove_stale_rewrite_scratch_files(log: &LogDirectory) -> Result<(), WalStoreError> {
+fn remove_earlier_scratch_files(log: &LogDirectory) -> Result<(), WalStoreError> {
     for directory in SEGMENT_DIRECTORIES {
         let mut stale = log.entries(Path::new(directory))?;
         stale.retain(|path| {
@@ -9162,10 +9197,16 @@ fn remove_stale_rewrite_scratch_files(log: &LogDirectory) -> Result<(), WalStore
             log.sync(Path::new(directory))?;
         }
     }
+    for temporary in WAL_EARLIER_TEMPORARIES {
+        let temporary = Path::new(temporary);
+        if log.exists(temporary)? {
+            log.remove_file(temporary)?;
+        }
+    }
     Ok(())
 }
 
-/// Removes a scratch file, or a scratch directory with the segment in it.
+/// Removes a scratch file, or a scratch directory with what is in it.
 fn remove_scratch(log: &LogDirectory, path: &Path) -> Result<(), WalStoreError> {
     if log.is_directory(path)? {
         for entry in log.entries(path)? {
@@ -9302,27 +9343,26 @@ fn write_manifest_atomic(
     replace_file(
         lease,
         Path::new(WAL_MANIFEST_FILE),
-        Path::new(WAL_MANIFEST_TEMPORARY),
         &encode_manifest(manifest),
     )
 }
 
-/// Writes a file beside the segments in one step, by way of `temporary`.
+/// Writes a file beside the segments in one step, by way of the scratch
+/// directory of the lease.
 ///
-/// Like a change to a segment, the rename fails if another writer took a lease
-/// after the check before it.
+/// Like a change to a segment, the rename fails if another writer took a lease,
+/// before the check or after it.
 fn replace_file(
     lease: &FilesystemWriterLease,
     path: &Path,
-    temporary: &Path,
     bytes: &[u8],
 ) -> Result<(), WalStoreError> {
-    let log = &*lease.log;
     lease.ensure_exclusive()?;
-    write_synced(log, temporary, bytes)?;
+    let scratch = scratch_name(path);
+    lease.write_scratch(scratch, bytes)?;
     lease.ensure_exclusive()?;
-    log.rename(temporary, path)?;
-    log.sync(Path::new(""))?;
+    lease.publish_scratch(scratch, path)?;
+    lease.log.sync(Path::new(""))?;
     Ok(())
 }
 
@@ -9568,7 +9608,6 @@ fn write_writer_epoch_ledger_atomic(
     replace_file(
         lease,
         Path::new(WAL_WRITER_EPOCH_LEDGER_FILE),
-        Path::new(WAL_WRITER_EPOCH_LEDGER_TEMPORARY),
         &writer_epoch_ledger_file_bytes(active_epoch, closed_epochs, epoch_closures),
     )
 }
@@ -9669,22 +9708,35 @@ fn acquire_writer_epoch_lock(
             std::fs::TryLockError::Error(error) => Err(error.into()),
         };
     }
+    if !log.leads_to(Path::new(WAL_LOCK_FILE), &file)? {
+        return Err(WalStoreError::WriterEpochLeaseUnavailable);
+    }
     let lease = FilesystemWriterLease {
         log: Arc::clone(log),
         file,
+        scratch: replace_lease_scratch(log)?,
     };
+    // Another writer can have taken a lease beside this one since.
     lease.ensure_exclusive()?;
-    // This is a protection and not only tidiness. An earlier holder whose lock
-    // file was moved away can be about to change a file. Its change needs the
-    // scratch entry that goes here.
-    remove_stale_rewrite_scratch_files(log)?;
-    for temporary in [WAL_MANIFEST_TEMPORARY, WAL_WRITER_EPOCH_LEDGER_TEMPORARY] {
-        let temporary = Path::new(temporary);
-        if log.exists(temporary)? {
-            log.remove_file(temporary)?;
-        }
-    }
+    remove_earlier_scratch_files(log)?;
     Ok(lease)
+}
+
+/// Removes the scratch directory of earlier leases and makes a new one.
+///
+/// This is what takes the lease away from an earlier holder whose lock file was
+/// moved, and not only tidiness. That holder has its directory open and works
+/// in it, not in whatever has its name. In a removed directory nothing can be
+/// made, and nothing is left to put in place. So the earlier holder can change
+/// a file by a rename only before this is done, and this writer reads the log
+/// after it. The names of the scratch files do not matter for that.
+fn replace_lease_scratch(log: &LogDirectory) -> Result<LogDirectory, WalStoreError> {
+    let path = Path::new(WAL_LEASE_SCRATCH_DIR);
+    if log.exists(path)? {
+        remove_scratch(log, path)?;
+    }
+    log.create_new_directory(path)?;
+    Ok(log.open_directory(path)?)
 }
 
 #[cfg(test)]
@@ -9713,33 +9765,75 @@ mod writer_lease_tests {
         let log = LogDirectory::open(&root).expect("open").expect("present");
         let log = Arc::new(log);
         let lease = acquire_writer_epoch_lock(&log).expect("first writer");
-        log.rename(Path::new(WAL_LOCK_FILE), Path::new("moved.lock"))
+        log.rename_to(Path::new(WAL_LOCK_FILE), &log, Path::new("moved.lock"))
             .expect("move the lock file");
         let unavailable = Err(WalStoreError::WriterEpochLeaseUnavailable);
         let target = Path::new("target");
-        assert_eq!(
-            replace_file(&lease, target, Path::new("temporary"), b"late"),
-            unavailable
-        );
+        assert_eq!(replace_file(&lease, target, b"late"), unavailable);
         assert_eq!(
             start_segment(&lease, WalSegmentId::from_raw(1), &mut Vec::new()),
             unavailable
         );
-        assert_eq!(log.entries(Path::new("")).expect("entries").len(), 1);
+        assert!(!log.exists(target).expect("look"));
+        assert!(!log.exists(Path::new(WAL_SEGMENTS_DIR)).expect("look"));
 
+        lease
+            .write_scratch(OsStr::new("own"), b"scratch")
+            .expect("own scratch");
         let scratch = [
-            WAL_MANIFEST_TEMPORARY,
-            WAL_WRITER_EPOCH_LEDGER_TEMPORARY,
+            WAL_EARLIER_TEMPORARIES[0],
+            WAL_EARLIER_TEMPORARIES[1],
             "segment-1.ecwal.rewrite-tmp",
         ];
         for path in scratch {
-            write_synced(&log, Path::new(path), b"scratch").expect("scratch");
+            log.create_new(Path::new(path)).expect("earlier scratch");
         }
         let _next = acquire_writer_epoch_lock(&log).expect("next writer");
         for path in scratch {
             assert!(!log.exists(Path::new(path)).expect("look"), "{path}");
         }
+        let left = log.entries(Path::new(WAL_LEASE_SCRATCH_DIR));
+        assert_eq!(left.expect("entries"), Vec::<PathBuf>::new());
         fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");
+    }
+
+    /// An earlier holder uses the same names as the later one. It has its
+    /// scratch file ready before the later lease, or writes it after.
+    #[test]
+    fn an_earlier_holder_puts_no_scratch_file_over_a_newer_file() {
+        let segment = canonical_segment_relative_path(WalSegmentId::from_raw(1));
+        let manifest = Path::new(WAL_MANIFEST_FILE);
+        let ledger = Path::new(WAL_WRITER_EPOCH_LEDGER_FILE);
+        for path in [manifest, ledger, &segment] {
+            for back in [false, true] {
+                let root = scratch_root();
+                let log = LogDirectory::open(&root).expect("open").expect("present");
+                let log = Arc::new(log);
+                log.create_directory(Path::new(WAL_SEGMENTS_DIR))
+                    .expect("segments");
+                let (lock, moved) = (Path::new(WAL_LOCK_FILE), Path::new("moved.lock"));
+                let name = scratch_name(path);
+                let taken_over = Err(WalStoreError::WriterEpochLeaseUnavailable);
+
+                let earlier = acquire_writer_epoch_lock(&log).expect("earlier writer");
+                earlier.write_scratch(name, b"older").expect("own scratch");
+                log.rename_to(lock, &log, moved).expect("move the lock");
+                let later = acquire_writer_epoch_lock(&log).expect("later writer");
+                assert_eq!(earlier.publish_scratch(name, path), taken_over);
+
+                later.write_scratch(name, b"newer").expect("own scratch");
+                if back {
+                    log.rename_to(moved, &log, lock).expect("put it back");
+                }
+                assert_eq!(earlier.write_scratch(name, b"older"), taken_over);
+                assert_eq!(earlier.publish_scratch(name, path), taken_over);
+                later.publish_scratch(name, path).expect("publish");
+                assert_eq!(earlier.publish_scratch(name, path), taken_over);
+                assert_eq!(earlier.take_away(name, path), taken_over);
+                assert_eq!(log.read(path).expect("read"), b"newer");
+                fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");
+            }
+        }
     }
 
     #[test]

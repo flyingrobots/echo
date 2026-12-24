@@ -62,7 +62,8 @@ impl fmt::Display for FileGroupId {
 ///
 /// The contract compares labels byte for byte and interprets none. It gives
 /// no meaning to `.`, `..`, a separator, a zero byte, an encoding or letter
-/// case. A host decides which of them it can present.
+/// case. A host decides which of them it can present. A valid label can be
+/// longer than a host can show: many file systems stop at 255 bytes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileLabel(Vec<u8>);
 
@@ -135,7 +136,7 @@ impl FileName {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FileNameTarget {
     /// The name leads to nothing. A name that was never used and one that was
-    /// vacated are both this, and the answer does not say which it is.
+    /// vacated are both this. The basis of the two readings differs.
     Nothing,
     /// The name leads to this file.
     File(CausalSiteId),
@@ -177,7 +178,12 @@ impl FileNameGeneration {
 /// Token naming the basis of a reading of a name.
 ///
 /// It stands for one generation of one name. It stays the same until the name
-/// is written, whatever else changes. It is opaque to a host.
+/// is written, whatever else changes.
+///
+/// It holds within one aperture, for as long as that keeps its names, as a
+/// [`FileGroupId`] does. An aperture that is made again counts its
+/// generations from the start, and a token from before can then name another
+/// write of the name.
 ///
 /// It is another type than [`FileBasisToken`](crate::FileBasisToken), which
 /// is the basis of a reading of content. A request for one does not take the
@@ -204,7 +210,8 @@ impl FileNameBasisToken {
     /// Derives the token of `name` at `generation`, where it led to `target`.
     ///
     /// Anyone who can guess all three can derive the token. So an aperture
-    /// decides authority before it looks at a token.
+    /// decides authority before it looks at a token. And a caller that has a
+    /// reading can work out the generation it was made at.
     #[must_use]
     pub fn derive(name: &FileName, generation: FileNameGeneration, target: FileNameTarget) -> Self {
         let mut hasher = blake3::Hasher::new();
@@ -242,8 +249,11 @@ impl fmt::Display for FileNameBasisToken {
 
 /// What a name led to when it was read, and the basis of that reading.
 ///
-/// It has no generation. One would tell a vacated name from one that was
-/// never used.
+/// `leads_to` is [`FileNameTarget::Nothing`] for a vacated name and for one
+/// that was never used. The basis differs, because a creation on an older
+/// vacancy has to be stale. A caller that may discover the name can work out
+/// its generation from the basis, and so which of the two it is. The reading
+/// hides nothing from such a caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileNameReading {
     /// What the name led to.
@@ -272,6 +282,9 @@ pub enum FileNameReadError {
     WithoutNames,
     /// The aperture has no group with the identity the name gives, and the
     /// caller has the authority to be told so.
+    ///
+    /// A caller that may discover `docs/x` learns from this whether `docs`
+    /// leads to a group, also when it may not discover `docs`.
     #[error("the group of the name is not there")]
     UnknownGroup,
     /// Storage failed before the aperture knew the answer. A caller that may

@@ -111,7 +111,7 @@ A creation that fails before its last step leaves a directory that is `CreationU
 
 The tasks are part of flyingrobots/echo#1752.
 
-- **Authority to read.** A read asks for none, flyingrobots/echo#1798. So any caller that holds the aperture can still learn from a read whether a site is bound. The four shared cases about it are skipped here, and `tests/conformance_tests.rs` names them.
+- **Authority to read.** A read asks for none, flyingrobots/echo#1798. So any caller that holds the aperture can still learn from a read whether a site is bound. The five shared cases about it are skipped here, and `tests/conformance_tests.rs` names them.
 - **Names.** A genesis cannot state any, so every name is answered with `WithoutNames`, flyingrobots/echo#1805 and flyingrobots/echo#1806.
 - **Ending a binding.** Nothing here ends one.
 - **Known gap: an operation without an established outcome is decided.** The owner's rule is that such an operation stays uncertain, so `OutcomeUnknown`, unless its settlement or the absence of one is independently established. This binding does otherwise in three cases:

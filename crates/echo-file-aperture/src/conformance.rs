@@ -160,11 +160,12 @@ pub fn failures<S: Subject>(subject: &S) -> Vec<(&'static str, String)> {
 }
 
 /// The cases about authority to read, in the order of [`cases`].
-const ABOUT_AUTHORITY_TO_READ: [&str; 4] = [
+const ABOUT_AUTHORITY_TO_READ: [&str; 5] = [
     "a_read_without_authority_gets_one_denial_whether_or_not_the_site_is_there",
     "a_caller_that_may_only_discover_is_told_what_is_there_and_no_content",
     "a_caller_that_may_only_read_content_is_told_of_no_absence",
     "a_caller_that_may_discover_and_read_is_told_both",
+    "a_name_read_without_the_authority_to_discover_gets_one_denial",
 ];
 
 /// The cases about authority to propose, in the order of [`cases`].
@@ -234,6 +235,7 @@ cases![
     a_caller_that_may_only_discover_is_told_what_is_there_and_no_content,
     a_caller_that_may_only_read_content_is_told_of_no_absence,
     a_caller_that_may_discover_and_read_is_told_both,
+    a_name_read_without_the_authority_to_discover_gets_one_denial,
     // Authority to propose.
     a_proposal_without_authority_gets_one_denial_whatever_it_names,
     a_denied_proposal_takes_no_operation_id,
@@ -727,6 +729,8 @@ fn a_name_at_an_aperture_without_names_is_refused_and_names_no_file<S: Subject>(
 ) -> CaseResult {
     let mut writer = Writer::open(subject)?;
     let before = writer.read(FILE)?;
+    let absent = writer.run.aperture.resolve(site(ABSENT)?);
+    ensure!(absent.is_err(), "the absent one resolves");
     let name = root_name(FILE)?;
     let below = FileName {
         group: FileGroupId::under(&name),
@@ -745,6 +749,8 @@ fn a_name_at_an_aperture_without_names_is_refused_and_names_no_file<S: Subject>(
         seen(&before),
         "the file after it"
     );
+    let after = writer.run.aperture.resolve(site(ABSENT)?);
+    ensure_eq!(after, absent, "the absent one after it");
     let receipt = writer.propose(1, FILE, before.basis, b"two")?;
     ensure!(committed(&receipt), "got {:?}", receipt.decision);
     ensure_eq!(
@@ -969,6 +975,28 @@ fn a_caller_that_may_discover_and_read_is_told_both<S: Subject>(subject: &S) -> 
     ensure_eq!(absent, Err(FileDiscoveryError::Absent), "the absent one");
     let read = aperture.projection(site(ABSENT)?);
     ensure_eq!(read, Err(FileReadError::Absent), "reading the absent one");
+    Ok(())
+}
+
+/// The denial comes before anything about the name, its group or whether the
+/// aperture has names. The authority to read content does not help.
+fn a_name_read_without_the_authority_to_discover_gets_one_denial<S: Subject>(
+    subject: &S,
+) -> CaseResult {
+    let name = root_name(FILE)?;
+    let below = FileName {
+        group: FileGroupId::under(&name),
+        label: name.label.clone(),
+    };
+    for read_content in [false, true] {
+        let Some(mut aperture) = granted(subject, false, read_content, &[FILE, ABSENT])? else {
+            return Ok(());
+        };
+        for asked in [&name, &root_name(ABSENT)?, &below] {
+            let answer = aperture.read_name(asked);
+            ensure_eq!(answer, Err(FileNameReadError::Denied), "a name read");
+        }
+    }
     Ok(())
 }
 

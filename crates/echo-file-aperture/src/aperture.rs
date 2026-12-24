@@ -81,9 +81,10 @@ pub trait FileAperture {
 
     /// Reads what `name` leads to, and issues the basis token of that reading.
     ///
-    /// That it leads to nothing is an answer like the others, with a basis. The
-    /// answer does not say whether the name was ever used. Reading a name makes
-    /// none, and gives no file one.
+    /// That it leads to nothing is an answer like the others, with a basis. A
+    /// vacated name and one that was never used both lead to nothing, and their
+    /// bases differ. A caller can work out from the basis which of the two it is.
+    /// Reading a name makes none, and gives no file one.
     ///
     /// An aperture that enforces a policy asks for the authority to discover the
     /// name before it looks at the name, its group or whether it has names. The

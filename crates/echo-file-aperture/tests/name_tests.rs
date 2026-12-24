@@ -109,6 +109,8 @@ fn a_name_reads_as_a_file_a_group_or_nothing_with_its_basis() -> TestResult {
         (at_root(b"docs")?, FileNameTarget::Group(docs), 1),
         (name(docs, b"foo")?, FileNameTarget::File(G), 1),
         (at_root(b"bar")?, FileNameTarget::Nothing, 0),
+        // Letter case is not folded.
+        (at_root(b"FOO")?, FileNameTarget::Nothing, 0),
         (name(docs, b"docs")?, FileNameTarget::Nothing, 0),
         (at_root(&longest)?, FileNameTarget::Nothing, 0),
     ] {
@@ -171,10 +173,10 @@ fn every_generation_of_a_name_has_a_token_of_its_own() -> TestResult {
 }
 
 /// The basis tells the two apart, because a creation on the older vacancy has
-/// to be stale. It is opaque, and nothing else in the answer does. The
-/// pattern names every field, so a new one makes this test ask again.
+/// to be stale, and nothing else in the answer does. The pattern names every
+/// field, so a new one makes this test ask again.
 #[test]
-fn a_vacated_name_and_one_never_used_read_as_the_same_nothing() -> TestResult {
+fn a_vacated_name_and_one_never_used_differ_in_their_basis_alone() -> TestResult {
     let foo = at_root(b"foo")?;
     let read_at = |generation| FileNameReading {
         leads_to: FileNameTarget::Nothing,

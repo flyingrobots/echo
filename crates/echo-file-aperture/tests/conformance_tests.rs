@@ -147,6 +147,11 @@ enum Policy {
     HidesThatTheContentIsWithheld,
     /// An absence is answered as an aperture without a policy does.
     CallsAnAbsenceUnresolved,
+    /// A name is read for anybody.
+    ReadsANameForAnybody,
+    /// The authority to read content is taken for the authority to discover a
+    /// name.
+    TakesReadingForDiscoveringAName,
     /// A caller that may read content and not discover is told that a site
     /// has more than one binding.
     TellsAReaderOfAnAmbiguity,
@@ -177,6 +182,8 @@ const POLICIES: &[Policy] = &[
     Policy::DeniesEveryAbsence,
     Policy::HidesThatTheContentIsWithheld,
     Policy::CallsAnAbsenceUnresolved,
+    Policy::ReadsANameForAnybody,
+    Policy::TakesReadingForDiscoveringAName,
 ];
 
 /// The reference, held by a caller with some authority to read.
@@ -325,7 +332,12 @@ impl FileAperture for Guarded {
 
     fn read_name(&mut self, name: &FileName) -> Result<FileNameReading, FileNameReadError> {
         // A grant here covers host file sites, and so no name.
-        if self.discover && self.covers.is_none() {
+        let may = match self.policy {
+            Policy::ReadsANameForAnybody => true,
+            Policy::TakesReadingForDiscoveringAName => self.read_content,
+            _ => self.discover && self.covers.is_none(),
+        };
+        if may {
             self.inner.read_name(name)
         } else {
             Err(FileNameReadError::Denied)
@@ -432,6 +444,7 @@ fn the_cases_an_aperture_without_a_policy_skips_are_named() {
             "a_caller_that_may_only_discover_is_told_what_is_there_and_no_content",
             "a_caller_that_may_only_read_content_is_told_of_no_absence",
             "a_caller_that_may_discover_and_read_is_told_both",
+            "a_name_read_without_the_authority_to_discover_gets_one_denial",
         ])
     );
     assert_eq!(
@@ -441,6 +454,7 @@ fn the_cases_an_aperture_without_a_policy_skips_are_named() {
             "a_caller_that_may_only_discover_is_told_what_is_there_and_no_content",
             "a_caller_that_may_only_read_content_is_told_of_no_absence",
             "a_caller_that_may_discover_and_read_is_told_both",
+            "a_name_read_without_the_authority_to_discover_gets_one_denial",
             "a_proposal_without_authority_gets_one_denial_whatever_it_names",
             "a_denied_proposal_takes_no_operation_id",
             "a_denied_proposal_moves_no_window_and_forgets_nothing",

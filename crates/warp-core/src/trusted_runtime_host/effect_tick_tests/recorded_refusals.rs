@@ -1284,29 +1284,35 @@ fn a_violated_effect_beside_a_pending_peer_reopens_as_it_was_decided() {
         }),
         ("read", |rig| read_expecting(&rig.host, rig.head, b"hello")),
     ];
-    let violated = effect_pass_arms()
+    let violations = effect_pass_arms()
         .into_iter()
-        .find(|arm| matches!(arm, EffectArm::Violated(_)))
-        .expect("a violated arm");
+        .filter(|arm| matches!(arm, EffectArm::Violated(_)))
+        .collect::<Vec<_>>();
+    assert_eq!(violations.len(), 3, "each kind of violation");
     let mut failures = Failures::default();
-    for (name, peer) in peers {
-        let dir = wal_dir();
-        let mut rig = Rig::new(dir.path(), descending());
-        let effect = rig.effect();
-        inject_effect_arm_for_test(invocation_id(&effect), Some(violated.clone()));
-        let peer = peer(&rig);
-        let head = rig.head;
-        let ids = [effect, peer].map(|bytes| durable(&mut rig.host, head, bytes));
-        rig.host.tick_once().expect("the Tick runs");
-        assert!(matches!(
-            rig.outcome(&ids[0]),
-            EchoOperationActionOutcomeV1::Effect(result) if *result.arm() == violated
-        ));
-        let live = report(&rig.host, head, &ids);
-        assert_eq!(live.outcomes[1], None, "the {name} is still pending");
-        assert_eq!(live.attempts, 1, "the abort is recorded");
-        drop(rig);
-        failures.note(name, reopened_as(dir.path(), descending(), &live, &ids));
+    for violated in &violations {
+        for (name, peer) in &peers {
+            let dir = wal_dir();
+            let mut rig = Rig::new(dir.path(), descending());
+            let effect = rig.effect();
+            inject_effect_arm_for_test(invocation_id(&effect), Some(violated.clone()));
+            let peer = peer(&rig);
+            let head = rig.head;
+            let ids = [effect, peer].map(|bytes| durable(&mut rig.host, head, bytes));
+            rig.host.tick_once().expect("the Tick runs");
+            assert!(matches!(
+                rig.outcome(&ids[0]),
+                EchoOperationActionOutcomeV1::Effect(result) if result.arm() == violated
+            ));
+            let live = report(&rig.host, head, &ids);
+            assert_eq!(live.outcomes[1], None, "the {name} is still pending");
+            assert_eq!(live.attempts, 1, "the abort is recorded");
+            drop(rig);
+            failures.note(
+                format!("{violated:?} beside a {name}"),
+                reopened_as(dir.path(), descending(), &live, &ids),
+            );
+        }
     }
     failures.none();
 }

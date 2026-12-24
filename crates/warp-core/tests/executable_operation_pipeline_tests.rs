@@ -21,18 +21,18 @@ use warp_core::causal_wal::{FilesystemWalFaultPlan, FilesystemWalFaultTarget, Wa
 #[cfg(feature = "host_test")]
 use warp_core::EchoOperationCommitErrorV1;
 use warp_core::{
-    make_head_id, make_node_id, make_type_id, make_warp_id, AtomPayload, AttachmentValue,
-    EchoOperationActionOutcomeV1, EchoOperationAdmissionErrorKind, EchoOperationAdmissionPolicy,
-    EchoOperationAnchoredNodeOccupancyV1, EchoOperationApplicationBasisV1,
-    EchoOperationArtifactErrorKindV1, EchoOperationBudgetV1, EchoOperationInvocation,
-    EchoOperationInvocationAdmissionErrorKind, EchoOperationInvocationAdmissionPolicy,
-    EchoOperationObstructionKindV1, EchoOperationPreparationV1, EchoOperationProgram,
-    EchoOperationSemanticClosure, EchoOperationTerminalPostureV1, EngineBuilder,
-    ExecutableOperationPackage, GraphStore, HeadEligibility, InboxPolicy, IngressTarget,
-    InstalledEchoOperation, NodeKey, NodeRecord, PlaybackMode, RuntimeError,
-    RuntimeWalActivationGap, SchedulerKind, TrustedRuntimeHost, TrustedRuntimeHostError,
-    TrustedRuntimeWalConfig, TrustedRuntimeWalError, WorldlineId, WorldlineRuntime, WorldlineState,
-    WriterHead, WriterHeadKey, ACTION_BATCH_CANDIDATE_LIMIT_V1,
+    make_head_id, make_node_id, make_type_id, make_warp_id, AdmittedExecutableOperationPackage,
+    AtomPayload, AttachmentValue, EchoOperationActionOutcomeV1, EchoOperationAdmissionErrorKind,
+    EchoOperationAdmissionPolicy, EchoOperationAnchoredNodeOccupancyV1,
+    EchoOperationApplicationBasisV1, EchoOperationArtifactErrorKindV1, EchoOperationBudgetV1,
+    EchoOperationInvocation, EchoOperationInvocationAdmissionErrorKind,
+    EchoOperationInvocationAdmissionPolicy, EchoOperationObstructionKindV1,
+    EchoOperationPreparationV1, EchoOperationProgram, EchoOperationSemanticClosure,
+    EchoOperationTerminalPostureV1, EngineBuilder, ExecutableOperationPackage, GraphStore,
+    HeadEligibility, InboxPolicy, IngressTarget, InstalledEchoOperation, NodeKey, NodeRecord,
+    PlaybackMode, RuntimeError, RuntimeWalActivationGap, SchedulerKind, TrustedRuntimeHost,
+    TrustedRuntimeHostError, TrustedRuntimeWalConfig, TrustedRuntimeWalError, WorldlineId,
+    WorldlineRuntime, WorldlineState, WriterHead, WriterHeadKey, ACTION_BATCH_CANDIDATE_LIMIT_V1,
 };
 
 const OPERATION_COORDINATE: &str = "echo.fixture.SetAnchoredAtom.v1";
@@ -62,6 +62,26 @@ impl TempWalDir {
 
     fn path(&self) -> &Path {
         &self.0
+    }
+
+    /// Runs `act` while nobody can read the log's segment. It can be written.
+    #[cfg(all(unix, feature = "host_test"))]
+    fn while_unreadable<T>(&self, act: impl FnOnce() -> T) -> T {
+        use std::os::unix::fs::PermissionsExt;
+        let segment =
+            warp_core::causal_wal::canonical_segment_path(self.path(), WalSegmentId::from_raw(1));
+        let set_mode = |mode| {
+            fs::set_permissions(&segment, fs::Permissions::from_mode(mode))
+                .expect("the mode is set");
+        };
+        set_mode(0o200);
+        assert!(
+            fs::read(&segment).is_err(),
+            "this test needs a user whom file modes bind"
+        );
+        let result = act();
+        set_mode(0o600);
+        result
     }
 
     /// Copies this WAL directory into the fresh directory `snapshot`, file
@@ -555,6 +575,20 @@ fn install_fixture_operation_at(
     host: &mut TrustedRuntimeHost,
     operation_coordinate: &str,
 ) -> InstalledEchoOperation {
+    let admitted = admit_fixture_operation_at(host, operation_coordinate);
+    host.install_admitted_echo_operation_package(admitted)
+        .expect("the admitted fixture package installs")
+}
+
+#[cfg(feature = "host_test")]
+fn admit_fixture_operation(host: &TrustedRuntimeHost) -> AdmittedExecutableOperationPackage {
+    admit_fixture_operation_at(host, OPERATION_COORDINATE)
+}
+
+fn admit_fixture_operation_at(
+    host: &TrustedRuntimeHost,
+    operation_coordinate: &str,
+) -> AdmittedExecutableOperationPackage {
     let package_bytes = operation_package_at(
         operation_coordinate,
         make_type_id("operation-fixture-node"),
@@ -563,19 +597,16 @@ fn install_fixture_operation_at(
     .to_canonical_bytes()
     .expect("fixture package encodes");
     let package_id = warp_core::echo_operation_package_id_v1(&package_bytes);
-    let admitted = host
-        .admit_echo_operation_package(
-            &EchoOperationAdmissionPolicy::exact(
-                package_id.as_hash(),
-                operation_coordinate,
-                digest("fixture-authority-profile"),
-                EchoOperationBudgetV1::new(16, 4_096, 4_096),
-            ),
-            package_bytes,
-        )
-        .expect("the exact fixture package is admitted");
-    host.install_admitted_echo_operation_package(admitted)
-        .expect("the admitted fixture package installs")
+    host.admit_echo_operation_package(
+        &EchoOperationAdmissionPolicy::exact(
+            package_id.as_hash(),
+            operation_coordinate,
+            digest("fixture-authority-profile"),
+            EchoOperationBudgetV1::new(16, 4_096, 4_096),
+        ),
+        package_bytes,
+    )
+    .expect("the exact fixture package is admitted")
 }
 
 fn install_fixture_creation_operation(host: &mut TrustedRuntimeHost) -> InstalledEchoOperation {
@@ -9416,6 +9447,10 @@ mod committed_decision_coordinate;
 #[cfg(feature = "host_test")]
 #[path = "executable_operation_pipeline/silent_scheduler.rs"]
 mod silent_scheduler;
+
+#[cfg(feature = "host_test")]
+#[path = "executable_operation_pipeline/unfinished_pieces.rs"]
+mod unfinished_pieces;
 
 /// An occurrence does not exempt an Action from being one canonical
 /// invocation. Both ways to wrap one refuse the same bytes the same way.

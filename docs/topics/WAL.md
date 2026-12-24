@@ -67,8 +67,8 @@ back the in-memory intake mutation before returning the error.
 
 A commit record can reach the log and then fail its storage sync. The record
 is readable and is not durable, and a readable record is not a durable one.
-When that happens for any transaction, whether a submission, a scheduler tick,
-a causal anchor, an operation installation or an operation tick, Echo takes
+When that happens for a submission, a scheduler tick, an attempt, an admission
+refusal, a causal anchor, an operation installation or an operation tick, Echo takes
 back the in-memory effect, acknowledges nothing, and refuses further WAL work
 with `StorageFailed` until the host reopens the WAL. It does not re-read the
 log to see whether the record is there. A host that reopens the log syncs it
@@ -77,6 +77,16 @@ first, so a record that did reach storage recovers then.
 An error that arrives after a commit record was written and synced is a
 different case: the record is durable, so the host re-reads the log and
 acknowledges what it finds.
+
+If the log cannot be read then, nobody knows whether the record is there. The inability to establish a fact is not evidence of its absence. So Echo takes back the in-memory effect, returns the error of the write, and refuses further WAL work with `StorageFailed` as after a failed sync. This holds after a failed write of each of the seven kinds above. After a failed attempt or refusal, a later pass can return `StorageFailed` as the text of an `OperationContext` error. A host has to be opened again after such an error, also when the log can be read a moment later.
+
+**A log that lacks its known end was not read.** A host knows the last commit that it found when it opened the log, appended, or read again after a failed write. It also knows that its segment was there. A log without that commit or without that segment was moved, cut or replaced. It is not an empty log, and it does not show that a record is missing. The host treats it as one it cannot read, also when it is complete again a moment later.
+
+**This is noticed only when the host reads the log, and an append does not read it.** If somebody puts an older copy of the segment under a running host and no write fails, the host appends to that copy. The next submission is acknowledged. But the copy lacks what came before that submission, so the next host refuses the log with `LsnContinuityMismatch`, and nothing in it can be used. Nothing may replace or restore the files of a log while a host has it open.
+
+Other writes do not ask the log afterwards: the grant of a bounded read, an observation and the fork of a strand. A change to a host session asks, and reports `MayBeRecorded` if it gets no answer. An unreadable log does not fail the storage after one of these. But the host appends nothing more until it has read the log again. If the sync of such a write failed, that is a storage failure like any other.
+
+After a storage failure the application does not get an answer that the log may contradict. Every new submission is refused, also one without an acknowledgement, because the log can hold another one of the same occurrence. A repeat of a submission that was durable before the failure still gets its acknowledgement from `submit_intent_with_runtime_wal_ack`. `observe_intent_outcome` answers `Obstructed` by a runtime fault where it would say `Unknown` or `Pending`, and an observation of the latest state is `ObservationUnavailable`. The lookups on the runtime and on the host itself, such as `WorldlineRuntime::occurrence_submission`, still show what is in memory. They do not know the state of the log.
 
 Third, tick receipts are published only after scheduler-tick WAL evidence is
 committed. Recovery can rebuild both the submission posture and the receipt
@@ -511,7 +521,26 @@ A record on disk is a magic, a kind, a length, a payload and a BLAKE3 digest. Th
 
 What is left is a torn tail: the last segment ends inside its last record, and nothing above contradicts a write that stopped there. Frames without a commit at the very end belong to the tail too. Writable recovery removes the tail. Read-only recovery reports it. Not everything in an incomplete record is checked. Its payload is not compared with the payload digest in the header, and a part of the record digest is not compared with anything. Damage in those bytes changes no decision, because the record is incomplete with or without it, and it is kept as it was found.
 
-**The removed bytes are kept.** Before a segment is cut, the bytes that will go are written to the directory `removed` beside `segments`. The file `segment-<id>-at-<offset>-<BLAKE3 of the bytes>.bin` holds them unchanged. It is synced, then gets its name, then the directory is synced. Only then is the segment replaced. A stop at any step leaves the bytes in the segment or in that file, and the next recovery finishes the work. A second torn tail gets a file of its own. If the bytes cannot be kept, recovery fails and cuts nothing. Recovery never reads that directory and never deletes from it, so whoever runs the host decides when a file can go.
+**The removed bytes are kept.** Before a segment is cut, the bytes that will go are written to the directory `removed` beside `segments`. The file `segment-<id>-at-<offset>-<BLAKE3 of the bytes>.bin` holds them unchanged. It is synced, then gets its name, then the directory is synced. Only then is the segment replaced. A stop at any step leaves the bytes in the segment or in that file, and the next recovery finishes the work. A second torn tail gets a file of its own. If the bytes cannot be kept, recovery fails and cuts nothing.
+
+**`log/removed/` is part of the recovery state of this log.** It is not a diagnostic copy. An operation can have been decided and acknowledged before its commit was lost, and then a file there can be the only trace of it. Recovery never deletes from the directory, and nobody else should while the log is in use. Back it up and move it with the segments.
+
+What a deleted file takes with it depends on what was cut:
+
+- **A piece of a submission** can be the only record of the request, its submission ID and its occurrence key. Without the file nothing in the log names the operation. It looks new, and nobody can notice that a file is missing.
+- **A piece of a decision**, a Tick, an attempt or a refusal, belongs to a submission that is still in the log. Without the file that submission looks as if no decision was ever begun.
+- **A piece that names no operation** is the only sign that something was cut off there.
+
+This log has no record outside those files of what they name. That is a limit of its format, accepted for it by its owner. In a later format the identity of an unresolved operation has to survive without the raw bytes.
+
+**What a host reports.** `TrustedRuntimeWal::unfinished_work` reads the directory and the log when it is called. So every opening reports the pieces of all earlier ones, and a running host reports what it cut off after a failed write. The answer is a `StorageObservation`. `Present` holds the report. `Absent` means that the log and the directory were read and hold nothing of the kind, which a deleted file does not contradict. `Indeterminate` means that they could not be read or understood, that the log lacks its known end, or that storage failed before. It is not an absence.
+
+- **Each piece** has the segment and offset its bytes were cut from, the kinds of its whole records, the kind of the transaction if its first record shows it, and the submissions and occurrence keys they name. A record that was cut names nothing. So a piece that ends inside its first record is reported with no name, and that does not show that no operation was cut off.
+- **A piece whose content is not established** is in the report with its place, and names nothing. Its content is `Indeterminate`, with the reason: `NotRead` if the file could not be read, and `NotUnderstood` if its bytes do not have the digest in its name or cannot be decoded. It is `Absent` only if the file was gone when it was read after its name had been listed, and then nobody knows what it named.
+- **A file without the name of a piece** changes nothing and is listed on its own. A scratch file that a stop left is one of these, because the segment still held its bytes.
+- **A refusal that may have replaced another outcome** is marked, with the two writer epochs and the admission policy. It was made for the request's grant, by a later opening than the one that accepted the submission. The first opening can have decided otherwise and lost that decision. The refusal is evidence and stays in the log.
+
+The report decides nothing. An operation that only a piece names is still taken for a new one, and a submission whose decision is only in a piece is decided again. Holding such work back is [issue #1837](https://github.com/flyingrobots/echo/issues/1837), and the operation that is sent again is [issue #1845](https://github.com/flyingrobots/echo/issues/1845).
 
 **What the segments cannot show.** A log cut inside its last record looks like a write that never finished. A log cut exactly between two records looks like a log that ended there. Either can have lost history that was acknowledged, and recovery opens both. In the first case the rest of the record is in `removed`. A last segment that is gone altogether is not noticed either. Nor is an earlier segment that was cut between two transactions, when the last one is empty or ends before the LSN of its first record. Nor is a lost commit, when all that follows it is the start of a record, a frame or another commit, that ends before its transaction ID. If bytes are missing from the middle of a frame that reaches over the end of the file, its commit is found only if the frame is the last of its transaction and still has its checksum. In the other cases the records behind the gap look like the rest of the payload and go to `removed` with it. Detecting these losses needs evidence outside the lost bytes, which is [issue #1789](https://github.com/flyingrobots/echo/issues/1789). A settlement that is missing after storage was damaged does not show that its operation was never decided.
 
@@ -521,7 +550,7 @@ A store appends only to the last segment of a log and refuses the writer lease f
 
 ## Evidence
 
-Damage, torn writes and kept bytes are witnessed in `crates/warp-core/src/causal_wal_tests/damaged_log_tests.rs`. The log in which a damaged length first lost history is the fixture `crates/warp-core/tests/fixtures/causal-wal/three-saves.ecwal`.
+Damage, torn writes, kept bytes and what a piece names are witnessed in `crates/warp-core/src/causal_wal_tests/damaged_log_tests.rs`. The report of a running host and of the next ones, and the log that cannot be read after a failed write, are with the runtime witnesses below. The report on a Tick, an attempt and a refusal, and the marked refusals, are in `crates/warp-core/tests/executable_operation_pipeline/unfinished_pieces.rs`. The log in which a damaged length first lost history is the fixture `crates/warp-core/tests/fixtures/causal-wal/three-saves.ecwal`.
 
 The runtime ACK and recovery witnesses live in
 `crates/warp-core/tests/trusted_runtime_host_loop_tests.rs`.

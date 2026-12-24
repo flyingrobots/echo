@@ -977,7 +977,7 @@ fn current_basis(
 /// Installs the bounded-read admission policy and grant only, with no
 /// package, so an invocation naming the retained package is refused
 /// `OperationUnavailable` (tag 10 code 2).
-fn install_admission_only(owner: &mut TrustedRuntimeHost) {
+pub(super) fn install_admission_only(owner: &mut TrustedRuntimeHost) {
     let grant = grant();
     owner
         .install_bounded_read_admission_v1(
@@ -1078,7 +1078,7 @@ fn submit_action(
 }
 
 /// A fresh host on `alpha` writing to the WAL at `dir`.
-fn reopen(dir: &std::path::Path) -> (TrustedRuntimeHost, WriterHeadKey) {
+pub(super) fn reopen(dir: &std::path::Path) -> (TrustedRuntimeHost, WriterHeadKey) {
     let (mut owner, head_key) = bare_host(b"alpha");
     owner
         .enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(dir))
@@ -1089,7 +1089,7 @@ fn reopen(dir: &std::path::Path) -> (TrustedRuntimeHost, WriterHeadKey) {
 /// A host on a filesystem WAL with the admission policy and no package,
 /// holding one durably accepted read of `alpha` that admission will refuse
 /// `OperationUnavailable`.
-fn refusable_read(dir: &std::path::Path) -> (TrustedRuntimeHost, [u8; 32]) {
+pub(super) fn refusable_read(dir: &std::path::Path) -> (TrustedRuntimeHost, [u8; 32]) {
     let (mut owner, head_key) = reopen(dir);
     install_admission_only(&mut owner);
     let invocation = read_invocation(&owner, head_key, b"alpha");

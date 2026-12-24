@@ -5,7 +5,7 @@
 
 **Status:** Current boundary and accepted contract. The contract in [The accepted contract](#the-accepted-contract) is decided and implemented in part; [What exists today](#what-exists-today) says which part.
 **Depends on:** [WARP optics](WarpOptics.md) for what a reading is, and [Obstructions](Obstructions.md) for what a typed refusal is.
-**Related:** [Runtime constellation](RuntimeConstellation.md) owns the ownership map this page's boundary sits in, and the condition that retires the WARP DRIVE scaffold. [How the file-aperture contract names files](../architecture/file-names.md) is the accepted design for names. It is not implemented, and nothing on this page describes it as current.
+**Related:** [Runtime constellation](RuntimeConstellation.md) owns the ownership map this page's boundary sits in, and the condition that retires the WARP DRIVE scaffold. [How the file-aperture contract names files](../architecture/file-names.md) is the accepted design for names. The contract and its reference read names. Nothing changes one yet, and the runtime binding has none.
 
 A file aperture lets a host that works in files read content Echo holds as causal history, and propose changes to it. The host sees files, bytes and saves. Echo sees sites, readings and admitted operations. This page records how one becomes the other.
 
@@ -273,6 +273,7 @@ Each normative rule above is to have an executable assertion. Shared behavioral 
 - a proposal carries a `FileOperationId` and an acknowledgement, and the reference keeps the rules under [Identity and retries](#identity-and-retries) and [Forgotten decisions](#forgotten-decisions). It has no storage, so it recovers no decision it has forgotten;
 - a proposal carries a `FileContractVersion` and a `FileCapabilityRef`, as [Requests and receipts](#requests-and-receipts) requires. The reference supports version 3 and no other, so every operation it remembers is in that version and no test can show a remembered ID refused for its version. It enforces the capability on proposals when it is bound to one. Otherwise a request under any capability is decided on its basis alone;
 - a `FileContentIntentReceipt` accounts for every field [Requests and receipts](#requests-and-receipts) names. The reference has no runtime, so its receipts mark every runtime identifier and the evidence reference unavailable, with that reason. A refusal on a stale basis names the revision that basis was read at. For an unknown basis and an unresolved site there is none to name, and the receipt says so.
+- the reference reads a name, when it was made with names: `FileAperture::read_name` answers with a file, a group or nothing, and a basis. An aperture without names answers `WithoutNames`, and so does the runtime binding always. No request changes a name yet. The design is [How the file-aperture contract names files](../architecture/file-names.md), and the crate's [Names](../../crates/echo-file-aperture/README.md#names) describes the types.
 
 `crates/echo-file-aperture-runtime` is the start of the Echo-owned binding. It creates an aperture in a directory, opens it again with everything it accepted, and has the runtime decide each proposal. It denies a proposal without authority before it is an operation, and it submits an operation for an unbound site or on an unknown token too, so Echo's log holds every refusal of an operation. An operation the log holds is answered from it, also when its site is no longer bound. Its sessions are recorded in Echo's log with the authority each belongs to ([Host sessions](WAL.md#host-sessions)), so an open session, and what was decided in it, are there after a restart. It implements the contract's trait and passes the shared cases, except the four about authority to read: it reads without authority, flyingrobots/echo#1798. [Its README](../../crates/echo-file-aperture-runtime/README.md#what-is-missing) lists what is missing, and flyingrobots/echo#1752 tracks it.
 
@@ -292,6 +293,7 @@ The test binding does not know sessions. It issues none, holds no window and rea
 - Contract types and reference: `crates/echo-file-aperture/src/lib.rs`
 - The trait and the shared cases: `crates/echo-file-aperture/src/aperture.rs` and `crates/echo-file-aperture/src/conformance.rs`
 - The answers to a read: `crates/echo-file-aperture/src/read.rs`
+- Names: `crates/echo-file-aperture/src/name.rs` and `crates/echo-file-aperture/tests/name_tests.rs`
 - Reference behavior: `cargo test -p echo-file-aperture`
 - The Echo-owned binding, as far as it is, with the shared cases: `cargo test -p echo-file-aperture-runtime`
 - Test binding, conformance and characterization: `cargo test --manifest-path tests/file-aperture-host-consumer/Cargo.toml --locked`

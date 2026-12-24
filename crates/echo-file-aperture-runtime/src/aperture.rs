@@ -12,10 +12,11 @@ use echo_file_aperture::{
     CausalSiteId, FileAperture, FileApertureError, FileApertureIncarnation, FileBasisToken,
     FileBindingFailure, FileCapabilityRef, FileCommitId, FileContentDecision, FileContentDigest,
     FileContentIntentReceipt, FileContentProjection, FileContentProposal, FileContractVersion,
-    FileDiscoveryError, FileEvidence, FileEvidenceGap, FileEvidenceRef, FileObstructionReason,
-    FileOperationId, FileOpticAperture, FileOpticLaw, FileProposalError, FileReadError,
-    FileReadingKey, FileRuntimeEvidence, FileSessionError, FileSessionId, FileSessionLimits,
-    FileSettlementTick, FileSiteId, FileSiteIdentityPosture, FileStateRoot, FileSubmissionId,
+    FileDiscoveryError, FileEvidence, FileEvidenceGap, FileEvidenceRef, FileName,
+    FileNameReadError, FileNameReading, FileObstructionReason, FileOperationId, FileOpticAperture,
+    FileOpticLaw, FileProposalError, FileReadError, FileReadingKey, FileRuntimeEvidence,
+    FileSessionError, FileSessionId, FileSessionLimits, FileSettlementTick, FileSiteId,
+    FileSiteIdentityPosture, FileStateRoot, FileSubmissionId,
 };
 use warp_core::{EchoOperationEvaluationBasisV1, Hash};
 
@@ -664,6 +665,11 @@ impl FileAperture for RuntimeFileAperture {
 
     fn projection(&mut self, site_id: FileSiteId) -> Result<FileContentProjection, FileReadError> {
         Self::projection(self, site_id)
+    }
+
+    /// A genesis cannot state names yet, so no aperture here has any.
+    fn read_name(&mut self, _: &FileName) -> Result<FileNameReading, FileNameReadError> {
+        Err(FileNameReadError::WithoutNames)
     }
 
     fn propose_content(

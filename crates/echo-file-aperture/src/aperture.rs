@@ -4,8 +4,8 @@
 
 use crate::{
     CausalSiteId, FileContentIntentReceipt, FileContentProjection, FileContentProposal,
-    FileDiscoveryError, FileProposalError, FileReadError, FileSessionError, FileSessionId,
-    FileSiteId, InMemoryFileAperture,
+    FileDiscoveryError, FileName, FileNameReadError, FileNameReading, FileProposalError,
+    FileReadError, FileSessionError, FileSessionId, FileSiteId, InMemoryFileAperture,
 };
 
 /// An implementation of the file-aperture contract.
@@ -79,6 +79,24 @@ pub trait FileAperture {
     /// one that is not. No basis token is issued with any error.
     fn projection(&mut self, site_id: FileSiteId) -> Result<FileContentProjection, FileReadError>;
 
+    /// Reads what `name` leads to, and issues the basis token of that reading.
+    ///
+    /// That it leads to nothing is an answer like the others, with a basis. The
+    /// answer does not say whether the name was ever used. Reading a name makes
+    /// none, and gives no file one.
+    ///
+    /// An aperture that enforces a policy asks for the authority to discover the
+    /// name before it looks at the name, its group or whether it has names. The
+    /// authority to read content is not enough.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FileNameReadError`] when there is no reading for the caller.
+    /// [`FileNameReadError::Denied`] is the same whatever the name leads to. An
+    /// aperture without names answers every caller that may discover the name
+    /// with [`FileNameReadError::WithoutNames`].
+    fn read_name(&mut self, name: &FileName) -> Result<FileNameReading, FileNameReadError>;
+
     /// Decides desired content against the basis its writer read. The refusal
     /// of an operation is a decision and arrives in the receipt.
     ///
@@ -122,6 +140,10 @@ impl FileAperture for InMemoryFileAperture {
     fn projection(&mut self, site_id: FileSiteId) -> Result<FileContentProjection, FileReadError> {
         self.issue_reading(site_id)
             .map_err(FileReadError::Unresolved)
+    }
+
+    fn read_name(&mut self, name: &FileName) -> Result<FileNameReading, FileNameReadError> {
+        Self::read_name(self, name)
     }
 
     fn propose_content(

@@ -676,6 +676,9 @@ The contract:
 1. The unit is per head. The contract claims no atomicity across heads, in process or durably. Today's in-process behaviour, which undoes every head in the pass on an error inside one head's attempt, is permitted and is not a claim.
 2. A per-head contract promises neither independent progress of heads nor that another head cannot change the parent of a head that shares its worldline. A unit's parent is the worldline's state when that head's turn in the pass begins.
 3. A pass that would write more than one `SchedulerTick` transaction to a filesystem WAL keeps failing with `FilesystemAtomicBatchUnsupported` before any Tick transaction write. Cross-head atomicity needs its own decision and a commit protocol that does not exist (flyingrobots/echo#819).
+
+    _Decision 3 of [Scheduler time and causal time, section 13](scheduler-and-causal-time.md#13-the-owners-decisions), made by the owner on 2026-12-23, supersedes this item for WAL v2, and the sentence of item 1 on durable atomicity: all consequential results of a round are published in one transaction, for every head, or not at all. That is the decision that this item asks for. Not implemented: until [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831) is merged, a filesystem WAL refuses such a pass as described here._
+
 4. The contract governs only the Action batch sink of the [Route census](#route-census). The native commit, the direct operation seam and strand settlement are outside it. When a pass also commits native work on another head, that commit is a separate unit, and this contract says nothing about its atomicity or durability.
 
 ### Order and commit point
@@ -694,6 +697,9 @@ For one unit on a host with a filesystem WAL, the steps run in this order. The n
 Rules for this order:
 
 - The sync of the unit's commit marker is the event that makes the unit durable. It is not an outcome on which the live host and a reopened host always agree. The sync can happen in the live host at step 7, or later, when a host that reopens the log takes the writer lease and syncs the complete records it finds (`trusted_runtime_host.rs:2710`, `causal_wal.rs:6099-6103`; row U of Table 17a).
+
+    _Decision 3 of [Scheduler time and causal time, section 13](scheduler-and-causal-time.md#13-the-owners-decisions) supersedes “the unit's commit marker” for WAL v2: the units of a round share one transaction, and its marker makes all of them durable. Not implemented: the code changes with [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831)._
+
 - Before the marker is synced, the unit is not durable, even though steps 4 and 5 have changed the live state and provenance. The live host learns of a sync at step 7 from an `Ok` return from the store, or after a store error from reconciliation (row R). In row R, `tick_once` returns `Ok` although the store returned an error; the store's result and `tick_once`'s result are different layers.
 - An error that the host catches in steps 1 and 6 restores the host: on an admission-staging error the host rolls back the staging and the admitted-Action map (`trusted_runtime_host.rs:2145-2151`); on a step 6 error it calls `undo_host_tick_v1` and restores the admitted-Action map (`:2174-2180`, `:2205-2211`, `:2239-2245`). An error returned by the coordinator in steps 2 to 5 is different: `tick_once` returns it by `?` (`trusted_runtime_host.rs:2153-2160`) without rolling back the host's admission staging or restoring its admitted-Action map, whichever coordinator path produced it. On a refusal before the checkpoint the coordinator changed nothing; on an error inside a checkpointed head attempt it restored its runtime and provenance (`coordinator.rs:6054-6068`). The host's state after either path is not traced (row V). A panic inside a head attempt is not a returned error: the coordinator restores, records a runtime fault and resumes the panic (`:6070-6076`). _Implemented after `19e34593` (flyingrobots/echo#1072): `TrustedRuntimeHost::tick_once` now rolls back the admission staging and restores the admitted-Action map on this exit too, as on its other error exits. `coordinator_error_restores_host_admission_state` witnesses it for an error inside a checkpointed attempt, where the coordinator also quarantines the head. The refusals before the checkpoint take the same branch; no test exercises them. A panic is not a returned error and does not reach that branch, so the host's state after a panic is still not established._
 - No outcome of the unit is delivered at step 8 before step 7 succeeds or reconciliation finds the receipt.
@@ -3365,6 +3371,9 @@ _Table 64. The council's three rounds, archived with the council bundle of 2026-
 1. **Transaction.** A settlement unit that makes no application commit and has at least one recorded member is written as one `SchedulerTick` transaction. Its only frame is the record kind `ActionAttemptRecorded`, which takes the next free `WalRecordKind` code. The transaction has no `TickReceiptRecorded` and no `RuntimeStateDeltaRecorded`, and it advances a new affected frontier, `ActionAttemptIndex`.
     - The recovery reader dispatches on the first frame's kind.
     - Receipt and runtime-state frontier folds skip attempt transactions.
+
+    _Decision 3 of [Scheduler time and causal time, section 13](scheduler-and-causal-time.md#13-the-owners-decisions) supersedes this rule for WAL v2, except for the record kind and the frontier `ActionAttemptIndex`. The attempt record goes into the one transaction of its round, beside the other consequential results. So it is not the only frame, the transaction can hold a `TickReceiptRecorded` and a `RuntimeStateDeltaRecorded` of other units, the first frame's kind does not tell what the transaction holds, and folds cannot skip a transaction because it holds an attempt. How a reader tells the units apart is open. Not implemented: the code changes with [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831)._
+
 2. **Layout.**
 
     | Field                                   | Width                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -3400,6 +3409,9 @@ _Table 64. The council's three rounds, archived with the council bundle of 2026-
     - Across the log the pass global tick never decreases.
     - A gap is allowed: an unrecorded idle or void pass leaves one.
     - Recovery sets the recovered global tick to the maximum over commits and attempts. This removes the live-versus-reopened difference for recorded attempts only; the difference after unrecorded passes predates this ruling and is its own defect.
+
+    _The owner's decisions of 2026-12-23 in [Scheduler time and causal time, section 13](scheduler-and-causal-time.md#13-the-owners-decisions) supersede this rule in two steps, and neither is implemented. Decision 1: a pass that records nothing does not advance the tick, so it leaves no gap any more ([flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206)). Older logs have such gaps. Decision 2: with WAL v2 the record holds no global tick, in the layout of rule 2 and in the checks of rule 7 as well ([flyingrobots/echo#1830](https://github.com/flyingrobots/echo/issues/1830), [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831)). Until then the code follows this rule._
+
 7. **Recovery checks at the record's position.**
     - The parent and frontier tick equal the resolver's result there.
     - Every member's submission has a durable acceptance earlier in the log, and its retained envelope's ingress id equals the recorded one.
@@ -3410,6 +3422,9 @@ _Table 64. The council's three rounds, archived with the council bundle of 2026-
     - A filesystem WAL refuses, with `FilesystemAtomicBatchUnsupported` and before either write, a pass that would write more than one `SchedulerTick` transaction. A commit plus an attempt counts as two, even when the heads are independent.
     - An in-memory WAL writes them in head order and rewinds them all on a failure.
     - Delivery of terminal outcomes follows C004 for the host's mode. Pending arms are never delivered.
+
+    _Decision 3 of [Scheduler time and causal time, section 13](scheduler-and-causal-time.md#13-the-owners-decisions) supersedes the first item for WAL v2: the commits and attempts of a round are published in one transaction. Not implemented: until [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831) is merged, the code refuses as described here._
+
 10. **Idle detection.** `run_until_idle` is idle only when the pass made no step, changed no Action posture, and left no head with work pending in both inbox partitions. At `cb0ec8d5` it returned on an empty step list and an unchanged Action posture alone, so a void-only Action pass could end the loop while non-Action work waited for the next pass. The fix this ruling depends on is flyingrobots/echo#1204, commit `c7744ad8`; its witness is an all-void Action pass followed by eligible non-Action work, which commits before the loop stops.
 
 ### N2. The outcome encoding `EOACT004`
@@ -3572,6 +3587,8 @@ Pending evidence is the arm 128 or 129 of the abort record, atomic with the viol
         Replay never overrides an attested disposition. The trust boundary, in the owner's words: recovery re-derives the specified deterministic results and validates bindings and consistency, while certain historical scheduler and host facts remain trusted WAL attestations. An attestation is the writer's durable statement of a fact recovery cannot reconstruct; it is not independent proof of every historical scheduling decision.
 
     - **Residual.** Recovery does not recompute the admitted partition, so a writer defect that omits an admitted member from its attempt record is not detected. The consequence is safe in direction: the omitted submission has no terminal record, so it stays pending under rule 2's pending custody (a durable acceptance, no terminal outcome, its ticket re-anchored by re-admission), and a later Tick evaluates it. No outcome is falsified; it is only delayed.
+
+    _[WAL v2, decision 17](wal-v2-rfc.md#11-the-owners-decisions), of 2026-12-23 supersedes “a later Tick evaluates it” for a submission that a restarted host finds without a settlement: it is held as uncertain, unless it is established that it was never settled. In the live host nothing changes. The ruling names WAL v2, and is read as covering the log of today as well. Not implemented: the code of today changes with [flyingrobots/echo#1837](https://github.com/flyingrobots/echo/issues/1837)._
 
 2. **Activation custody** replaces the `TicketedIngress` and `PendingIngress` activation checks. Each ticketed or inboxed submission must show exactly one of:
     - receipt-bearing: a correlation, compared as today;

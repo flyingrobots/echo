@@ -5,7 +5,7 @@
 
 use super::damaged_log_tests::{contents, put_segment, save_in_epoch, segment_bytes, temp_wal_dir};
 use super::*;
-use crate::causal_wal::{canonical_segment_path, set_active_epoch_start_for_test};
+use crate::causal_wal::{canonical_segment_path, set_newest_epoch_start_for_test};
 
 const FIRST: WalSegmentId = WalSegmentId::from_raw(1);
 const SECOND: WalSegmentId = WalSegmentId::from_raw(2);
@@ -194,7 +194,7 @@ fn an_epoch_that_was_admitted_with_a_wrong_start_is_refused_behind_an_idle_one()
     let (mut store, epoch) = taken_over(&root, 6);
     save(&mut store, &epoch, 6, "after");
     drop(store);
-    must_ok(set_active_epoch_start_for_test(&root, lsn(9)));
+    must_ok(set_newest_epoch_start_for_test(&root, lsn(9)));
     assert_eq!(
         refusal(&root),
         WalStoreError::LogEndsBeforeEpochStart {
@@ -204,18 +204,28 @@ fn an_epoch_that_was_admitted_with_a_wrong_start_is_refused_behind_an_idle_one()
     );
 }
 
-/// The recorded end of the epoch before shows what the log has to hold. A
-/// wrong start behind it says nothing more, and the store opens.
+/// A recorded end, of the newest epoch or of the one before, shows what the log
+/// has to hold. A wrong start beside it says nothing more, and the store opens.
 #[test]
-fn a_wrong_start_behind_a_recorded_end_does_not_close_the_store() {
-    let root = temp_wal_dir("wrong-start");
-    two_epochs(&root);
-    must_ok(set_active_epoch_start_for_test(&root, lsn(9)));
-    let (mut store, epoch) = taken_over(&root, 6);
-    save(&mut store, &epoch, 6, "after");
-    drop(store);
-    let report = must_ok(recover_filesystem_store(&root));
-    assert_eq!(report.transactions.len(), 4);
+fn a_wrong_start_beside_a_recorded_end_does_not_close_the_store() {
+    for closed in [false, true] {
+        let root = temp_wal_dir(&format!("wrong-start-{closed}"));
+        two_epochs(&root);
+        let mut end = 6;
+        if closed {
+            let (mut store, epoch) = taken_over(&root, end);
+            save(&mut store, &epoch, end, "closed");
+            must_ok(store.close_epoch(epoch.epoch_id));
+            end += 2;
+        }
+        must_ok(set_newest_epoch_start_for_test(&root, lsn(end + 3)));
+        let (mut store, epoch) = taken_over(&root, end);
+        assert_eq!(epoch.started_at_lsn, lsn(end));
+        save(&mut store, &epoch, end, "after");
+        drop(store);
+        let report = must_ok(recover_filesystem_store(&root));
+        assert_eq!(report.last_committed_lsn(), Some(lsn(end + 1)));
+    }
 }
 
 #[test]

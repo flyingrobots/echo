@@ -9556,10 +9556,10 @@ fn write_writer_epoch_ledger_atomic(
     )
 }
 
-/// Gives the active epoch in the ledger of the log at `root` another start, as
+/// Gives the newest epoch in the ledger of the log at `root` another start, as
 /// a caller could before such a start was refused.
 #[cfg(test)]
-pub(crate) fn set_active_epoch_start_for_test(
+pub(crate) fn set_newest_epoch_start_for_test(
     root: &Path,
     started_at_lsn: Lsn,
 ) -> Result<(), WalStoreError> {
@@ -9569,6 +9569,7 @@ pub(crate) fn set_active_epoch_start_for_test(
     let epoch = ledger
         .active_epoch
         .as_mut()
+        .or_else(|| ledger.closed_epochs.last_mut())
         .ok_or(WalStoreError::NoActiveWriterEpoch)?;
     epoch.started_at_lsn = started_at_lsn;
     write_writer_epoch_ledger_atomic(

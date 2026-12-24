@@ -3,7 +3,7 @@
 
 # Lab for witnessed commitments and causal reconstruction
 
-This is proposal material for two RFCs: [Witnessed commitments](../witnessed-commitments-rfc.md) and [Causal reconstruction](../causal-reconstruction-rfc.md). No Echo code uses it, and it uses none of Echo's.
+This is material for two RFCs, whose direction the owner has adopted, in part as provisional: [Witnessed commitments](../witnessed-commitments-rfc.md) and [Causal reconstruction](../causal-reconstruction-rfc.md). No Echo code uses it, and it uses none of Echo's.
 
 Run it from the root of the repository with Python 3.12 to 3.14. It needs the package `cryptography` for its signatures. The versions and hashes are pinned.
 

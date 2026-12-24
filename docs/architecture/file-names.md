@@ -261,6 +261,8 @@ One operation is one runtime transaction, so its records become durable together
 
 P14 shows it for the prototype: an injected failure at each of the four frames of the Tick's transaction and before its commit record leaves nothing, and after one at or after the sync of that record the next open shows everything. In the last case the receipt is the same after recovery. A killed process and a torn write were not tried. The table says what happens today, and its second line is a known gap where the log holds a part of the decision: by the owner's rule of 2026-12-23 the outcome is then unknown, unless it is independently established. The binding decides the operation again ([its README](../../crates/echo-file-aperture-runtime/README.md#what-is-missing)).
 
+_The second row describes the code of today. The owner ruled on 2026-12-23 that an uncertain operation is never silently decided again, and that is read as covering a submission without a settlement in today's log. With [flyingrobots/echo#1837](https://github.com/flyingrobots/echo/issues/1837) and [flyingrobots/echo#1838](https://github.com/flyingrobots/echo/issues/1838), the open no longer decides it and its outcome is unknown. See [Forgotten decisions](../topics/FileAperture.md#forgotten-decisions)._
+
 ## What generic core needs
 
 **1. A fixed operation over one to three records.** A package fixes a list of slots. An invocation supplies the record keys, the expected states and the bytes. If every condition holds, every write is in one commit. Otherwise nothing is written.

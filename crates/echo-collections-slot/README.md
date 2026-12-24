@@ -12,6 +12,14 @@ The compiler has its own codec. This crate shares no code with it, so the two
 implementations check each other through Ambyte's golden vectors
 (`tests/fixtures/slot-artifact-vectors.txt`, copied byte-exactly).
 
+`SlotArtifact::encode_outcome(semantics_digest, &outcome)` is the one encoder:
+it writes an outcome artifact (admitted or refused) as canonical bytes that
+decode back to an equal outcome. It decodes the bytes before it returns them,
+so it refuses an outcome that the decoder would refuse or read back unequal,
+and a failure that is not a pair of the v1 failure table
+(`SLOT_FAILURE_TABLE`). Re-encoding Ambyte's golden
+outcome reproduces its bytes (echo#1676).
+
 `SlotArtifact::decode(bytes, max_bytes)` checks these in order:
 
 1. The byte limit, before anything is decoded.
@@ -20,11 +28,11 @@ implementations check each other through Ambyte's golden vectors
    then features.
 4. The closed record shapes.
 5. The cross-field rules that need no target state:
-   - support is sorted and unique, and is exactly what the requests or the
-     reading's focus observe (W2);
-   - mutations are the exclusive requests, in place order;
-   - every subject lies under the basis root;
-   - the declared limits hold.
+    - support is sorted and unique, and is exactly what the requests or the
+      reading's focus observe (W2);
+    - mutations are the exclusive requests, in place order;
+    - every subject lies under the basis root;
+    - the declared limits hold.
 
 It returns the decoded body and the artifact digest: SHA-256 over
 `["edict.digest/v1", "ambyte.collections.artifact/v1", artifact]`. Each
@@ -55,8 +63,9 @@ The verifier and the lowerer both call this judgment through their own
 `collections_slot` modules, so they reach the same verdict on the same bytes.
 
 Support evidence values need runtime state, so admission verifies them
-(flyingrobots/echo#1126). The judgment does not. Exposing the judgment
-through the component exports is publication, which belongs to
+(flyingrobots/echo#1126). The judgment does not. Both components run it at their
+request boundary on a slot judgment request (flyingrobots/echo#1455; see their
+READMEs). Publishing the capability in the provider package belongs to
 flyingrobots/echo#948.
 
 Run the tests with `cargo test -p echo-collections-slot`.

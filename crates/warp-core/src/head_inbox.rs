@@ -1234,8 +1234,8 @@ impl HeadInbox {
     /// commit or an attempt, so every participating head alternates categories
     /// over those passes even when several heads advance one shared worldline.
     /// Recovery does not depend on process-local state, since the log holds
-    /// every value of the coordinate. A turn that records nothing is followed
-    /// by [`Self::admit_outside_partition`]. When only one category is pending,
+    /// every value of the coordinate. After a pass that would
+    /// record nothing, [`Self::admit_outside_partition`] serves the others. When only one category is pending,
     /// it proceeds immediately. Existing per-Tick limits still bound the
     /// selected category, and [`Self::admit_after_void`] replaces its void
     /// members.
@@ -1269,9 +1269,9 @@ impl HeadInbox {
 
     /// Admits the work outside `partition_kind`, whatever the parity says.
     ///
-    /// A head takes this turn in the same pass when the turn of the partition
-    /// settled nothing, so that work which stays pending cannot keep the other
-    /// category waiting.
+    /// A head takes this turn when its turn of the partition settled nothing and
+    /// the whole pass has recorded nothing, so that work which stays pending
+    /// cannot keep the other category waiting.
     #[cfg(feature = "trusted_runtime")]
     pub(crate) fn admit_outside_partition(
         &mut self,

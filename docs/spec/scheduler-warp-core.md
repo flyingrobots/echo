@@ -99,13 +99,16 @@ _Decided by the owner on 2026-12-23. In force: the global tick does not advance 
 The scheduler partitions executable and legacy/native ingress deterministically
 so the two evaluator categories never share one candidate batch. When both are
 pending, exact parent global-Tick parity selects the category for every head.
-The global Tick advances once on each pass that records a commit or an attempt,
+The global Tick advances once on each pass that records a commit or an attempt
+(and, outside a pass, once for each settlement decision and each direct commit),
 so the choice alternates over those passes, and a pass that records nothing does
-not change it. A turn whose Actions are all void goes to the other category in
-the same pass. When only one category is pending, it proceeds immediately.
+not change it. If the whole pass has recorded nothing and the Actions of a head were
+all void, that head goes on in the same pass: first with the Actions behind the
+void ones, then with the other category. These turns end with the first one that records, so they add no record to
+a pass that has one. When only one category is pending, it proceeds immediately.
 Inside either category, ingress order is canonical. A void Action stays pending
-and does not use up the budget of its head: the next one is evaluated in its
-place, up to the candidate limit of one batch. Private bounded
+and does not use up the budget of its head: a later one is evaluated in its
+place, up to the candidate limit of one batch in a pass. Private bounded
 evaluation yields either a complete prepared candidate or a typed no-mutation
 obstruction. The scheduler reserves successful candidate footprints, constructs
 one composite consequence, and emits one Tick receipt entry per Action.

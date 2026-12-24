@@ -114,7 +114,7 @@ application architecture. Their migration and removal are tracked by
 
 > **Superseded in part (2026-12-23):** by [Scheduler time and causal time, section 13](../architecture/scheduler-and-causal-time.md#13-the-owners-decisions).
 >
-> - "The durable global coordinate advances once per scheduler pass": decision 1 there. It does not advance on a pass that records nothing, and a turn whose Actions are all void goes to the other category in the same pass. In force since [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206).
+> - "The durable global coordinate advances once per scheduler pass": decision 1 there. It does not advance on a pass that records nothing, and when a whole pass records nothing, a head whose Actions were all void takes a second turn with the other category. In force since [flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206).
 > - The choice by parity, and that a head serves one category in each pass: decision 3 there. With WAL v2 every round serves both, Actions first, with bounded work for each. Not implemented yet: the code changes with [flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831).
 > - The claim that the choice "remains stable across restart" was found to be wrong for passes that recorded nothing (section 2 there). It holds since flyingrobots/echo#1206, except for work that a restarted host has not staged again.
 >

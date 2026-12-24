@@ -307,6 +307,9 @@ pub fn lower(request: LoweringRequestV1) -> LoweringResultV1 {
     }
 
     let profile = validate_target_profile(&request.target_profile)?;
+    if collections_slot::is_requested(&request) {
+        return collections_slot::judge_request(&request, profile);
+    }
     if executable_operation::is_requested(&request) {
         return executable_operation::lower(&request, profile);
     }

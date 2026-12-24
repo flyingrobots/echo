@@ -57,8 +57,10 @@ struct Origin {
 /// holds, calls every other one unknown, and neither reads nor changes
 /// anything, until the host opens it again.
 ///
-/// Known gap: of a record that is only partly in the log, the next host learns
-/// nothing, and decides its operation as if it were new. The README says more.
+/// Known gap: the next host decides an operation whose outcome the log does
+/// not establish, which should stay unknown. That is so when a part of its
+/// submission or of its decision is in the log, and when the submission is
+/// whole and nothing of a decision is there. The README says more.
 pub struct RuntimeFileAperture {
     runtime: Runtime,
     genesis: FileGenesisId,
@@ -136,9 +138,10 @@ impl RuntimeFileAperture {
     ///
     /// A proposal the log holds without a decision is decided here, under
     /// `granted`, before anybody reads or proposes. So no later proposal
-    /// shares its Tick. Known gap: that is also done when the log had an
-    /// unfinished decision of it, which should leave its outcome unknown. Under another capability than the one it was made
-    /// with, it is denied, and stays denied.
+    /// shares its Tick. Under another capability than the one it was made
+    /// with, it is denied, and stays denied. That is a known gap, whether the
+    /// log had an unfinished decision of it or none: its outcome should be
+    /// unknown. flyingrobots/echo#1838 corrects it.
     ///
     /// `granted` and `limits` are not stored. The host names them each time.
     /// A session belongs to the authority it was opened under and waits for
@@ -438,8 +441,9 @@ impl RuntimeFileAperture {
             }
             // An earlier proposal can be in the log undecided. This one is not
             // submitted before that one is decided.
-            // The log was in order and did not hold this one, so nothing
-            // was sent for it before either.
+            // If that fails, this host has sent nothing for this one: its log
+            // was in order and did not hold it. An earlier host may have, and
+            // left an unfinished piece that nobody reports.
             self.runtime.settle_undecided().map_err(infrastructure)?;
             self.submit(proposal, occurrence).map_err(indeterminate)?
         };

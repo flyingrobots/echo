@@ -14,6 +14,11 @@
 //! the owner's rule. The tests named `known_defect_*` describe that behavior
 //! and are replaced when it is corrected. No other test decides an operation
 //! while such a piece is there.
+//!
+//! A cut exactly between the submission and its decision leaves no piece. The
+//! next host decides that operation too, and the tests here expect it. The
+//! owner's rule is read as covering that case as well, so
+//! flyingrobots/echo#1838 changes that expectation to `OutcomeUnknown`.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::print_stderr)]
 
 use std::cell::Cell;
@@ -214,6 +219,10 @@ fn ready(kind: Kind) -> Ready {
 
 /// Every host after this one gives `made` the same one decision, whether
 /// `files` hold it or not. They hold no unfinished piece.
+///
+/// `files` can hold the submission and nothing of a decision. This requires
+/// the decision there too, which is what happens today and not what should:
+/// flyingrobots/echo#1838 changes it to `OutcomeUnknown`.
 fn is_decided_once(files: &BTreeMap<PathBuf, Vec<u8>>, kind: Kind, was: &Ready) {
     let directory = directory_of(files);
     let mut other_input = was.made.clone();

@@ -73,7 +73,7 @@ After a close, an operation the log holds still gets its first receipt. One it d
 
 **A refusal is submitted too.** For a site that is not bound, or a token of no read of the site this aperture knows, there is no basis to submit. The request then states that there is none, and the runtime refuses it at admission. So the log holds the refusal with the refused bytes, at most `MAX_CONTENT_BYTES` of them, and the operation gets the same receipt after a restart. The worldline does not advance.
 
-When the Tick of an earlier proposal failed, or a host stopped before it, that proposal is in the log undecided. Opening the aperture decides it before anybody reads or proposes, so no other proposal shares its Tick.
+When the Tick of an earlier proposal failed, or a host stopped before it, that proposal is in the log undecided. Today opening the aperture decides it before anybody reads or proposes, so no other proposal shares its Tick. That is part of the known gap under [What is missing](#what-is-missing): its outcome should be unknown.
 
 | What the runtime did                                   | The answer                                                                                   |
 | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
@@ -101,9 +101,9 @@ A write to the log can fail so that nobody here knows whether the log has the re
 | `live_sessions`                          | `SessionsUnavailable`                                                                                  |
 | The content of a site                    | `StorageFailed`. The log can hold a later content than the one in memory                               |
 
-One call can also end in `InfrastructureFailure`: it was the first to notice, when it had to decide an earlier proposal, and nothing was sent for its own.
+There is one more answer in the code, and no ordinary path to it is known. A proposal that finds an earlier one undecided has that one decided first, and ends in `InfrastructureFailure` when that fails. This host then sent nothing for its own. But opening the aperture decides what waits, and after a failed proposal or Tick the aperture gives the answers above. So no earlier one is left undecided while the log works. A test gets there by submitting a proposal without its Tick.
 
-If the whole record survived, the next host gives the decision in it, or decides the operation when it opens. If nothing of the record survived, the caller sends the operation again, and it is decided then. If a part survived, the next host is wrong today: see the known gap under [What is missing](#what-is-missing). A token from before the restart is known once the site is read again. Confirming and closing again is safe. A session whose opening was not recorded is unconfirmed or was never issued.
+If the decision survived, the next host gives it. If nothing of the operation survived, the caller sends it again, and it is decided then. If anything else survived, the next host decides the operation too, and should not: see the known gap under [What is missing](#what-is-missing). A token from before the restart is known once the site is read again. Confirming and closing again is safe. A session whose opening was not recorded is unconfirmed or was never issued.
 
 A creation that fails before its last step leaves a directory that is `CreationUnfinished`. When only the last sync fails, the directory opens as a whole aperture. No save can be in it yet, so nothing is lost if a power loss makes it unfinished again.
 
@@ -113,6 +113,12 @@ The tasks are part of flyingrobots/echo#1752.
 
 - **Authority to read.** A read asks for none, flyingrobots/echo#1798. So any caller that holds the aperture can still learn from a read whether a site is bound. The four shared cases about it are skipped here, and `tests/conformance_tests.rs` names them.
 - **Ending a binding.** Nothing here ends one.
-- **Known gap: an unfinished piece of the log is ignored.** A crash or a failed write can leave a part of a record at the end of the log. Recovery moves it to `log/removed` and tells nobody what is in it. The owner's rule is that an operation found only there stays uncertain, so `OutcomeUnknown`, unless its settlement or the absence of one is independently established. This binding does otherwise in two cases. An operation in an unfinished submission is decided as a new one when it is sent again. An operation whose submission is whole and whose decision is an unfinished piece is decided again when the aperture opens, and under another grant it can be decided otherwise. The tests named `known_defect_*` in `src/aperture/failed_sync_tests.rs` show both. flyingrobots/echo#1837 makes recovery report such pieces and hold a submission back, flyingrobots/echo#1838 corrects the answers here, and flyingrobots/echo#1839 adds an explicit reconciliation.
+- **Known gap: an operation without an established outcome is decided.** The owner's rule is that such an operation stays uncertain, so `OutcomeUnknown`, unless its settlement or the absence of one is independently established. This binding does otherwise in three cases:
+    1. The submission is an unfinished piece at the end of the log. The operation is decided as a new one when it is sent again.
+    2. The submission is whole and its decision is an unfinished piece. The operation is decided again when the aperture opens.
+    3. The submission is whole and nothing of a decision is left. The operation is decided when the aperture opens. An ordinary crash between the two is enough. For a request without any trace of a settlement the owner named only the next version of the log. That the log of today follows the same rule is a reading of his ruling, see [Uncertainty is part of the causal state](../../docs/invariants/UNCERTAINTY-IS-CAUSAL-STATE.md#what-echo-does-today).
+
+    In the last two cases another grant can give another decision. Recovery moves an unfinished piece to `log/removed` and tells nobody what is in it. The tests named `known_defect_*` in `src/aperture/failed_sync_tests.rs` show the first two. Other tests expect the decision of the third, among them `opening_decides_what_was_accepted_before_anybody_reads`. flyingrobots/echo#1837 makes recovery report the pieces and hold a submission back, flyingrobots/echo#1838 corrects the answers here, and flyingrobots/echo#1839 adds an explicit reconciliation.
+
 - **A failed sync the next host cannot see.** After a failed sync some filesystems still show the bytes, and the next sync of the file succeeds without writing them. The next host can then decide on a record that a later power loss takes away. Echo's log has no answer to that yet. [The design of its next version](../../docs/architecture/wal-v2-rfc.md) covers it.
 - **Tokens grow.** Each read at a new coordinate keeps a token for as long as the aperture is open.

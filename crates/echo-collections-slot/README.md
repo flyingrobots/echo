@@ -12,6 +12,12 @@ The compiler has its own codec. This crate shares no code with it, so the two
 implementations check each other through Ambyte's golden vectors
 (`tests/fixtures/slot-artifact-vectors.txt`, copied byte-exactly).
 
+`SlotArtifact::encode_outcome(semantics_digest, &outcome)` is the one encoder:
+it writes an outcome artifact (admitted or refused) as canonical bytes that
+decode back to an equal outcome, and refuses a failure that is not a pair of
+the v1 failure table (`SLOT_FAILURE_TABLE`). Re-encoding Ambyte's golden
+outcome reproduces its bytes (echo#1676).
+
 `SlotArtifact::decode(bytes, max_bytes)` checks these in order:
 
 1. The byte limit, before anything is decoded.
@@ -20,11 +26,11 @@ implementations check each other through Ambyte's golden vectors
    then features.
 4. The closed record shapes.
 5. The cross-field rules that need no target state:
-   - support is sorted and unique, and is exactly what the requests or the
-     reading's focus observe (W2);
-   - mutations are the exclusive requests, in place order;
-   - every subject lies under the basis root;
-   - the declared limits hold.
+    - support is sorted and unique, and is exactly what the requests or the
+      reading's focus observe (W2);
+    - mutations are the exclusive requests, in place order;
+    - every subject lies under the basis root;
+    - the declared limits hold.
 
 It returns the decoded body and the artifact digest: SHA-256 over
 `["edict.digest/v1", "ambyte.collections.artifact/v1", artifact]`. Each

@@ -93,8 +93,13 @@ pub(crate) fn judge_request(
     }
     crate::artifact_binding::validate_binding(&request.core)
         .map_err(|failure| failure.refuse(bad_bind("core"), &request.core))?;
-    let package = single_input(request, PACKAGE_LABEL, PACKAGE_DOMAIN)?;
-    let header = single_input(request, REQUIREMENT_LABEL, REQUIREMENT_DOMAIN)?;
+    let package = single_input(request, PACKAGE_LABEL, PACKAGE_DOMAIN, malformed_package)?;
+    let header = single_input(
+        request,
+        REQUIREMENT_LABEL,
+        REQUIREMENT_DOMAIN,
+        malformed_requirement,
+    )?;
     let requirement = requirement_header(header)?;
     judge_collections_slot_artifact(&package.artifact.bytes, &requirement)
         .map_err(refuse_judgment)?;
@@ -117,6 +122,7 @@ fn single_input<'a>(
     request: &'a LoweringRequestV1,
     label: &str,
     domain: &str,
+    oversize: fn() -> ProviderRefusalV1,
 ) -> Result<&'a BoundArtifact, ProviderRefusalV1> {
     let mut found = request
         .semantic_inputs
@@ -136,6 +142,10 @@ fn single_input<'a>(
             "the slot input has the wrong artifact domain",
         ));
     }
+    // Refuse an oversize input before the binding check decodes and hashes it.
+    if input.artifact.artifact.bytes.len() > MAX_COLLECTIONS_SLOT_ARTIFACT_BYTES {
+        return Err(oversize());
+    }
     crate::artifact_binding::validate_binding(&input.artifact).map_err(|failure| {
         failure.refuse(
             invalid(
@@ -149,14 +159,24 @@ fn single_input<'a>(
     Ok(&input.artifact)
 }
 
+fn malformed_package() -> ProviderRefusalV1 {
+    invalid(
+        "collections-slot",
+        "artifact",
+        "the slot package is not a well-formed collections artifact",
+    )
+}
+
+fn malformed_requirement() -> ProviderRefusalV1 {
+    invalid(
+        REQUIREMENT_LABEL,
+        "requirement-shape",
+        "the requirement header is not exactly apiVersion, semanticsId, semanticsDigest and features",
+    )
+}
+
 fn requirement_header(bound: &BoundArtifact) -> Result<ContractHeader, ProviderRefusalV1> {
-    let bad = || {
-        invalid(
-            REQUIREMENT_LABEL,
-            "requirement-shape",
-            "the requirement header is not exactly apiVersion, semanticsId, semanticsDigest and features",
-        )
-    };
+    let bad = malformed_requirement;
     let value = decode_canonical_cbor_v1(&bound.artifact.bytes).map_err(|_| bad())?;
     let CanonicalValueV1::Map(entries) = value else {
         return Err(bad());
@@ -197,11 +217,7 @@ fn requirement_header(bound: &BoundArtifact) -> Result<ContractHeader, ProviderR
 
 fn refuse_judgment(error: JudgmentError) -> ProviderRefusalV1 {
     let (kind, code, message) = match error {
-        JudgmentError::Artifact(_) => (
-            ProviderRefusalKind::InvalidSemanticArtifact,
-            "artifact",
-            "the slot package is not a well-formed collections artifact",
-        ),
+        JudgmentError::Artifact(_) => return malformed_package(),
         JudgmentError::Requirement(_) => (
             ProviderRefusalKind::InvalidSemanticArtifact,
             "requirement",

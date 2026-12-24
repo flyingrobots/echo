@@ -121,13 +121,14 @@ const fn category_name(category: FailureCategory) -> &'static str {
 }
 
 fn failure(value: &Failure) -> Result<Value> {
-    let listed = FAILURE_CODES
+    let (_, category) = FAILURE_CODES
         .iter()
-        .any(|(code, category)| *code == value.code && *category == value.category);
-    if !listed {
+        .find(|(code, _)| *code == value.code)
+        .ok_or_else(|| SlotArtifactError::new(Kind::UnknownFailureCode, "unknown failure code"))?;
+    if *category != value.category {
         return Err(SlotArtifactError::new(
             Kind::FailureCategoryMismatch,
-            "failure is not a pair of the v1 failure table",
+            "failure category does not match its code",
         ));
     }
     Ok(record(vec![

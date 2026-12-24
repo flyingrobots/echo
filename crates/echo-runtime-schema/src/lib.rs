@@ -131,7 +131,8 @@ logical_counter!(
 );
 
 logical_counter!(
-    /// Runtime-cycle correlation stamp. No wall-clock semantics.
+    /// Counts the runtime cycles that recorded a commit or an attempt. A cycle
+    /// that finds no work has no tick of its own. No wall-clock semantics.
     GlobalTick
 );
 

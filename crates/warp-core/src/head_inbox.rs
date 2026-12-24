@@ -1226,11 +1226,14 @@ impl HeadInbox {
     ///
     /// When both categories are pending, `parent_global_tick` parity chooses
     /// whether this batch contains the supplied `partition_kind` or everything
-    /// else. The durable scheduler-round coordinate advances once per scheduler
-    /// pass, so every participating head alternates categories even when several
-    /// heads advance one shared worldline. Recovery does not depend on
-    /// process-local state. When only one category is pending, it proceeds
-    /// immediately. Existing per-Tick limits still bound the selected category.
+    /// else. That coordinate advances once on each scheduler pass that records a
+    /// commit or an attempt, so every participating head alternates categories
+    /// over those passes even when several heads advance one shared worldline.
+    /// Recovery does not depend on process-local state, since the log holds
+    /// every value of the coordinate. A turn that records nothing is followed
+    /// by [`Self::admit_outside_partition`]. When only one category is pending,
+    /// it proceeds immediately. Existing per-Tick limits still bound the
+    /// selected category.
     #[cfg(feature = "trusted_runtime")]
     pub(crate) fn admit_partitioned(
         &mut self,
@@ -1248,22 +1251,50 @@ impl HeadInbox {
             (false, true) => false,
             (false, false) => return Vec::new(),
         };
-        let policy_limit = match self.policy {
-            InboxPolicy::Budgeted { max_per_tick } => max_per_tick as usize,
-            InboxPolicy::AcceptAll | InboxPolicy::KindFilter(_) => usize::MAX,
-        };
         let limit = if selected_partition {
-            policy_limit.min(partition_limit)
+            self.policy_limit().min(partition_limit)
         } else {
-            policy_limit
+            self.policy_limit()
         };
-        if limit == 0 {
-            return Vec::new();
-        }
         if !(has_partition && has_other) && limit >= self.pending.len() {
             return std::mem::take(&mut self.pending).into_values().collect();
         }
+        self.admit_category(partition_kind, selected_partition, limit)
+    }
 
+    /// Admits the work outside `partition_kind`, whatever the parity says.
+    ///
+    /// A head takes this turn in the same pass when the turn of the partition
+    /// settled nothing, so that work which stays pending cannot keep the other
+    /// category waiting.
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn admit_outside_partition(
+        &mut self,
+        partition_kind: IntentKind,
+    ) -> Vec<IngressEnvelope> {
+        self.admit_category(partition_kind, false, self.policy_limit())
+    }
+
+    #[cfg(feature = "trusted_runtime")]
+    fn policy_limit(&self) -> usize {
+        match self.policy {
+            InboxPolicy::Budgeted { max_per_tick } => max_per_tick as usize,
+            InboxPolicy::AcceptAll | InboxPolicy::KindFilter(_) => usize::MAX,
+        }
+    }
+
+    /// Removes at most `limit` envelopes, by id, that are in the partition or
+    /// outside it.
+    #[cfg(feature = "trusted_runtime")]
+    fn admit_category(
+        &mut self,
+        partition_kind: IntentKind,
+        in_selected_partition: bool,
+        limit: usize,
+    ) -> Vec<IngressEnvelope> {
+        if limit == 0 {
+            return Vec::new();
+        }
         let mut selected_ids = Vec::new();
         for (ingress_id, envelope) in &self.pending {
             let in_partition = matches!(
@@ -1271,7 +1302,7 @@ impl HeadInbox {
                 IngressPayload::LocalIntent { intent_kind, .. }
                     if *intent_kind == partition_kind
             );
-            if in_partition == selected_partition {
+            if in_partition == in_selected_partition {
                 selected_ids.push(*ingress_id);
                 if selected_ids.len() == limit {
                     break;

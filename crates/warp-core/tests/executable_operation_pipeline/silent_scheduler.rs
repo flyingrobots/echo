@@ -1345,31 +1345,49 @@ fn a_void_turn_passes_to_the_other_category_in_the_same_pass() {
         assert_eq!(rig.decision(&action, true), None, "the Action still waits");
         assert_eq!(rig.global_tick(), 1, "one unit was recorded");
         assert_eq!(rig.shown_passes(), 1);
-        // The acceptance of the native intent, and its tick.
-        assert_eq!(rig.wal_digests().len(), before + 2);
+        // The acceptance of the native intent, its tick, and the grant of the
+        // read, which is durable before the read is admitted.
+        assert_eq!(rig.wal_digests().len(), before + 3);
         if restart {
             rig.restart();
             assert_eq!(rig.global_tick(), 1);
         }
         rig.host_mut().tick_once().expect("the next pass runs");
-        assert_eq!(rig.decision(&action, true).as_deref(), Some("Committed"));
+        // The Action has its turn. It is a read, which holds on its exact
+        // basis only, and the native commit has moved the parent.
+        let Some(EchoOperationActionOutcomeV1::BoundedRead(read)) =
+            rig.host().echo_operation_action_outcome_v1(&action)
+        else {
+            panic!("the read is decided");
+        };
+        assert!(matches!(
+            read.arm(),
+            warp_core::EchoOperationBoundedReadArmV1::RefusedStale { .. }
+        ));
+        assert_eq!(rig.global_tick(), 2, "its attempt is recorded");
     }
 }
 
 /// Void work and nothing else: no pass records anything, however often it is
-/// tried, and nothing that a later decision can see changes.
+/// tried, and nothing that a later decision can see changes. The first pass
+/// writes the read's grant, which is durable before the read is admitted.
 #[test]
 fn a_pass_of_void_work_only_is_silent() {
     let mut rig = Rig::new(Shape::Reads, Schedule::at(0, 0, false), true);
     rig.read(b"hello", true, "A");
     let action = rig.waiting[0].1;
-    let before = rig.wal_digests();
-    for _ in 0..3 {
+    let accepted = rig.wal_digests();
+    let mut void_pass = || {
         rig.void_once();
         let steps = rig.host_mut().tick_once().expect("the void pass runs");
         assert!(steps.is_empty());
         assert_eq!(rig.decision(&action, true), None);
-    }
+        rig.wal_digests()
+    };
+    let before = void_pass();
+    assert_eq!(before.len(), accepted.len() + 1, "the grant");
+    void_pass();
+    void_pass();
     assert_eq!(rig.global_tick(), 0);
     assert_eq!(rig.shown_passes(), 3);
     assert_eq!(rig.wal_digests(), before);

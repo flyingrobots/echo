@@ -3154,8 +3154,8 @@ impl TrustedRuntimeHost {
             report.scheduler_passes += 1;
             // A pass admits one partition per head and defers the other
             // (`HeadInbox::admit_partitioned`). A pass that made no step, for
-            // instance one whose Actions were all void and stay pending
-            // (C014 K3 step 6), is idle only if no head deferred work.
+            // instance one that recorded an aborted unit and left its members
+            // pending (C016 N3), is idle only if no head deferred work.
             let partition_deferred = self.runtime.heads().iter().any(|(_, head)| {
                 head.inbox().defers_a_partition(
                     crate::echo_operation::echo_operation_action_intent_kind_v1(),

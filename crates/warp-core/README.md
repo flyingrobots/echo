@@ -43,8 +43,10 @@ The `warp-core` crate also contains a small “website kernel spike” used by t
 - `WorldlineTick` and `GlobalTick` are explicit logical coordinates:
     - `WorldlineTick` is the monotone per-worldline append-order coordinate used
       to identify committed positions within one worldline,
-    - `GlobalTick` is scheduler-cycle correlation metadata used to relate work
-      across worldlines without implying wall-clock time or append order,
+    - `GlobalTick` counts the scheduler cycles that recorded a commit or an
+      attempt, and relates work across worldlines without implying wall-clock
+      time or append order. A cycle that finds no work does not advance it;
+      `TrustedRuntimeHost::scheduler_passes` counts every cycle for operators,
     - neither carries wall-clock semantics.
 - Runtime control is intent-shaped:
     - domain writes and privileged scheduler/control requests both enter through

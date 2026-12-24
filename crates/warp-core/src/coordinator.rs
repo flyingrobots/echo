@@ -1490,7 +1490,8 @@ pub struct WorldlineRuntime {
     heads: PlaybackHeadRegistry,
     /// Ordered set of currently runnable (non-paused) writer heads.
     runnable: RunnableWriterSet,
-    /// Global tick counter (metadata only; not per-worldline identity).
+    /// Counts the passes that recorded a commit or an attempt, and the commits
+    /// made outside a pass. It is not a per-worldline identity.
     global_tick: GlobalTick,
     /// Deterministic route table for default writers.
     default_writers: BTreeMap<WorldlineId, WriterHeadKey>,
@@ -2674,7 +2675,8 @@ impl WorldlineRuntime {
         }
     }
 
-    /// Returns the current correlation tick.
+    /// Returns the current correlation tick. A pass that records neither a
+    /// commit nor an attempt leaves it where it was.
     #[must_use]
     pub fn global_tick(&self) -> GlobalTick {
         self.global_tick
@@ -5841,7 +5843,19 @@ impl SchedulerCoordinator {
         let provenance_before: ProvenanceCheckpoint =
             provenance.checkpoint_for(keys.iter().map(|key| key.worldline_id))?;
 
-        for key in &keys {
+        // One turn for each head. If every Action of a turn is void, the turn
+        // records nothing, and the same head takes a second one with its other
+        // work. Otherwise void work would keep that work waiting: the parity
+        // of the global tick stays until something is recorded.
+        let mut heads = keys.iter();
+        #[cfg_attr(
+            not(feature = "trusted_runtime"),
+            expect(unused_mut, reason = "only a turn of Actions can be void")
+        )]
+        let mut after_void_turn: Option<&WriterHeadKey> = None;
+        while let Some(key) = after_void_turn.or_else(|| heads.next()) {
+            #[cfg(feature = "trusted_runtime")]
+            let is_after_void_turn = after_void_turn.take().is_some();
             #[cfg(feature = "trusted_runtime")]
             let partition_parent_global_tick = runtime.global_tick;
             let inbox = runtime
@@ -5849,7 +5863,11 @@ impl SchedulerCoordinator {
                 .inbox_mut(key)
                 .ok_or(RuntimeError::UnknownHead(*key))?;
             #[cfg(feature = "trusted_runtime")]
-            let admitted = if operation_actions.is_some() {
+            let admitted = if is_after_void_turn {
+                inbox.admit_outside_partition(
+                    crate::echo_operation::echo_operation_action_intent_kind_v1(),
+                )
+            } else if operation_actions.is_some() {
                 inbox.admit_partitioned(
                     crate::echo_operation::echo_operation_action_intent_kind_v1(),
                     crate::echo_operation::ACTION_BATCH_CANDIDATE_LIMIT_V1,
@@ -5868,6 +5886,8 @@ impl SchedulerCoordinator {
             // written after them and before later ones (C016 N1 rule 9).
             #[cfg(feature = "trusted_runtime")]
             let commits_before = records.len();
+            #[cfg(feature = "trusted_runtime")]
+            let attempts_before = action_attempts.len();
 
             let outcome = catch_unwind(AssertUnwindSafe(
                 || -> Result<Option<StepRecord>, RuntimeError> {
@@ -6368,7 +6388,13 @@ impl SchedulerCoordinator {
 
             let record = match outcome {
                 Ok(Ok(Some(record))) => record,
-                Ok(Ok(None)) => continue,
+                Ok(Ok(None)) => {
+                    #[cfg(feature = "trusted_runtime")]
+                    if !is_after_void_turn && action_attempts.len() == attempts_before {
+                        after_void_turn = Some(key);
+                    }
+                    continue;
+                }
                 Ok(Err(err)) => {
                     let scope = scheduler_fault_scope_for_error(*key, &err);
                     let cause_digest = scheduler_error_cause_digest(&err);
@@ -6398,7 +6424,12 @@ impl SchedulerCoordinator {
             records.push(record);
         }
 
-        runtime.global_tick = next_global_tick;
+        // The tick counts passes that recorded something. The log then holds
+        // every value it takes, and a pass without a record changes nothing
+        // that a later decision reads (flyingrobots/echo#1206).
+        if !records.is_empty() || !action_attempts.is_empty() {
+            runtime.global_tick = next_global_tick;
+        }
         Ok((
             records,
             operation_outcomes,

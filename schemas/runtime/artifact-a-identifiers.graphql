@@ -40,7 +40,8 @@ not a runtime-global ordering cursor.
 scalar WorldlineTick
 
 """
-Runtime-global logical cycle coordinate.
+Runtime-global count of the scheduler cycles that recorded a commit or an
+attempt. A cycle that finds no work has no tick of its own.
 
 Semantic rule: this is correlation metadata for runtime scheduler cycles, not
 wall-clock time and not per-worldline append identity.

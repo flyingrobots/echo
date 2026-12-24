@@ -100,7 +100,9 @@ treat that lower-level path as proof that optic capability or law was admitted.
 
 ## Decision 4: The ABI uses logical clocks only
 
-The ABI names worldline ticks for append position, global ticks for runtime-cycle correlation, and run ids for control-plane generation. No ABI field depends on wall-clock time for semantics.
+The ABI names worldline ticks for append position, global ticks for the correlation of runtime cycles that recorded something, and run ids for control-plane generation. No ABI field depends on wall-clock time for semantics.
+
+A global tick counts the cycles that recorded a commit or an attempt, since `ABI_VERSION` 13. A cycle that finds no work has no tick of its own: `latest_cycle_global_tick` and `last_quiescent_global_tick` stay where they were, and both are absent until the first cycle that records something. The ABI does not say how many cycles were idle.
 
 ## Decision 5: Results use canonical CBOR envelopes
 

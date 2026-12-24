@@ -100,7 +100,7 @@ type SchedulerStatus {
     """
     runId: RunId
     """
-    Null before the runtime completes its first scheduler cycle.
+    Latest scheduler cycle that recorded a commit or an attempt. Null before the first one, however many cycles found no work.
     """
     latestCycleGlobalTick: GlobalTick
     """
@@ -108,7 +108,7 @@ type SchedulerStatus {
     """
     latestCommitGlobalTick: GlobalTick
     """
-    Null until the runtime first transitions into quiescence.
+    Latest recorded cycle when the runtime last became quiescent. Null before the first recorded cycle.
     """
     lastQuiescentGlobalTick: GlobalTick
     """

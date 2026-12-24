@@ -1538,3 +1538,101 @@ fn a_cut_does_not_replace_a_segment_that_is_gone() {
         assert_eq!(contents(&root), before);
     }
 }
+
+/// With the lock file moved away another lease is granted beside a live
+/// writer. The writer then acknowledges nothing more, so nothing that is
+/// acknowledged can go.
+#[test]
+fn a_writer_whose_lock_file_is_gone_acknowledges_nothing() {
+    let unavailable = Err(WalStoreError::WriterEpochLeaseUnavailable);
+    for replaced in [false, true] {
+        let (root, mut live, save) = in_the_middle_of_a_save(&format!("lock-gone-{replaced}"));
+        let lock = root.join("writer-epoch.lock");
+        must_ok(fs::rename(&lock, root.join("moved.lock")));
+        if replaced {
+            assert_eq!(recovered(&root, "beside the writer").transactions.len(), 1);
+        }
+        let before = contents(&root);
+        assert_eq!(
+            live.append_frame(epoch_id(), save.frames[1].clone()),
+            unavailable
+        );
+        assert_eq!(live.flush_commit(epoch_id(), save.commit), unavailable);
+        assert_eq!(live.truncate_tail_after(Lsn::from_raw(1)), unavailable);
+        assert_eq!(live.rotate_segment(epoch_id()).map(drop), unavailable);
+        assert_eq!(live.close_epoch(epoch_id()), unavailable);
+        assert_eq!(contents(&root), before);
+        drop(live);
+        assert_eq!(recovered(&root, "after it").transactions.len(), 1);
+    }
+}
+
+/// The same between the commit record and its sync, and for a lease that no
+/// writer epoch was admitted under yet.
+#[test]
+fn a_lease_whose_lock_file_is_gone_admits_no_epoch_and_no_late_sync() {
+    let unavailable = Err(WalStoreError::WriterEpochLeaseUnavailable);
+    let (root, mut live, _) = in_the_middle_of_a_save("lock-gone-late");
+    must_ok(live.truncate_tail_after(Lsn::from_raw(1)));
+    must_ok(
+        live.append_transaction_deferring_commit_sync(durable_submission_transaction(
+            "damage-second",
+            Lsn::from_raw(2),
+        )),
+    );
+    let lock = root.join("writer-epoch.lock");
+    must_ok(fs::rename(&lock, root.join("moved.lock")));
+    assert_eq!(live.sync_deferred_commits(), unavailable);
+    assert!(live.commit_sync_failed());
+    drop(live);
+
+    let mut store = must_ok(FilesystemWalStore::open(&root, FIRST));
+    must_ok(store.acquire_writer_lease());
+    must_ok(fs::rename(&lock, root.join("moved-again.lock")));
+    let before = contents(&root);
+    let next = Lsn::from_raw(4);
+    assert_eq!(
+        store.acquire_fresh_writer_epoch(next).map(drop),
+        unavailable
+    );
+    assert_eq!(
+        store.acquire_writer_epoch(writer_epoch_request()).map(drop),
+        unavailable
+    );
+    assert_eq!(contents(&root), before);
+}
+
+/// The lock file can go at any step of a recovery. No segment changes after
+/// that.
+#[test]
+fn a_recovery_whose_lock_file_goes_changes_no_segment() {
+    let (root, live, _) = in_the_middle_of_a_save("lock-gone-in-recovery");
+    drop(live);
+    let segment = segment_bytes(&root, FIRST);
+    let lock = root.join("writer-epoch.lock");
+    let lease = must_ok(FilesystemWriterLease::acquire(&root));
+    is_refused_without_the_lease(lease.recover_writable_with_steps_for_test(&mut || {
+        if lock.exists() {
+            must_ok(fs::rename(&lock, root.join("moved.lock")));
+        }
+    }));
+    assert_eq!(segment_bytes(&root, FIRST), segment);
+}
+
+/// A `segments` that leads out of the log directory could lead to the segments
+/// of another log.
+#[cfg(unix)]
+#[test]
+fn segments_outside_the_log_directory_are_refused() {
+    let (root, live, _) = in_the_middle_of_a_save("segments-outside");
+    drop(live);
+    let other = temp_wal_dir("segments-outside-link");
+    must_ok(fs::create_dir_all(&other));
+    let target = must_ok(fs::canonicalize(root.join("segments")));
+    must_ok(std::os::unix::fs::symlink(target, other.join("segments")));
+    let segment = segment_bytes(&root, FIRST);
+    assert!(recover_filesystem_store(&other).is_err());
+    assert!(FilesystemWriterLease::acquire(&other).is_err());
+    assert!(FilesystemWalStore::open(&other, FIRST).is_err());
+    assert_eq!(segment_bytes(&root, FIRST), segment);
+}

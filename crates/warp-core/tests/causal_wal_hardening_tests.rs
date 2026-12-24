@@ -3389,3 +3389,132 @@ fn filesystem_manifest_validation_rejects_uncommitted_tail() {
 
     assert_eq!(error, WalStoreError::ManifestCannotValidateUncommittedTail);
 }
+
+/// Two logs, each with one save and the first frame of the next. The writer of
+/// `one/log` has stopped. The writer of `two/log` is at work.
+struct TwoLogs {
+    base: PathBuf,
+    live: FilesystemWalStore,
+}
+
+impl TwoLogs {
+    fn new(base: PathBuf) -> Self {
+        drop(Self::in_the_middle_of_a_save(&base.join("one/log")));
+        let live = Self::in_the_middle_of_a_save(&base.join("two/log"));
+        Self { base, live }
+    }
+
+    fn in_the_middle_of_a_save(root: &Path) -> FilesystemWalStore {
+        let mut store = must_ok(FilesystemWalStore::open(root, WalSegmentId::from_raw(1)));
+        must_ok(store.acquire_writer_epoch(writer_epoch_request()));
+        must_ok(store.append_transaction(submission_transaction("kept", Lsn::from_raw(0))));
+        let next = submission_transaction("under-way", Lsn::from_raw(2));
+        must_ok(store.append_frame(epoch_id(), next.frames[0].clone()));
+        store
+    }
+
+    /// Takes the lease of the stopped log as `name`, makes the same name lead
+    /// to the live one, and uses the lease in every way that writes. All of it
+    /// belongs to the log that was locked.
+    fn check(mut self, holder: &str, name: &Path, redirect: impl FnOnce(&Path) -> [PathBuf; 2]) {
+        let [locked, live] = if holder == "lease" {
+            let mut lease = must_ok(FilesystemWriterLease::acquire(name));
+            let places = redirect(&self.base);
+            must_ok(lease.recover_writable());
+            places
+        } else {
+            let mut store = must_ok(FilesystemWalStore::open(name, WalSegmentId::from_raw(1)));
+            must_ok(store.acquire_writer_lease());
+            let places = redirect(&self.base);
+            if holder == "store-truncates" {
+                must_ok(store.truncate_tail_after(Lsn::from_raw(1)));
+            } else {
+                must_ok(must_ok(store.held_writer_lease()).recover_writable());
+            }
+            let epoch = must_ok(store.acquire_fresh_writer_epoch(Lsn::from_raw(2)));
+            must_ok(store.rotate_segment(epoch.epoch_id));
+            must_ok(store.close_epoch(epoch.epoch_id));
+            places
+        };
+        let save = submission_transaction("under-way", Lsn::from_raw(2));
+        for frame in &save.frames[1..] {
+            must_ok(self.live.append_frame(epoch_id(), frame.clone()));
+        }
+        must_ok(self.live.flush_commit(epoch_id(), save.commit));
+        drop(self.live);
+        let report = must_ok(recover_filesystem_store(&live));
+        assert_eq!(report.transactions.len(), 2, "{holder}: acknowledged saves");
+        assert!(!live.join("removed").exists(), "{holder}");
+        assert!(!live.join("segments").join(segment_file_name(2)).exists());
+        let report = must_ok(recover_filesystem_store(&locked));
+        assert_eq!(report.transactions.len(), 1, "{holder}");
+        assert_eq!(report.tail_posture, RecoveryTailPosture::Clean, "{holder}");
+        assert!(locked.join("removed").exists(), "{holder}");
+        must_ok(fs::remove_dir_all(self.base));
+    }
+}
+
+const LEASE_HOLDERS: [&str; 3] = ["lease", "store-recovers", "store-truncates"];
+
+#[cfg(unix)]
+#[test]
+fn a_lease_stays_with_the_log_it_locked_when_a_symbolic_link_changes() {
+    for holder in LEASE_HOLDERS {
+        let logs = TwoLogs::new(temp_wal_root(&format!("lease-link-{holder}")));
+        let link = logs.base.join("link");
+        must_ok(std::os::unix::fs::symlink("one/log", &link));
+        logs.check(holder, &link, |base| {
+            must_ok(fs::remove_file(base.join("link")));
+            must_ok(std::os::unix::fs::symlink("two/log", base.join("link")));
+            [base.join("one/log"), base.join("two/log")]
+        });
+    }
+}
+
+#[test]
+fn a_lease_stays_with_the_log_it_locked_when_the_directory_is_renamed() {
+    for holder in LEASE_HOLDERS {
+        let logs = TwoLogs::new(temp_wal_root(&format!("lease-renamed-{holder}")));
+        let name = logs.base.join("one/log");
+        logs.check(holder, &name, |base| {
+            must_ok(fs::rename(base.join("one"), base.join("old")));
+            must_ok(fs::rename(base.join("two"), base.join("one")));
+            [base.join("old/log"), base.join("one/log")]
+        });
+    }
+}
+
+#[test]
+#[ignore = "child entrypoint: it changes the directory of its whole process"]
+fn emit_lease_after_a_change_of_directory() {
+    let base = PathBuf::from(
+        std::env::var_os("ECHO_LEASE_TEST_BASE")
+            .unwrap_or_else(|| panic!("the child needs its directory")),
+    );
+    let holder = std::env::var("ECHO_LEASE_TEST_HOLDER")
+        .unwrap_or_else(|error| panic!("the child needs a holder: {error}"));
+    let logs = TwoLogs::new(must_ok(fs::canonicalize(base)));
+    must_ok(std::env::set_current_dir(logs.base.join("one")));
+    logs.check(&holder, Path::new("log"), |base| {
+        must_ok(std::env::set_current_dir(base.join("two")));
+        [base.join("one/log"), base.join("two/log")]
+    });
+}
+
+#[test]
+fn a_lease_stays_with_the_log_it_locked_when_the_process_changes_directory() {
+    let executable = must_ok(std::env::current_exe());
+    for holder in LEASE_HOLDERS {
+        let base = temp_wal_root(&format!("lease-directory-{holder}"));
+        must_ok(fs::create_dir_all(&base));
+        child_process::run_child_phase(
+            &executable,
+            "emit_lease_after_a_change_of_directory",
+            holder,
+            "ECHO_LEASE_TEST_BASE",
+            base.as_os_str(),
+            "ECHO_LEASE_TEST_HOLDER",
+            &base,
+        );
+    }
+}

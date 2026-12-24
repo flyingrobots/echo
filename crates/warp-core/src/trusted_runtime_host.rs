@@ -5048,7 +5048,7 @@ impl TrustedRuntimeWalStore {
         }
     }
 
-    fn recover_for_writer(&self) -> Result<RecoveryScanReport, WalRecoveryError> {
+    fn recover_for_writer(&mut self) -> Result<RecoveryScanReport, WalRecoveryError> {
         match self {
             Self::InMemory(store) => recover_runtime_wal_store_read_only(store),
             Self::Filesystem(store) => store.held_writer_lease()?.recover_writable(),

@@ -941,6 +941,15 @@ fn a_write_on_an_earlier_basis_reopens() {
         });
         assert_eq!(obstruction(&outcome).kind(), Kind::BasisChanged);
         failures.note(("invented at a true origin", unit), agreed);
+        // Nothing touched the node since, so the earlier basis still holds
+        // (#837) and the write is refused for its expected value.
+        let (outcome, agreed) = differential(mixed_state, unit, |rig| {
+            let late = encoded(&rig.write(doc(), holds(doc()), b"not stored", b"late"));
+            rig.warm();
+            late
+        });
+        assert_eq!(obstruction(&outcome).kind(), Kind::PreconditionMismatch);
+        failures.note(("scoped", unit), agreed);
     }
     failures.none();
 }
@@ -1302,6 +1311,31 @@ fn a_refusal_rewritten_to_package_changed_is_refused() {
         "PackageChanged",
         "the effect",
     );
+}
+
+/// An invariant obstruction is compared with its re-evaluation like any
+/// other: one that stops with another invariant cause does not confirm it.
+#[test]
+fn an_invariant_obstruction_with_another_cause_is_refused() {
+    let mut faulted = [0; 32];
+    let (rig, recovery, _) = recovered_log(|rig| {
+        let bytes = rig.honest_write();
+        faulted = invocation_id(&bytes);
+        inject_fixed_cause_for_test(faulted, Some(Cause::MissingAnchor));
+        bytes
+    });
+    // The first has the same kind, the second another one.
+    for other in [
+        Cause::ProgramInvocationKindMismatch,
+        Cause::FootprintMismatch,
+    ] {
+        inject_fixed_cause_for_test(faulted, Some(other));
+        refused_for(
+            parent_states(&rig, &recovery),
+            "obstruction evidence disagrees",
+            other,
+        );
+    }
 }
 
 /// An invariant cause settles as an obstruction in a unit of fixed operations

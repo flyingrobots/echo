@@ -10015,6 +10015,7 @@ mod writer_lease_tests {
             let log = LogDirectory::open(&root).expect("open").expect("present");
             log.create_new_directory(path).expect("scratch");
             let file = path.join("file");
+            log.create_new(&file).expect("its file");
             let answer = remove_scratch_directory_in_steps(&log, path, || {
                 log.rename_to(path, &log, moved).expect("move it away");
                 log.create_new_directory(path).expect("another");

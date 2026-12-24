@@ -49,11 +49,17 @@ const fn inner() -> NodeKey {
     }
 }
 
-fn atom(ty: TypeId, bytes: &'static [u8]) -> Option<crate::AttachmentValue> {
-    Some(crate::AttachmentValue::Atom(crate::AtomPayload::new(
+/// Builds a request against the rig's current parent.
+type Request = fn(&Rig) -> Vec<u8>;
+
+/// Makes settlement refuse one effect.
+type SettlementFault = fn(Hash);
+
+fn atom(ty: TypeId, bytes: &'static [u8]) -> crate::AttachmentValue {
+    crate::AttachmentValue::Atom(crate::AtomPayload::new(
         ty,
         bytes::Bytes::from_static(bytes),
-    )))
+    ))
 }
 
 /// [`mixed_state`] with `SOURCE` holding `attachment`.
@@ -64,7 +70,7 @@ fn source_holding(attachment: Option<crate::AttachmentValue>) -> WorldlineState 
 }
 
 fn source_of_another_type() -> WorldlineState {
-    source_holding(atom(crate::make_type_id("another"), b"hello"))
+    source_holding(Some(atom(crate::make_type_id("another"), b"hello")))
 }
 
 /// [`mixed_state`] with a child warp whose parent portal is `SOURCE`'s
@@ -74,7 +80,7 @@ fn with_child(portal_holds: bool) -> WorldlineState {
     let mut warps = root.warp_state().clone();
     let mut child = GraphStore::new(CHILD_WARP);
     child.insert_node(INNER, NodeRecord { ty: NODE_TYPE });
-    child.set_node_attachment(INNER, atom(document(), b"hello"));
+    child.set_node_attachment(INNER, Some(atom(document(), b"hello")));
     warps.upsert_instance(
         crate::WarpInstance {
             warp_id: CHILD_WARP,
@@ -991,7 +997,7 @@ fn a_conflict_reopens_whatever_value_the_loser_claims() {
 /// refused read makes no commit, so that unit records an attempt.
 #[test]
 fn every_evaluated_read_refusal_reopens_as_it_was_decided() {
-    let cases: [(&str, fn(&Rig) -> Vec<u8>); 3] = [
+    let cases: [(&str, Request); 3] = [
         ("failed read", |rig| failing_read(&rig.host, rig.head)),
         ("read outside the aperture", |rig| {
             let bytes = read_expecting(&rig.host, rig.head, b"hello");
@@ -1024,7 +1030,7 @@ fn every_evaluated_read_refusal_reopens_as_it_was_decided() {
 /// admission compares it with the input.
 #[test]
 fn a_read_and_an_effect_on_a_basis_that_never_was_reopen() {
-    let cases: [(&str, fn(&Rig) -> Vec<u8>); 2] = [
+    let cases: [(&str, Request); 2] = [
         ("stale read", |rig| {
             read_expecting(&rig.host, rig.head, b"hello")
         }),
@@ -1054,7 +1060,7 @@ fn a_read_and_an_effect_on_a_basis_that_never_was_reopen() {
 #[test]
 fn every_settled_effect_refusal_reopens_as_it_was_decided() {
     let mut failures = Failures::default();
-    let faults: [(&str, fn(Hash)); 2] = [
+    let faults: [(&str, SettlementFault); 2] = [
         ("effect outside its keys", inject_outside_keys_for_test),
         (
             "effect over the Tick's limit",
@@ -1118,7 +1124,7 @@ fn a_refusal_the_parent_does_not_warrant_keeps_the_log_closed() {
     type Fault = Box<dyn Fn(Hash, bool)>;
     struct Case {
         name: String,
-        subject: fn(&Rig) -> Vec<u8>,
+        subject: Request,
         fault: Fault,
         attested_in_an_attempt: bool,
     }
@@ -1147,7 +1153,7 @@ fn a_refusal_the_parent_does_not_warrant_keeps_the_log_closed() {
             attested_in_an_attempt: false,
         });
     }
-    let settlement: [(&str, fn(Hash)); 2] = [
+    let settlement: [(&str, SettlementFault); 2] = [
         ("effect outside its keys", inject_outside_keys_for_test),
         ("effect over the limit", inject_oversized_patch_for_test),
     ];
@@ -1213,7 +1219,6 @@ fn recovered_log(
 fn parent_states(rig: &Rig, recovery: &TrustedRuntimeWalRecovery) -> Result<(), String> {
     recovery
         .validate_echo_operation_parent_states_for_test(rig.host.runtime(), rig.host.provenance())
-        .map(|_| ())
         .map_err(|error| error.to_string())
 }
 
@@ -1272,7 +1277,7 @@ fn a_refusal_for_the_wrong_reason_is_refused() {
 /// refused, for each kind of member.
 #[test]
 fn a_stale_refusal_on_the_parents_basis_is_refused() {
-    let subjects: [fn(&Rig) -> Vec<u8>; 3] = [
+    let subjects: [Request; 3] = [
         Rig::honest_write,
         |rig| read_expecting(&rig.host, rig.head, b"hello"),
         Rig::effect,
@@ -1382,7 +1387,7 @@ fn an_invariant_obstruction_beside_a_committed_read_is_refused() {
 /// for each kind of member and each coordinate.
 #[test]
 fn a_commit_on_a_forged_basis_is_refused() {
-    let subjects: [fn(&Rig) -> Vec<u8>; 3] = [
+    let subjects: [Request; 3] = [
         Rig::honest_write,
         |rig| read_expecting(&rig.host, rig.head, b"hello"),
         Rig::effect,
@@ -1413,7 +1418,7 @@ fn a_commit_on_a_forged_basis_is_refused() {
 /// pins what happens to them.
 #[test]
 fn known_defect_a_commit_with_an_invented_value_keeps_the_log_closed() {
-    let subjects: [fn(&Rig) -> Vec<u8>; 2] = [
+    let subjects: [Request; 2] = [
         |rig| encoded(&world(rig, doc(), invented(doc()))),
         |rig| {
             let node = in_root(NOWHERE);

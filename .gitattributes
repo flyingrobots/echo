@@ -38,3 +38,6 @@ crates/echo-edict-provider-lowerer/tests/fixtures/replace-range-flat/*.cbor bina
 
 # Preserve the log in which a damaged record length first lost history.
 crates/warp-core/tests/fixtures/causal-wal/*.ecwal binary
+
+# Preserve the log whose commits rest on a false basis, which no later writer can make.
+crates/warp-core/tests/fixtures/false_basis_wal/**/*.ecwal binary

@@ -1135,11 +1135,17 @@ fn a_write_on_an_earlier_basis_reopens() {
     logs.agree();
 }
 
-/// The loser of a conflict claims a value its node never held.
+/// The second of two writes claims a value its node never held. With a true
+/// claim it loses the conflict, and with a false one it is refused before
+/// there is any (flyingrobots/echo#1859; `false_basis_log` opens a log in
+/// which such a request lost one).
 #[test]
-fn a_conflict_reopens_whatever_value_the_loser_claims() {
+fn the_second_of_two_writes_reopens_whatever_value_it_claims() {
     let mut failures = Failures::default();
-    for value in [holds(doc()), invented(doc())] {
+    for (value, driven) in [
+        (holds(doc()), "conflict"),
+        (invented(doc()), "fixed causes, bases and the owner"),
+    ] {
         let dir = wal_dir();
         let mut rig = Rig::new(dir.path(), mixed_state());
         let head = rig.head;
@@ -1151,7 +1157,7 @@ fn a_conflict_reopens_whatever_value_the_loser_claims() {
         let ids = [loser, winner].map(|bytes| durable(&mut rig.host, head, bytes));
         rig.host.tick_once().expect("the Tick runs");
         let outcome = rig.outcome(&ids[0]);
-        assert_eq!(driven_by(&outcome), "conflict", "{outcome:?}");
+        assert_eq!(driven_by(&outcome), driven, "{outcome:?}");
         let live = report(&rig.host, head, &ids);
         drop(rig);
         let agreed = reopen(dir.path(), mixed_state()).and_then(|(fresh, head)| {
@@ -1300,7 +1306,7 @@ fn unwarranted_writes() -> Vec<Unwarranted> {
         name: "a false claim on an unwarranted refusal".to_owned(),
         subject: |rig| encoded(&world(rig, doc(), invented(doc()))),
         fault: Box::new(|id, on| {
-            inject_fixed_cause_for_test(id, on.then_some(Cause::PreconditionMismatch));
+            inject_fixed_cause_for_test(id, on.then_some(Cause::AttachmentTypeMismatch));
         }),
         attested_in_an_attempt: false,
     });
@@ -1426,19 +1432,22 @@ fn recovered_log(
         .expect("the WAL")
         .recover_read_only()
         .expect("the records are whole");
-    parent_states(&rig, &recovery).expect("the untouched records are accepted");
+    parent_states(&rig.host, &recovery).expect("the untouched records are accepted");
     (rig, recovery, ids[0])
 }
 
-fn parent_states(rig: &Rig, recovery: &TrustedRuntimeWalRecovery) -> Result<(), String> {
+fn parent_states(
+    host: &TrustedRuntimeHost,
+    recovery: &TrustedRuntimeWalRecovery,
+) -> Result<(), String> {
     recovery
-        .validate_echo_operation_parent_states_for_test(rig.host.runtime(), rig.host.provenance())
+        .validate_echo_operation_parent_states_for_test(host.runtime(), host.provenance())
         .map_err(|error| error.to_string())
 }
 
 /// `recovery` with the retained request of submission `id` replaced.
 fn resubmitted(
-    rig: &Rig,
+    head: WriterHeadKey,
     recovery: &TrustedRuntimeWalRecovery,
     id: Hash,
     bytes: &[u8],
@@ -1449,11 +1458,9 @@ fn resubmitted(
         .iter_mut()
         .find(|record| record.submission.submission_id == id)
         .expect("the retained request");
-    record.envelope = echo_operation_action_envelope_v1(
-        IngressTarget::ExactHead { key: rig.head },
-        bytes.to_vec(),
-    )
-    .expect("an Action");
+    record.envelope =
+        echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, bytes.to_vec())
+            .expect("an Action");
     forged.witnessed_submissions = crate::WitnessedSubmissionPersistenceSnapshot::new(records);
     forged
 }
@@ -1480,10 +1487,14 @@ fn a_refusal_for_the_wrong_reason_is_refused() {
     });
     let mut stale = recovery.clone();
     stale.replace_echo_operation_action_obstruction_kind_for_test(id, Kind::BasisChanged);
-    refused_for(parent_states(&rig, &stale), "posture", "the parent's basis");
+    refused_for(
+        parent_states(&rig.host, &stale),
+        "posture",
+        "the parent's basis",
+    );
     for (name, bytes) in bases {
-        let forged = resubmitted(&rig, &recovery, id, &bytes);
-        refused_for(parent_states(&rig, &forged), "posture", name);
+        let forged = resubmitted(rig.head, &recovery, id, &bytes);
+        refused_for(parent_states(&rig.host, &forged), "posture", name);
     }
 }
 
@@ -1502,8 +1513,8 @@ fn a_stale_refusal_on_the_parents_basis_is_refused() {
             honest = subject(rig);
             rebased(&honest, forged_bases(rig.parent(holds(doc())))[0].1)
         });
-        let forged = resubmitted(&rig, &recovery, id, &honest);
-        refused_for(parent_states(&rig, &forged), "posture", index);
+        let forged = resubmitted(rig.head, &recovery, id, &honest);
+        refused_for(parent_states(&rig.host, &forged), "posture", index);
     }
 }
 
@@ -1526,7 +1537,7 @@ fn a_refusal_rewritten_to_package_changed_is_refused() {
     };
     result.arm = EffectArm::PackageChanged;
     refused_for(
-        parent_states(&rig, &recovery),
+        parent_states(&rig.host, &recovery),
         "PackageChanged",
         "the effect",
     );
@@ -1550,7 +1561,7 @@ fn an_invariant_obstruction_with_another_cause_is_refused() {
     ] {
         inject_fixed_cause_for_test(faulted, Some(other));
         refused_for(
-            parent_states(&rig, &recovery),
+            parent_states(&rig.host, &recovery),
             "obstruction evidence disagrees",
             other,
         );
@@ -1584,14 +1595,14 @@ fn an_invariant_obstruction_beside_a_committed_read_is_refused() {
         .expect("the WAL")
         .recover_read_only()
         .expect("the records are whole");
-    parent_states(&rig, &recovery).expect("the untouched records are accepted");
+    parent_states(&rig.host, &recovery).expect("the untouched records are accepted");
     inject_fixed_invariant_for_test(faulted);
     recovery.replace_echo_operation_action_obstruction_kind_for_test(
         ids[0],
         Kind::EvaluationAuthorityMismatch,
     );
     refused_for(
-        parent_states(&rig, &recovery),
+        parent_states(&rig.host, &recovery),
         "composition cannot be reconstructed",
         "the unit",
     );
@@ -1619,46 +1630,14 @@ fn a_commit_on_a_forged_basis_is_refused() {
         });
         assert_eq!(driven_by(&rig.outcome(&id)), "not a refusal");
         for (name, bytes) in requests {
-            let forged = resubmitted(&rig, &recovery, id, &bytes);
-            refused_for(parent_states(&rig, &forged), "Action basis", name);
+            let forged = resubmitted(rig.head, &recovery, id, &bytes);
+            refused_for(parent_states(&rig.host, &forged), "Action basis", name);
         }
-    }
-}
-
-/// A write that commits is checked as before, its claimed value included.
-/// The writer does not check that value (a write compares its expected
-/// digest, a creation looks at the node), so it writes this commit and the
-/// log does not open again. The issue leaves requests that commit alone; this
-/// pins what happens to them.
-#[test]
-fn known_defect_a_commit_with_an_invented_value_keeps_the_log_closed() {
-    let subjects: [Request; 2] = [
-        |rig| encoded(&world(rig, doc(), invented(doc()))),
-        |rig| {
-            let node = in_root(NOWHERE);
-            let claim = crate::echo_operation_anchored_node_creation_application_basis_v1(
-                node,
-                crate::EchoOperationAnchoredNodeOccupancyV1::NodeAndAttachment,
-            );
-            rig.create(node, claim)
-        },
-    ];
-    for (subject, unit) in subjects
-        .into_iter()
-        .flat_map(|subject| [Unit::Alone, Unit::BesideACommit].map(|unit| (subject, unit)))
-    {
-        let (outcome, agreed) = differential(mixed_state, unit, |rig| subject(rig));
-        assert!(matches!(
-            outcome,
-            EchoOperationActionOutcomeV1::Committed(_)
-        ));
-        let error = agreed.expect_err("the log does not open");
-        assert!(
-            error.contains("Action basis disagrees with reconstructed"),
-            "{error}"
-        );
     }
 }
 
 #[path = "mislabelled_refusals.rs"]
 mod mislabelled;
+
+#[path = "false_basis_log.rs"]
+mod false_basis_log;

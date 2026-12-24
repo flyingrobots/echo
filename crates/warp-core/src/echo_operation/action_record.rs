@@ -2012,6 +2012,24 @@ pub(crate) enum AttemptArmV1 {
     Pending(PendingArmV1),
 }
 
+impl AttemptArmV1 {
+    /// Whether the member was refused with `PreconditionMismatch`, terminal
+    /// or held pending by an abort.
+    pub(crate) fn is_a_precondition_mismatch(&self) -> bool {
+        let mismatch = EchoOperationObstructionKindV1::PreconditionMismatch;
+        match self {
+            Self::Terminal {
+                arm: TerminalArmV1::Fixed(obstruction),
+                ..
+            } => obstruction.kind() == mismatch,
+            Self::Pending(PendingArmV1::AbortedFixedLanguage { code, .. }) => {
+                *code == obstruction_kind_code(mismatch)
+            }
+            Self::NoArm(_) | Self::Terminal { .. } | Self::Pending(_) => false,
+        }
+    }
+}
+
 /// An `ActionAttemptRecorded` payload (C016 N1, Table 65).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AttemptRecordV1 {

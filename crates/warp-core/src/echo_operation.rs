@@ -6347,6 +6347,28 @@ pub(crate) fn action_application_basis_matches_state_v1(
         == invocation.evaluation_basis.application_basis)
 }
 
+/// The application basis that `state` holds for a recorded fixed operation, if
+/// the one that the operation states is another. `None` for a true statement,
+/// for one that `state` cannot answer, and for every other kind of operation.
+pub(crate) fn held_application_basis_if_false_v1(
+    installed: &InstalledEchoOperation,
+    canonical_invocation_bytes: &[u8],
+    state: &WorldlineState,
+) -> Option<EchoOperationApplicationBasisV1> {
+    if !matches!(
+        installed.program,
+        EchoOperationProgram::AnchoredNodeAttachmentCompareAndSet { .. }
+            | EchoOperationProgram::AnchoredNodeAttachmentCreateIfAbsent { .. }
+    ) {
+        return None;
+    }
+    let invocation =
+        EchoOperationInvocation::from_canonical_bytes(canonical_invocation_bytes).ok()?;
+    current_application_basis(installed, &invocation, state)
+        .ok()
+        .filter(|held| *held != invocation.evaluation_basis.application_basis)
+}
+
 pub(crate) fn action_admission_evidence_matches_v1(
     installed: &InstalledEchoOperation,
     canonical_invocation_bytes: &[u8],
@@ -6424,6 +6446,7 @@ pub(crate) fn reconstruct_action_evaluation_v1(
     state: &WorldlineState,
     policy_id: u32,
     recorded: RecordedBoundedReadGrantsV1<'_>,
+    recorded_a_mismatch: bool,
 ) -> Option<EchoOperationPreparationV1> {
     let admitted = readmit_recorded_action_v1(
         installed,
@@ -6435,14 +6458,15 @@ pub(crate) fn reconstruct_action_evaluation_v1(
     )?;
     let authority = admitted.evaluation_authority.clone();
     let basis = admitted.invocation.evaluation_basis;
-    Some(prepare_operation_v1(
-        Some(installed),
+    Some(prepare_recorded_operation_v1(
+        installed,
         admitted,
         basis,
         state,
         policy_id,
         &authority,
         false,
+        recorded_a_mismatch,
     ))
 }
 
@@ -6684,6 +6708,8 @@ pub(crate) fn reconstruct_action_preparation_v1(
         state,
         policy_id,
         recorded,
+        // The record says that the operation was prepared.
+        false,
     )? {
         EchoOperationPreparationV1::Prepared(prepared) => Some(prepared),
         EchoOperationPreparationV1::Obstructed(_)
@@ -7583,6 +7609,54 @@ pub(crate) fn prepare_operation_v1(
     )
 }
 
+/// Prepares a recorded Action for recovery, as the writer that decided it did
+/// (flyingrobots/echo#1859).
+///
+/// The writer once prepared a fixed operation without a look at its
+/// application basis, and a log does not tell which version wrote a record.
+/// The record shows it: with a false application basis the writer of today
+/// refuses the operation with `PreconditionMismatch` and records nothing else
+/// for it. So the comparison is made when the record says that, and not when
+/// it says that the operation was prepared. Recovery reports the commits this
+/// lets in (`FalseBasisCommit`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the preparation inputs plus what the record says"
+)]
+pub(crate) fn prepare_recorded_operation_v1(
+    installed: &InstalledEchoOperation,
+    admitted: AdmittedEchoOperationInvocation,
+    deciding_basis: EchoOperationEvaluationBasisV1,
+    state: &WorldlineState,
+    policy_id: u32,
+    evaluation_authority: &EchoOperationEvaluationAuthorityV1,
+    origin_corroborated: bool,
+    recorded_a_mismatch: bool,
+) -> EchoOperationPreparationV1 {
+    if recorded_a_mismatch {
+        return prepare_operation_v1(
+            Some(installed),
+            admitted,
+            deciding_basis,
+            state,
+            policy_id,
+            evaluation_authority,
+            origin_corroborated,
+        );
+    }
+    let typed = evaluate_action_typed_v1(
+        Some(installed),
+        &admitted,
+        deciding_basis,
+        state,
+        policy_id,
+        evaluation_authority,
+        origin_corroborated,
+        &mut admitted_evaluator::ProductionCall,
+    );
+    project_typed_preparation_v1(Some(installed), admitted, typed)
+}
+
 /// An evaluation step whose evaluator reports the host allocation failure of
 /// the shared core, `HostAllocationFailed`, which classification maps to the
 /// operational limit `HostAllocation`. A real allocation failure cannot be
@@ -7761,15 +7835,58 @@ impl TypedPreparationV1 {
 
 /// Prepares one admitted Action at its deciding parent and keeps the typed
 /// result (ruling C016 Table 69; flyingrobots/echo#1065 and #1372): the
-/// installation, authority and basis checks, then the evaluation step on
-/// the program kind's evaluator. The writer and recovery both call it,
-/// through [`prepare_operation_through_v1`], so a recorded cause is
+/// installation, authority and basis checks, the evaluation step on the
+/// program kind's evaluator, and then, for a fixed operation, whether its
+/// application basis is what the parent holds. The writer and recovery both
+/// call it, through [`prepare_operation_through_v1`], so a recorded cause is
 /// compared against the cause the writer's own function gives.
 #[expect(
     clippy::too_many_arguments,
     reason = "the preparation inputs plus the evaluator call"
 )]
 pub(crate) fn prepare_action_typed_v1(
+    installed: Option<&InstalledEchoOperation>,
+    admitted: &AdmittedEchoOperationInvocation,
+    deciding_basis: EchoOperationEvaluationBasisV1,
+    state: &WorldlineState,
+    policy_id: u32,
+    authority: &EchoOperationEvaluationAuthorityV1,
+    origin_corroborated: bool,
+    call: &mut dyn admitted_evaluator::EvaluationCall,
+) -> TypedPreparationV1 {
+    let typed = evaluate_action_typed_v1(
+        installed,
+        admitted,
+        deciding_basis,
+        state,
+        policy_id,
+        authority,
+        origin_corroborated,
+        call,
+    );
+    // A request that is refused anyway keeps its reason, so this comes last
+    // (flyingrobots/echo#1859). An operation that evaluated has read its
+    // node within its budget, so the parent's application basis is there.
+    if matches!(typed, TypedPreparationV1::FixedPrepared(_))
+        && !installed.is_some_and(|installed| {
+            current_application_basis(installed, &admitted.invocation, state)
+                .is_ok_and(|held| held == admitted.invocation.evaluation_basis.application_basis)
+        })
+    {
+        return TypedPreparationV1::FixedCause(
+            admitted_evaluator::FixedOperationCause::PreconditionMismatch,
+        );
+    }
+    typed
+}
+
+/// [`prepare_action_typed_v1`] without its last step: a fixed operation that
+/// evaluates is prepared, also when its application basis is false.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the preparation inputs plus the evaluator call"
+)]
+fn evaluate_action_typed_v1(
     installed: Option<&InstalledEchoOperation>,
     admitted: &AdmittedEchoOperationInvocation,
     deciding_basis: EchoOperationEvaluationBasisV1,

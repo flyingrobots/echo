@@ -14,6 +14,8 @@
 //!   or `InboxAddress`, control/debug traffic may target `ExactHead`.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "trusted_runtime")]
+use std::ops::Bound;
 
 use thiserror::Error;
 
@@ -1234,11 +1236,11 @@ impl HeadInbox {
     /// commit or an attempt, so every participating head alternates categories
     /// over those passes even when several heads advance one shared worldline.
     /// Recovery does not depend on process-local state, since the log holds
-    /// every value of the coordinate. After a pass that would
-    /// record nothing, [`Self::admit_outside_partition`] serves the others. When only one category is pending,
-    /// it proceeds immediately. Existing per-Tick limits still bound the
-    /// selected category, and [`Self::admit_after_void`] replaces its void
-    /// members.
+    /// every value of the coordinate. In a pass that would record nothing,
+    /// [`Self::admit_outside_partition`] serves the others. When only one
+    /// category is pending, it proceeds immediately. Existing per-Tick limits still bound the
+    /// selected category, and [`Self::admit_partition_after`] replaces its
+    /// void members.
     #[cfg(feature = "trusted_runtime")]
     pub(crate) fn admit_partitioned(
         &mut self,
@@ -1269,7 +1271,7 @@ impl HeadInbox {
 
     /// Admits the work outside `partition_kind`, whatever the parity says.
     ///
-    /// A head takes this turn when its turn of the partition settled nothing and
+    /// A head takes this turn when its turns of the partition settled nothing and
     /// the whole pass has recorded nothing, so that work which stays pending
     /// cannot keep the other category waiting.
     #[cfg(feature = "trusted_runtime")]
@@ -1280,22 +1282,35 @@ impl HeadInbox {
         self.admit_category(partition_kind, false, self.policy_limit())
     }
 
-    /// Admits one more envelope of `partition_kind`, in place of one that was
-    /// admitted and is void, while the batch holds fewer than
-    /// `partition_limit` envelopes. The void ones count here, although they
-    /// do not count towards the budget: they were evaluated, and one pass
-    /// evaluates a bounded number.
+    /// Admits at most `limit` envelopes of `partition_kind`, and no more than
+    /// the policy does, whose ids come after `after`. They take the place of
+    /// envelopes that were evaluated in this pass and are void: those stay
+    /// pending with smaller ids and do not count towards the budget.
     #[cfg(feature = "trusted_runtime")]
-    pub(crate) fn admit_after_void(
+    pub(crate) fn admit_partition_after(
         &mut self,
         partition_kind: IntentKind,
-        partition_limit: usize,
-        admitted: usize,
-    ) -> Option<IngressEnvelope> {
-        if admitted >= partition_limit {
-            return None;
-        }
-        self.admit_category(partition_kind, true, 1).pop()
+        after: &Hash,
+        limit: usize,
+    ) -> Vec<IngressEnvelope> {
+        let behind = (Bound::Excluded(*after), Bound::Unbounded);
+        let selected_ids = self
+            .pending
+            .range(behind)
+            .filter(|(_, envelope)| {
+                matches!(
+                    envelope.payload(),
+                    IngressPayload::LocalIntent { intent_kind, .. }
+                        if *intent_kind == partition_kind
+                )
+            })
+            .map(|(ingress_id, _)| *ingress_id)
+            .take(limit.min(self.policy_limit()))
+            .collect::<Vec<_>>();
+        selected_ids
+            .into_iter()
+            .filter_map(|ingress_id| self.pending.remove(&ingress_id))
+            .collect()
     }
 
     #[cfg(feature = "trusted_runtime")]
@@ -1600,20 +1615,21 @@ mod tests {
         }
     }
 
-    /// In place of a void envelope one more joins the batch: the next id of
-    /// the same category, and none once the batch is full.
+    /// Behind an id, the next ones of the same category are admitted, and no
+    /// more than the limit or the budget. What has a smaller id is not looked
+    /// at again.
     #[cfg(feature = "trusted_runtime")]
     #[test]
-    fn admission_after_void_takes_the_next_id_up_to_the_batch_limit() {
+    fn admission_behind_an_id_takes_the_next_ones_of_the_category() {
         let mut inbox = HeadInbox::new(
             WriterHeadKey {
                 worldline_id: wl(1),
                 head_id: crate::head::make_head_id("default"),
             },
-            InboxPolicy::Budgeted { max_per_tick: 1 },
+            InboxPolicy::Budgeted { max_per_tick: 2 },
         );
         let mut ids = Vec::new();
-        for index in 0..4_u8 {
+        for index in 0..6_u8 {
             for kind in [test_kind(), other_kind()] {
                 let envelope = make_envelope(kind, &[index]);
                 if kind == test_kind() {
@@ -1623,16 +1639,19 @@ mod tests {
             }
         }
         ids.sort_unstable();
-        let mut batch = inbox.admit_partitioned(test_kind(), 3, crate::GlobalTick::ZERO);
-        while let Some(next) = inbox.admit_after_void(test_kind(), 3, batch.len()) {
-            batch.push(next);
-        }
-        let admitted = batch
-            .iter()
-            .map(IngressEnvelope::ingress_id)
-            .collect::<Vec<_>>();
-        assert_eq!(admitted, ids[..3]);
-        assert_eq!(inbox.pending_count(), 5, "the rest stays pending");
+        let mut behind = |after: usize, limit| {
+            inbox
+                .admit_partition_after(test_kind(), &ids[after], limit)
+                .iter()
+                .map(IngressEnvelope::ingress_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(behind(0, 0), Vec::<Hash>::new());
+        assert_eq!(behind(0, 1), ids[1..2], "the limit");
+        assert_eq!(behind(1, 9), ids[2..4], "the budget");
+        assert_eq!(behind(4, 9), ids[5..6]);
+        assert_eq!(behind(4, 9), Vec::<Hash>::new());
+        assert_eq!(inbox.pending_count(), 8, "two of these and the others");
     }
 
     #[cfg(feature = "trusted_runtime")]

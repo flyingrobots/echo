@@ -5725,6 +5725,20 @@ pub struct StepRecord {
 // SchedulerCoordinator
 // =============================================================================
 
+/// What one turn of a pass offers a head.
+#[derive(Clone, Copy)]
+enum HeadTurn {
+    /// The work of the category whose turn it is.
+    First,
+    /// The Actions behind `last`, after a turn whose `evaluated` Actions were
+    /// all void.
+    #[cfg(feature = "trusted_runtime")]
+    BehindVoid { last: Hash, evaluated: usize },
+    /// The work that is not an Action, after turns whose Actions were all void.
+    #[cfg(feature = "trusted_runtime")]
+    OtherWork,
+}
+
 /// Coordinator for worldline-aware serial canonical scheduling.
 pub struct SchedulerCoordinator;
 
@@ -5854,25 +5868,26 @@ impl SchedulerCoordinator {
         // One turn for each head. A turn whose Actions are all void records
         // nothing. If the whole pass records nothing, the parity of the global
         // tick stays, and void work would keep the other work of these heads
-        // waiting. So each of them takes a second turn, with that work, until
-        // one records. If the pass has a record, the tick moves and the parity
-        // serves the other work next. A second record here would make a
-        // filesystem log undo the pass, and each one after it.
+        // waiting. So each of them goes on, first with the Actions behind the
+        // void ones and then with that work, until one records. If the pass has
+        // a record, the tick moves and the parity serves the other work next. A
+        // second record here would make a filesystem log undo the pass, and each
+        // one after it.
         let mut heads = keys.iter();
-        let mut void_turns: VecDeque<&WriterHeadKey> = VecDeque::new();
+        let mut late_turns: VecDeque<(&WriterHeadKey, HeadTurn)> = VecDeque::new();
         loop {
-            let (key, is_after_void_turn) = if let Some(key) = heads.next() {
-                (key, false)
+            let (key, turn) = if let Some(key) = heads.next() {
+                (key, HeadTurn::First)
             } else {
                 let recorded = !records.is_empty() || !action_attempts.is_empty();
-                match void_turns.pop_front() {
-                    Some(key) if !recorded => (key, true),
+                match late_turns.pop_front() {
+                    Some(late) if !recorded => late,
                     _ => break,
                 }
             };
             // Only a turn of Actions can be void.
             #[cfg(not(feature = "trusted_runtime"))]
-            let _ = is_after_void_turn;
+            let HeadTurn::First = turn;
             #[cfg(feature = "trusted_runtime")]
             let partition_parent_global_tick = runtime.global_tick;
             let inbox = runtime
@@ -5880,23 +5895,31 @@ impl SchedulerCoordinator {
                 .inbox_mut(key)
                 .ok_or(RuntimeError::UnknownHead(*key))?;
             #[cfg(feature = "trusted_runtime")]
-            let mut admitted = if is_after_void_turn {
-                inbox.admit_outside_partition(
-                    crate::echo_operation::echo_operation_action_intent_kind_v1(),
-                )
-            } else if operation_actions.is_some() {
-                inbox.admit_partitioned(
+            let mut admitted = match turn {
+                HeadTurn::First if operation_actions.is_some() => inbox.admit_partitioned(
                     crate::echo_operation::echo_operation_action_intent_kind_v1(),
                     crate::echo_operation::ACTION_BATCH_CANDIDATE_LIMIT_V1,
                     partition_parent_global_tick,
-                )
-            } else {
-                inbox.admit()
+                ),
+                HeadTurn::First => inbox.admit(),
+                HeadTurn::BehindVoid { last, evaluated } => inbox.admit_partition_after(
+                    crate::echo_operation::echo_operation_action_intent_kind_v1(),
+                    &last,
+                    crate::echo_operation::ACTION_BATCH_CANDIDATE_LIMIT_V1
+                        .saturating_sub(evaluated),
+                ),
+                HeadTurn::OtherWork => inbox.admit_outside_partition(
+                    crate::echo_operation::echo_operation_action_intent_kind_v1(),
+                ),
             };
             #[cfg(not(feature = "trusted_runtime"))]
             let admitted = inbox.admit();
 
             if admitted.is_empty() {
+                #[cfg(feature = "trusted_runtime")]
+                if let HeadTurn::BehindVoid { .. } = turn {
+                    late_turns.push_front((key, HeadTurn::OtherWork));
+                }
                 continue;
             }
             // The units this pass committed before this one: an attempt is
@@ -5957,10 +5980,43 @@ impl SchedulerCoordinator {
                         let mut unit_members = BTreeMap::new();
                         // Admitted effects with their selected keys (#1258).
                         let mut effects = Vec::new();
-                        // The batch grows while its members turn out void, so it is read
-                        // by index.
-                        let mut next_member = 0;
-                        while let Some(envelope) = admitted.get(next_member) {
+                        // A void member does not use up the budget: a later id joins
+                        // the unit in its place, so the batch is read by index. The
+                        // unit is then one that a larger budget admits, and one pass
+                        // never evaluates more than a batch (flyingrobots/echo#1834).
+                        // A first turn whose members are all void does not grow: the
+                        // unit would add a record to a pass that may get one from
+                        // another head. It goes on in a late turn.
+                        let evaluated_before = match turn {
+                            HeadTurn::BehindVoid { evaluated, .. } => evaluated,
+                            HeadTurn::First | HeadTurn::OtherWork => 0,
+                        };
+                        let (mut next_member, mut void_members, mut replaced) = (0, 0, 0);
+                        loop {
+                            if next_member == admitted.len()
+                                && replaced < void_members
+                                && (void_members < next_member || evaluated_before > 0)
+                                && evaluated_before + next_member
+                                    < crate::echo_operation::ACTION_BATCH_CANDIDATE_LIMIT_V1
+                            {
+                                replaced += 1;
+                                if let Some(last) = admitted.last().map(IngressEnvelope::ingress_id)
+                                {
+                                    let next = runtime
+                                        .heads
+                                        .inbox_mut(key)
+                                        .ok_or(RuntimeError::UnknownHead(*key))?
+                                        .admit_partition_after(
+                                            crate::echo_operation::echo_operation_action_intent_kind_v1(),
+                                            &last,
+                                            1,
+                                        );
+                                    admitted.extend(next);
+                                }
+                            }
+                            let Some(envelope) = admitted.get(next_member) else {
+                                break;
+                            };
                             next_member += 1;
                             let ingress_id = envelope.ingress_id();
                             let submission_id = runtime
@@ -6077,10 +6133,11 @@ impl SchedulerCoordinator {
                                 preparation
                             };
 
-                            let is_void = matches!(
-                                preparation,
-                                crate::echo_operation::EchoOperationPreparationV1::Void(_)
-                            );
+                            if let crate::echo_operation::EchoOperationPreparationV1::Void(_) =
+                                preparation
+                            {
+                                void_members += 1;
+                            }
                             candidates.push(SchedulerEchoOperationCandidateV1 {
                                 submission_id,
                                 ingress_id,
@@ -6094,23 +6151,6 @@ impl SchedulerCoordinator {
                                 rule_id: admitted_action.installed_operation_id().as_hash(),
                                 preparation,
                             });
-                            // A void member does not use up the budget: the next id
-                            // joins the unit in its place. The unit is then one that
-                            // a larger budget admits, and never more than one batch
-                            // (flyingrobots/echo#1834).
-                            if is_void {
-                                let next = runtime
-                                    .heads
-                                    .inbox_mut(key)
-                                    .ok_or(RuntimeError::UnknownHead(*key))?
-                                    .admit_after_void(
-                                        crate::echo_operation::echo_operation_action_intent_kind_v1(
-                                        ),
-                                        crate::echo_operation::ACTION_BATCH_CANDIDATE_LIMIT_V1,
-                                        admitted.len(),
-                                    );
-                                admitted.extend(next);
-                            }
                         }
                         let (candidates, carried) =
                             crate::echo_operation::settlement::carry_void_forward_v1(candidates);
@@ -6432,8 +6472,20 @@ impl SchedulerCoordinator {
                 Ok(Ok(Some(record))) => record,
                 Ok(Ok(None)) => {
                     #[cfg(feature = "trusted_runtime")]
-                    if !is_after_void_turn && action_attempts.len() == attempts_before {
-                        void_turns.push_back(key);
+                    if action_attempts.len() == attempts_before {
+                        match (turn, admitted.last()) {
+                            (HeadTurn::First, Some(last)) => late_turns.push_back((
+                                key,
+                                HeadTurn::BehindVoid {
+                                    last: last.ingress_id(),
+                                    evaluated: admitted.len(),
+                                },
+                            )),
+                            (HeadTurn::BehindVoid { .. }, _) => {
+                                late_turns.push_front((key, HeadTurn::OtherWork));
+                            }
+                            _ => {}
+                        }
                     }
                     continue;
                 }

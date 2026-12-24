@@ -1843,18 +1843,35 @@ fn void_work_does_not_block_its_own_category() {
 }
 
 /// The place that void work gives up goes to one request, not to the whole
-/// queue: a budget of two decides two.
+/// queue: a budget of two decides two, whether the first turn has something
+/// to decide or not.
 #[test]
 fn a_budget_counts_what_is_not_void() {
-    let mut rig = Rig::new(Shape::BudgetedReads(2), Schedule::at(0, 0, false), false);
-    let reads = failing_reads(&mut rig, 6);
+    for void in [1, 3] {
+        let mut rig = Rig::new(Shape::BudgetedReads(2), Schedule::at(0, 0, false), false);
+        let reads = failing_reads(&mut rig, 6);
+        rig.host_mut().inject_bounded_read_voids_for_test(void);
+        rig.host_mut().tick_once().expect("the pass runs");
+        let expected = (0..6)
+            .map(|index| (void..void + 2).contains(&index))
+            .collect::<Vec<_>>();
+        assert_eq!(decided(&mut rig, &reads), expected, "{void} void");
+        assert_eq!(rig.global_tick(), 1, "one unit decides both");
+    }
+}
+
+/// The other category has its turn after all Actions that the pass may
+/// evaluate, also when those behind the first void one are void too.
+#[test]
+fn other_work_runs_behind_a_queue_of_void_work() {
+    let mut rig = Rig::new(Shape::BudgetedReads(1), Schedule::at(0, 0, false), true);
+    let reads = failing_reads(&mut rig, 3);
+    rig.mix(0, 0, "N");
+    let native = rig.waiting[3].1;
     rig.host_mut().inject_bounded_read_voids_for_test(3);
     rig.host_mut().tick_once().expect("the pass runs");
-    assert_eq!(
-        decided(&mut rig, &reads),
-        [false, false, false, true, true, false]
-    );
-    assert_eq!(rig.global_tick(), 1, "one unit decides both");
+    assert_eq!(decided(&mut rig, &reads), [false; 3]);
+    assert!(rig.decision(&native, false).is_some());
 }
 
 /// The unit's record names its void members beside the decided one, although

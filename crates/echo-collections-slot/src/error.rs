@@ -16,7 +16,8 @@ use echo_edict_canonical::CanonicalValueError;
 pub enum SlotArtifactErrorKind {
     /// The bytes exceed the caller's limit; nothing was decoded.
     TooLarge,
-    /// The bytes are not `edict.canonical-cbor/v1`.
+    /// The bytes are not `edict.canonical-cbor/v1`, or an outcome to encode
+    /// would read back from them as a different value.
     Canonical,
     /// `apiVersion` is not `ambyte.collections.artifact/v1`.
     UnsupportedVersion,

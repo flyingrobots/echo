@@ -6192,6 +6192,7 @@ fn validate_recovered_echo_operation_parent_states(
     let mut bounded_read_rule_ids = BTreeMap::new();
     let mut effect_rule_ids = BTreeMap::new();
     let mut action_scopes = BTreeMap::new();
+    let mut bounded_read_members = BTreeSet::new();
     let mut action_tick_members = BTreeMap::<
         (
             crate::WriterHeadKey,
@@ -6249,6 +6250,9 @@ fn validate_recovered_echo_operation_parent_states(
             })
             .unwrap_or_else(|| (basis.writer_head().worldline_id, basis.worldline_tick()));
         basis_obligations.push((worldline_id, worldline_tick, BasisObligation::Action(index)));
+        if invocation.kind == crate::echo_operation::EchoOperationInvocationKind::BoundedRead {
+            bounded_read_members.insert(*submission_id);
+        }
         action_invocations.push((bytes, invocation));
     }
     // Sort verification references; retained WAL/decision order remains unchanged.
@@ -6377,37 +6381,36 @@ fn validate_recovered_echo_operation_parent_states(
                     "Action parent state cannot be reconstructed",
                     &mut work,
                 )?;
-                // D2 (#1289 review, Codex P1): the writer refuses an effect
-                // stale exactly when its claimed basis is not the frozen
-                // parent's, whatever that claim names, before selection. Its
-                // claimed origin need not be a state the log holds, so a
-                // stale effect refusal is checked against the parent only.
-                let effect_stale = matches!(
-                    outcome,
-                    EchoOperationActionOutcomeV1::Effect(result)
-                        if matches!(result.arm(), crate::EchoOperationEffectArmV1::RefusedStale { .. })
+                // The parent's own basis, as the writer's Tick had it.
+                let deciding_basis = parent_evaluation_basis_v1(
+                    correlation.head_key,
+                    tick_before,
+                    parent_state.state_root(),
+                    &entries,
+                    basis.application_basis(),
                 );
-                let basis_is_current = basis.writer_head() == correlation.head_key
-                    && basis.worldline_tick() == tick_before;
-                let basis_changed = if effect_stale {
-                    if basis
-                        == parent_evaluation_basis_v1(
-                            correlation.head_key,
-                            tick_before,
-                            parent_state.state_root(),
-                            &entries,
-                            basis.application_basis(),
+                // A commit rests on what its basis claims, so the claimed
+                // origin must be a state the log holds and the claimed value
+                // one that state holds. A refusal rests on the parent alone.
+                // The writer records it with the claim as it was made, also
+                // when no state ever held it, so a false claim is no fault of
+                // the record (flyingrobots/echo#1829). Whether the refusal
+                // was lawful is decided below: its basis posture here, its
+                // kind and evidence by re-evaluation at the parent.
+                let commits = match outcome {
+                    EchoOperationActionOutcomeV1::Committed(_) => true,
+                    EchoOperationActionOutcomeV1::Effect(result) => {
+                        matches!(
+                            result.arm(),
+                            crate::EchoOperationEffectArmV1::Committed { .. }
                         )
-                    {
-                        return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
-                            detail: "a stale effect names its parent's basis",
-                        });
                     }
-                    true
-                } else {
-                    // A claimed origin is resolved only for an Action whose
-                    // origin decides its outcome; a stale effect's is not
-                    // (#1279 review, Codex P1).
+                    EchoOperationActionOutcomeV1::Obstructed(_)
+                    | EchoOperationActionOutcomeV1::RejectedFootprintConflict(_)
+                    | EchoOperationActionOutcomeV1::BoundedRead(_)
+                    | EchoOperationActionOutcomeV1::Violated(_) => false,
+                };
+                if commits {
                     let frontier = runtime.worldlines().get(&basis_worldline_id).ok_or(
                         TrustedRuntimeWalError::EchoOperationExecutionMismatch {
                             detail: "Action basis names an unavailable recovery worldline",
@@ -6474,62 +6477,64 @@ fn validate_recovered_echo_operation_parent_states(
                             detail: "Action basis disagrees with reconstructed causal state",
                         });
                     }
-                    let basis_changed = matches!(
-                        outcome,
-                        EchoOperationActionOutcomeV1::Obstructed(obstruction)
-                            if obstruction.kind() == crate::EchoOperationObstructionKindV1::BasisChanged
-                    ) || matches!(
-                        outcome,
-                        EchoOperationActionOutcomeV1::BoundedRead(result)
-                            if matches!(result.arm(), crate::EchoOperationBoundedReadArmV1::RefusedStale { .. })
-                    ) || matches!(
-                        outcome,
-                        EchoOperationActionOutcomeV1::Effect(result)
-                            if matches!(result.arm(), crate::EchoOperationEffectArmV1::RefusedStale { .. })
-                    );
-                    // An Action decided after its origin tick commits only under
-                    // dependency-scoped validity (#837). Recovery recomputes that
-                    // rule at the reconstructed parent state; it does not trust
-                    // the recorded outcome.
-                    let scoped = !basis_is_current
-                        && basis.writer_head() == correlation.head_key
-                        && basis.worldline_tick() < tick_before
-                        && {
-                            let (scanned_to, written) = written_since
-                                .entry((basis_worldline_id, basis.worldline_tick()))
-                                .or_insert_with(|| (basis.worldline_tick(), Some(BTreeSet::new())));
-                            if *scanned_to > tick_before {
-                                *scanned_to = basis.worldline_tick();
-                                *written = Some(BTreeSet::new());
-                            }
-                            crate::echo_operation::extend_echo_operation_written_slots_v1(
-                                recovered_provenance,
-                                basis_worldline_id,
-                                written,
-                                *scanned_to,
-                                tick_before,
-                            );
-                            *scanned_to = tick_before;
-                            crate::echo_operation::recovered_origin_corroborated_v1(
-                                recovered_provenance,
-                                invocation_bytes,
-                                written.as_ref(),
-                            )
+                }
+                let basis_changed = matches!(
+                    outcome,
+                    EchoOperationActionOutcomeV1::Obstructed(obstruction)
+                        if obstruction.kind() == crate::EchoOperationObstructionKindV1::BasisChanged
+                ) || matches!(
+                    outcome,
+                    EchoOperationActionOutcomeV1::BoundedRead(result)
+                        if matches!(result.arm(), crate::EchoOperationBoundedReadArmV1::RefusedStale { .. })
+                ) || matches!(
+                    outcome,
+                    EchoOperationActionOutcomeV1::Effect(result)
+                        if matches!(result.arm(), crate::EchoOperationEffectArmV1::RefusedStale { .. })
+                );
+                // The writer's rule (`action_basis_validity_v1`): a basis
+                // holds when it is the parent's in every coordinate, or, for
+                // a fixed operation decided after its origin tick, under
+                // dependency-scoped validity (#837). Recovery recomputes that
+                // rule at the reconstructed parent state; it does not trust
+                // the recorded outcome, and an Action is recorded as stale
+                // exactly when its basis does not hold.
+                let scoped = basis != deciding_basis
+                    && basis.writer_head() == correlation.head_key
+                    && basis.worldline_tick() < tick_before
+                    && {
+                        let (scanned_to, written) = written_since
+                            .entry((basis_worldline_id, basis.worldline_tick()))
+                            .or_insert_with(|| (basis.worldline_tick(), Some(BTreeSet::new())));
+                        if *scanned_to > tick_before {
+                            *scanned_to = basis.worldline_tick();
+                            *written = Some(BTreeSet::new());
                         }
-                        && crate::echo_operation::scoped_action_basis_holds_for_bytes_v1(
-                            installed,
-                            invocation_bytes,
-                            correlation.head_key,
+                        crate::echo_operation::extend_echo_operation_written_slots_v1(
+                            recovered_provenance,
+                            basis_worldline_id,
+                            written,
+                            *scanned_to,
                             tick_before,
-                            parent_state,
                         );
-                    if basis_changed == (basis_is_current || scoped) {
-                        return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
-                            detail: "Action basis posture disagrees with the scheduler Tick parent",
-                        });
+                        *scanned_to = tick_before;
+                        crate::echo_operation::recovered_origin_corroborated_v1(
+                            recovered_provenance,
+                            invocation_bytes,
+                            written.as_ref(),
+                        )
                     }
-                    basis_changed
-                };
+                    && crate::echo_operation::scoped_action_basis_holds_for_bytes_v1(
+                        installed,
+                        invocation_bytes,
+                        correlation.head_key,
+                        tick_before,
+                        parent_state,
+                    );
+                if basis_changed == (basis == deciding_basis || scoped) {
+                    return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                        detail: "Action basis posture disagrees with the scheduler Tick parent",
+                    });
+                }
                 let transition = entries
                     .get(&(correlation.head_key.worldline_id, tick_before))
                     .ok_or(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
@@ -6616,17 +6621,6 @@ fn validate_recovered_echo_operation_parent_states(
                     // the function the writer calls; a record that differs
                     // is refused.
                     EchoOperationActionOutcomeV1::BoundedRead(result) => {
-                        let deciding_basis = if basis_is_current {
-                            basis
-                        } else {
-                            parent_evaluation_basis_v1(
-                                correlation.head_key,
-                                tick_before,
-                                parent_state.state_root(),
-                                &entries,
-                                basis.application_basis(),
-                            )
-                        };
                         let evaluation = crate::echo_operation::rederive_bounded_read_v1(
                             installed,
                             invocation_bytes,
@@ -6800,6 +6794,13 @@ fn validate_recovered_echo_operation_parent_states(
                             match &evaluation {
                         EchoOperationPreparationV1::Obstructed(reconstructed)
                             if reconstructed.has_same_predecision_evidence(obstruction) => {}
+                        // C016 rule 5a: a fixed-only unit settles an
+                        // invariant cause as its obstruction. The replay
+                        // below refuses it in a unit that would have aborted.
+                        EchoOperationPreparationV1::Violated(violator)
+                            if violator
+                                .obstruction
+                                .has_same_predecision_evidence(obstruction) => {}
                         EchoOperationPreparationV1::Prepared(_)
                             if obstruction.kind()
                                 == crate::EchoOperationObstructionKindV1::BudgetExceeded => {}
@@ -6947,7 +6948,19 @@ fn validate_recovered_echo_operation_parent_states(
             .collect::<Result<Vec<_>, _>>()?;
         let state_root_before = reconstructed_state.state_root();
         // A recorded commit is replayed as a commit: whether its unit holds
-        // a bounded read does not change a unit that committed.
+        // a bounded read does not change a unit that committed. A violator
+        // is the exception: beside a bounded read it aborts the unit (C016
+        // N6-b), so such a commit is no record of the writer's.
+        let violated = candidates.iter().any(|candidate| {
+            matches!(
+                candidate.preparation,
+                EchoOperationPreparationV1::Violated(_)
+            )
+        });
+        let violated_beside_a_bounded_read = violated
+            && members
+                .iter()
+                .any(|(_, submission_id)| bounded_read_members.contains(submission_id));
         let crate::echo_operation::EchoOperationActionBatchSettlementV1::Commit(
             reconstructed_batch,
         ) = settle_action_batch_v1(
@@ -6958,7 +6971,7 @@ fn validate_recovered_echo_operation_parent_states(
             state_root_before,
             commit_global_tick,
             policy_id,
-            false,
+            violated_beside_a_bounded_read,
         )
         .map_err(|_| TrustedRuntimeWalError::EchoOperationExecutionMismatch {
             detail: "Action Tick composition cannot be reconstructed",
@@ -7610,6 +7623,11 @@ fn validate_recovered_echo_operation_action_outcomes(
         if envelope.ingress_id() != *ingress_id {
             return Err(TrustedRuntimeWalError::SchedulerTickBatchMismatch);
         }
+        if !commit_can_hold_v1(invocation.kind, outcome) {
+            return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                detail: "an Action outcome is not one that its kind of member can have",
+            });
+        }
         let invocation_admission_id = match outcome {
             EchoOperationActionOutcomeV1::Committed(receipt) => {
                 Some(receipt.invocation_admission_id())
@@ -7711,9 +7729,7 @@ fn validate_recovered_echo_operation_action_outcomes(
             // invocation's, and it was decided in this commit. Its result is
             // re-derived at the commit's parent (parent-state validation).
             EchoOperationActionOutcomeV1::BoundedRead(result) => {
-                if invocation.kind
-                    != crate::echo_operation::EchoOperationInvocationKind::BoundedRead
-                    || !bounded_read_arm_binds_invocation_v1(result.arm(), &invocation)
+                if !bounded_read_arm_binds_invocation_v1(result.arm(), &invocation)
                     || !matches!(
                         result.coordinate(),
                         Some(crate::EchoOperationActionCoordinateV1::Commit(_))
@@ -7726,9 +7742,7 @@ fn validate_recovered_echo_operation_action_outcomes(
             // this commit; its arm is re-derived at the commit's parent
             // (parent-state validation, flyingrobots/echo#1227).
             EchoOperationActionOutcomeV1::Effect(result) => {
-                if invocation.kind
-                    != crate::echo_operation::EchoOperationInvocationKind::EdictEffect
-                    || result.invocation_id() != invocation.invocation_id.as_hash()
+                if result.invocation_id() != invocation.invocation_id.as_hash()
                     || !matches!(
                         result.coordinate(),
                         Some(crate::EchoOperationActionCoordinateV1::Commit(_))
@@ -9085,6 +9099,87 @@ fn action_decision_coordinate_matches_correlation_v1(
             && coordinate.tick_receipt_digest() == correlation.tick_receipt_digest
             && coordinate.member_index() == member_index
     })
+}
+
+/// Whether the writer can record `outcome` in a commit for a member of
+/// `kind` (flyingrobots/echo#1829). Each kind of member has its own way
+/// through preparation and settlement, so the label alone can show that the
+/// writer did not make a record. The matches name every variant: a new kind,
+/// outcome or obstruction kind does not compile until it has its place.
+///
+/// A record that passes is one of a lawful form, and no more than that. The
+/// parent decides whether it is right (parent-state validation).
+const fn commit_can_hold_v1(
+    kind: crate::echo_operation::EchoOperationInvocationKind,
+    outcome: &EchoOperationActionOutcomeV1,
+) -> bool {
+    use crate::echo_operation::EchoOperationInvocationKind as Member;
+    use crate::EchoOperationObstructionKindV1 as Obstruction;
+    use EchoOperationActionOutcomeV1 as Outcome;
+    match (kind, outcome) {
+        // A violation aborts its unit, or a unit of fixed operations settles
+        // it as an obstruction. No commit holds one.
+        (
+            Member::AnchoredNodeAttachmentCompareAndSet { .. }
+            | Member::AnchoredNodeAttachmentCreateIfAbsent
+            | Member::BoundedRead
+            | Member::EdictEffect,
+            Outcome::Violated(_),
+        )
+        // A fixed operation has no arms of its own.
+        | (
+            Member::AnchoredNodeAttachmentCompareAndSet { .. }
+            | Member::AnchoredNodeAttachmentCreateIfAbsent,
+            Outcome::BoundedRead(_) | Outcome::Effect(_),
+        )
+        | (Member::BoundedRead, Outcome::Effect(_))
+        // Everything an effect can come to, its commit included, is an arm
+        // of its own (flyingrobots/echo#1258).
+        | (
+            Member::EdictEffect,
+            Outcome::Committed(_)
+            | Outcome::RejectedFootprintConflict(_)
+            | Outcome::Obstructed(_)
+            | Outcome::BoundedRead(_),
+        ) => false,
+        (
+            Member::AnchoredNodeAttachmentCompareAndSet { .. }
+            | Member::AnchoredNodeAttachmentCreateIfAbsent,
+            Outcome::Committed(_)
+            | Outcome::RejectedFootprintConflict(_)
+            | Outcome::Obstructed(_),
+        )
+        | (
+            Member::BoundedRead,
+            Outcome::Committed(_)
+            | Outcome::RejectedFootprintConflict(_)
+            | Outcome::BoundedRead(_),
+        )
+        | (Member::EdictEffect, Outcome::Effect(_)) => true,
+        (Member::BoundedRead, Outcome::Obstructed(obstruction)) => match obstruction.kind() {
+            // A read that was prepared, in a Tick too large to compose.
+            Obstruction::BudgetExceeded => true,
+            // A read whose package left after admission. The log shows that
+            // the package is installed.
+            Obstruction::OperationUnavailable
+            // A stale read is `RefusedStale`, and one that its evaluation
+            // stops is `Failed` (ruling C016 N2).
+            | Obstruction::BasisChanged
+            | Obstruction::NodeMissing
+            | Obstruction::NodeTypeMismatch
+            | Obstruction::AttachmentMissing
+            | Obstruction::AttachmentNotAtom
+            | Obstruction::AttachmentTypeMismatch
+            | Obstruction::PreconditionMismatch
+            | Obstruction::ReplacementTooLarge
+            | Obstruction::ObservationChanged
+            | Obstruction::ObservationUnavailable
+            // A violator beside a read aborts the unit (O10).
+            | Obstruction::EvaluationAuthorityMismatch
+            | Obstruction::FootprintViolation
+            | Obstruction::ResultProjectionInvalid => false,
+        },
+    }
 }
 
 fn wal_tick_decision_for_action_outcome(outcome: &EchoOperationActionOutcomeV1) -> WalTickDecision {

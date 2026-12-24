@@ -10073,7 +10073,7 @@ mod writer_lease_tests {
                 assert!(log.exists(made)?, "it was made");
                 Err(std::io::ErrorKind::PermissionDenied.into())
             });
-            let error = answer.err().expect("not opened").to_string();
+            let error = answer.map(|_| ()).expect_err("opened").to_string();
             assert!(error.contains(WAL_LEASE_SCRATCH_DIR), "{error}");
             let left = log.entries(Path::new("")).expect("entries");
             assert_eq!(left, Vec::<PathBuf>::new());

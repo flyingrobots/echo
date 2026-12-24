@@ -253,6 +253,8 @@ enum Shape {
     Reads,
     /// As `Reads`, with one envelope admitted per pass.
     BudgetedReads,
+    /// As `Reads`, with a second head on the worldline.
+    ReadsOnTwoHeads,
 }
 
 #[derive(Clone, Copy)]
@@ -322,6 +324,10 @@ fn budgeted(host: &TrustedRuntimeHost, head: WriterHeadKey) -> TrustedRuntimeHos
             true,
         ))
         .expect("the head registers");
+    TrustedRuntimeHost::new(runtime, engine_of_a_world()).expect("the host initializes")
+}
+
+fn engine_of_a_world() -> warp_core::Engine {
     let mut store = GraphStore::default();
     let root = make_node_id("root");
     store.insert_node(
@@ -330,11 +336,49 @@ fn budgeted(host: &TrustedRuntimeHost, head: WriterHeadKey) -> TrustedRuntimeHos
             ty: make_type_id("world"),
         },
     );
-    let engine = EngineBuilder::new(store, root)
+    EngineBuilder::new(store, root)
         .scheduler(SchedulerKind::Radix)
         .workers(1)
-        .build();
-    TrustedRuntimeHost::new(runtime, engine).expect("the host initializes")
+        .build()
+}
+
+/// The worldline of `host` in a new host with two heads that admit all they
+/// have. Returns them in the order of the pass.
+fn with_a_second_head(
+    host: &TrustedRuntimeHost,
+    first: WriterHeadKey,
+) -> (TrustedRuntimeHost, Vec<WriterHeadKey>) {
+    let state = host
+        .runtime()
+        .worldlines()
+        .get(&first.worldline_id)
+        .expect("the worldline is registered")
+        .state()
+        .clone();
+    let second = (0..64)
+        .map(|label| WriterHeadKey {
+            worldline_id: first.worldline_id,
+            head_id: warp_core::make_head_id(&format!("second-{label}")),
+        })
+        .find(|second| *second > first)
+        .expect("a head behind the first one");
+    let mut runtime = WorldlineRuntime::new();
+    runtime
+        .register_worldline(first.worldline_id, state)
+        .expect("the worldline registers");
+    for (head, is_default) in [(first, true), (second, false)] {
+        runtime
+            .register_writer_head(WriterHead::with_routing(
+                head,
+                PlaybackMode::Play,
+                InboxPolicy::AcceptAll,
+                None,
+                is_default,
+            ))
+            .expect("the head registers");
+    }
+    let host = TrustedRuntimeHost::new(runtime, engine_of_a_world()).expect("the host initializes");
+    (host, vec![first, second])
 }
 
 struct Rig {
@@ -379,6 +423,11 @@ impl Rig {
                 let (host, head) = bounded_read_reopen::bare_host(b"hello");
                 (host, vec![head], vec![bounded_read_reopen::root()])
             }
+            Shape::ReadsOnTwoHeads => {
+                let (host, head) = bounded_read_reopen::bare_host(b"hello");
+                let (host, heads) = with_a_second_head(&host, head);
+                (host, heads, vec![bounded_read_reopen::root()])
+            }
             Shape::BudgetedReads => {
                 let (host, head) = bounded_read_reopen::bare_host(b"hello");
                 (
@@ -400,7 +449,10 @@ impl Rig {
                 }),
         )
         .expect("the log opens");
-        let installed = if matches!(shape, Shape::Reads | Shape::BudgetedReads) {
+        let installed = if matches!(
+            shape,
+            Shape::Reads | Shape::BudgetedReads | Shape::ReadsOnTwoHeads
+        ) {
             install_package(&mut host);
             None
         } else {
@@ -465,7 +517,10 @@ impl Rig {
                     self.seen.decisions
                 )
             });
-        if matches!(self.shape, Shape::Reads | Shape::BudgetedReads) {
+        if matches!(
+            self.shape,
+            Shape::Reads | Shape::BudgetedReads | Shape::ReadsOnTwoHeads
+        ) {
             install_grant(&mut host, &bounded_read_reopen::grant());
         } else {
             host.install_echo_operation_action_admission_policy_v1(invocation_policy());
@@ -1386,6 +1441,71 @@ fn a_turn_that_records_an_attempt_does_not_pass_on() {
     rig.host_mut().tick_once().expect("the next pass runs");
     assert_eq!(rig.decision(&native, false).as_deref(), Some("Applied"));
     assert_eq!(rig.global_tick(), 2);
+}
+
+/// Submits a read to one of the heads. It names a value the atom does not
+/// hold, so no commit makes it stale.
+fn read_at(rig: &mut Rig, head: usize, label: &str) {
+    rig.heads.swap(0, head);
+    rig.read(label.as_bytes(), true, label);
+    rig.heads.swap(0, head);
+}
+
+/// Runs passes in which every read is void, and returns what each decided.
+fn decided_per_void_pass(rig: &mut Rig, passes: usize) -> Vec<Vec<String>> {
+    (0..passes)
+        .map(|_| {
+            // Each head evaluates its read at most once per pass.
+            let heads = rig.heads.len();
+            rig.host_mut().inject_bounded_read_voids_for_test(heads);
+            rig.host_mut().tick_once().expect("the pass runs");
+            let mut decided = Vec::new();
+            for (label, id, action) in std::mem::take(&mut rig.waiting) {
+                if rig.decision(&id, action).is_some() {
+                    decided.push(label);
+                } else {
+                    rig.waiting.push((label, id, action));
+                }
+            }
+            decided
+        })
+        .collect()
+}
+
+/// A filesystem log takes one Tick transaction per pass and undoes a pass
+/// that has two. The first head has a read that stays void and a native
+/// intent, the second one a native intent. If the first head took its second
+/// turn beside the commit of the other one, every pass would be undone.
+#[test]
+fn a_void_turn_adds_no_record_to_a_pass_that_has_one() {
+    let mut rig = Rig::new(Shape::ReadsOnTwoHeads, Schedule::at(0, 0, false), true);
+    read_at(&mut rig, 0, "A");
+    rig.mix(0, 0, "N0");
+    rig.mix(1, 0, "N1");
+    assert_eq!(
+        decided_per_void_pass(&mut rig, 3),
+        [vec!["N1"], vec!["N0"], vec![]]
+    );
+    rig.host_mut().inject_bounded_read_voids_for_test(0);
+    rig.host_mut().tick_once().expect("the last pass runs");
+    let read = rig.waiting[0].1;
+    assert!(rig.decision(&read, true).is_some(), "it is not void now");
+}
+
+/// Two heads whose Actions are all void, with other work behind both: the
+/// first second turn that records ends the pass, and the tick it moves gives
+/// the next pass to the other one.
+#[test]
+fn one_second_turn_records_per_pass() {
+    let mut rig = Rig::new(Shape::ReadsOnTwoHeads, Schedule::at(0, 0, false), true);
+    for head in [0, 1] {
+        read_at(&mut rig, head, &format!("A{head}"));
+        rig.mix(head, 0, &format!("N{head}"));
+    }
+    assert_eq!(
+        decided_per_void_pass(&mut rig, 3),
+        [vec!["N0"], vec!["N1"], vec![]]
+    );
 }
 
 /// Void work and nothing else: no pass records anything, however often it is

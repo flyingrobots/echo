@@ -1565,10 +1565,11 @@ pub struct WorldlineRuntime {
     strands: StrandRegistry,
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     fail_next_echo_operation_action_tick_construction: bool,
-    /// Fault injection: the next bounded read's preparation meets a
-    /// candidate-local infrastructure interruption and is void (C007 M7).
+    /// Fault injection: how many of the next bounded reads meet a
+    /// candidate-local infrastructure interruption at their preparation and
+    /// are void (C007 M7).
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
-    void_next_bounded_read: bool,
+    void_next_bounded_reads: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -1907,13 +1908,20 @@ impl WorldlineRuntime {
     }
 
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
-    pub(crate) fn inject_bounded_read_void_for_test(&mut self) {
-        self.void_next_bounded_read = true;
+    pub(crate) fn inject_bounded_read_voids_for_test(&mut self, count: usize) {
+        self.void_next_bounded_reads = count;
+    }
+
+    #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
+    pub(crate) const fn bounded_read_voids_left_for_test(&self) -> usize {
+        self.void_next_bounded_reads
     }
 
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]
     fn take_bounded_read_void_for_test(&mut self) -> bool {
-        std::mem::take(&mut self.void_next_bounded_read)
+        let injected = self.void_next_bounded_reads > 0;
+        self.void_next_bounded_reads = self.void_next_bounded_reads.saturating_sub(1);
+        injected
     }
 
     #[cfg(all(feature = "trusted_runtime", any(test, feature = "host_test")))]

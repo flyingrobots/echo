@@ -9881,14 +9881,13 @@ fn ensure_log_is_one_file_system(log: &LogDirectory) -> Result<(), WalStoreError
 /// is opened is what was made, and no two leases hold one directory. A stop in
 /// between leaves an empty directory with such a name.
 fn replace_lease_scratch(log: &LogDirectory) -> Result<LogDirectory, WalStoreError> {
-    replace_lease_scratch_in_steps(log, || ())
+    replace_lease_scratch_opening_with(log, LogDirectory::open_directory)
 }
 
-/// [`replace_lease_scratch`], calling `before_open` between the making of the
-/// new directory and its opening.
-fn replace_lease_scratch_in_steps(
+/// [`replace_lease_scratch`], opening the new directory with `open`.
+fn replace_lease_scratch_opening_with(
     log: &LogDirectory,
-    before_open: impl FnOnce(),
+    open: impl FnOnce(&LogDirectory, &Path) -> std::io::Result<LogDirectory>,
 ) -> Result<LogDirectory, WalStoreError> {
     let path = Path::new(WAL_LEASE_SCRATCH_DIR);
     let failed = |error: std::io::Error| in_scratch(path, &error);
@@ -9906,8 +9905,7 @@ fn replace_lease_scratch_in_steps(
             Err(error) => return Err(failed(error)),
         }
     };
-    before_open();
-    let ready = log.open_directory(&made).and_then(|scratch| {
+    let ready = open(log, &made).and_then(|scratch| {
         log.rename_to(&made, log, path)?;
         Ok(scratch)
     });
@@ -10051,8 +10049,9 @@ mod writer_lease_tests {
         let log = LogDirectory::open(&root).expect("open").expect("present");
         let log = Arc::new(log);
         let mut later = None;
-        let earlier = replace_lease_scratch_in_steps(&log, || {
+        let earlier = replace_lease_scratch_opening_with(&log, |directory, made| {
             later = Some(acquire_writer_epoch_lock(&log).expect("later writer"));
+            directory.open_directory(made)
         });
         let later = later.expect("taken");
         let makes = |scratch: &LogDirectory, name| scratch.create_new(Path::new(name)).is_ok();
@@ -10065,22 +10064,55 @@ mod writer_lease_tests {
 
     /// The new directory cannot be opened. It does not stay, so that a lease
     /// that is tried again and again leaves nothing.
-    #[cfg(unix)]
     #[test]
     fn a_scratch_directory_that_cannot_be_opened_is_removed() {
-        use std::os::unix::fs::PermissionsExt;
         let root = scratch_root();
         let log = LogDirectory::open(&root).expect("open").expect("present");
         for _ in 0..2 {
-            let answer = replace_lease_scratch_in_steps(&log, || {
-                let made = root.join(format!("{WAL_LEASE_SCRATCH_DIR}-0"));
-                fs::set_permissions(made, fs::Permissions::from_mode(0o000)).expect("close it");
+            let answer = replace_lease_scratch_opening_with(&log, |log, made| {
+                assert!(log.exists(made)?, "it was made");
+                Err(std::io::ErrorKind::PermissionDenied.into())
             });
-            // Root opens it nevertheless, and then it has its final name.
-            if let Err(error) = answer {
-                assert!(error.to_string().contains(WAL_LEASE_SCRATCH_DIR), "{error}");
-                let left = log.entries(Path::new("")).expect("entries");
-                assert_eq!(left, Vec::<PathBuf>::new());
+            let error = answer.err().expect("not opened").to_string();
+            assert!(error.contains(WAL_LEASE_SCRATCH_DIR), "{error}");
+            let left = log.entries(Path::new("")).expect("entries");
+            assert_eq!(left, Vec::<PathBuf>::new());
+        }
+        replace_lease_scratch(&log).expect("the next lease");
+        fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");
+    }
+
+    /// The new directory permits nothing. macOS does not open it for a user
+    /// other than root. Linux opens it for every user, because the handle only
+    /// names the directory (`O_PATH`). No numbered directory stays either way,
+    /// and what was opened is the scratch directory of the lease.
+    #[cfg(unix)]
+    #[test]
+    fn a_scratch_directory_without_permissions_leaves_no_numbered_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch_root();
+        let scratch_path = Path::new(WAL_LEASE_SCRATCH_DIR);
+        let set_mode = |path: &Path, mode| {
+            fs::set_permissions(root.join(path), fs::Permissions::from_mode(mode)).expect("mode");
+        };
+        let log = LogDirectory::open(&root).expect("open").expect("present");
+        for _ in 0..2 {
+            let answer = replace_lease_scratch_opening_with(&log, |log, made| {
+                set_mode(made, 0o000);
+                log.open_directory(made)
+            });
+            let left = log.entries(Path::new("")).expect("entries");
+            match answer {
+                Ok(scratch) => {
+                    assert_eq!(left, [scratch_path.to_path_buf()]);
+                    set_mode(scratch_path, 0o700);
+                    scratch.create_new(Path::new("file")).expect("make");
+                    assert!(log.exists(&scratch_path.join("file")).expect("look"));
+                }
+                Err(error) => {
+                    assert!(error.to_string().contains(WAL_LEASE_SCRATCH_DIR), "{error}");
+                    assert_eq!(left, Vec::<PathBuf>::new());
+                }
             }
         }
         fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");

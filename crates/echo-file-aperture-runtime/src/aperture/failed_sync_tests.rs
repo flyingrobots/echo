@@ -363,8 +363,9 @@ fn unfinished(finished: usize) -> (Ready, Vec<BTreeMap<PathBuf, Vec<u8>>>) {
 /// absence of settlement can be independently established. Never silently
 /// reconsider an uncertain operation as new." So the answer has to be
 /// `OutcomeUnknown` here. Recovery sets the piece aside and tells nobody what
-/// is in it, and the operation is decided as a new one. A separate task
-/// corrects that and replaces this test.
+/// is in it, and the operation is decided as a new one.
+/// flyingrobots/echo#1837 makes recovery report the piece, and
+/// flyingrobots/echo#1838 corrects the answer and replaces this test.
 #[test]
 fn known_defect_an_operation_in_an_unfinished_submission_is_decided_as_new() {
     let (was, left) = unfinished(0);
@@ -397,7 +398,8 @@ fn known_defect_an_operation_in_an_unfinished_submission_is_decided_as_new() {
 /// The same rule. The submission is whole and its decision is an unfinished
 /// piece. Opening decides the operation again, and does not say that a
 /// decision may have been made. Under another grant it decides otherwise than
-/// the piece says. A separate task corrects that and replaces this test.
+/// the piece says. flyingrobots/echo#1837 makes recovery hold the submission
+/// back, and flyingrobots/echo#1838 corrects the answer and replaces this test.
 #[test]
 fn known_defect_an_unfinished_decision_is_ignored_and_made_again() {
     let (was, left) = unfinished(1);

@@ -109,6 +109,32 @@ fn an_effect_recorded_as_a_fixed_refusal_keeps_the_log_closed() {
     no_fixed_label_opens(Rig::effect);
 }
 
+/// `BudgetExceeded` is the one label that a fixed operation and a bounded
+/// read share: a Tick too large to compose refuses what it prepared. A Tick
+/// that composes does not, so a member that would commit is refused under it,
+/// where the Tick is put together again.
+#[test]
+fn a_sound_member_recorded_as_over_budget_keeps_the_log_closed() {
+    for member in [read, Rig::honest_write] {
+        for unit in UNITS {
+            let dir = wal_dir();
+            let mut rig = Rig::new(dir.path(), descending());
+            let bytes = member(&rig);
+            let wrong = invocation_id(&bytes);
+            inject_mislabel_for_test(wrong, Some(Kind::BudgetExceeded));
+            let ids = submit(&mut rig, unit, bytes);
+            rig.host.tick_once().expect("the Tick runs");
+            inject_mislabel_for_test(wrong, None);
+            let kind = obstruction(&rig.outcome(&ids[0])).kind();
+            assert_eq!(kind, Kind::BudgetExceeded);
+            drop(rig);
+            if let Ok((_, head)) = reopen(dir.path(), descending()) {
+                panic!("{unit:?}: the log opened on {head:?}");
+            }
+        }
+    }
+}
+
 /// One outcome of each form, as a live host reports them.
 fn sample_outcomes() -> Vec<(&'static str, EchoOperationActionOutcomeV1)> {
     let dir = wal_dir();

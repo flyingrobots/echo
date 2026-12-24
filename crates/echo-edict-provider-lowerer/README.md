@@ -325,8 +325,8 @@ profile names `echo.span-ir/v1` while effect adapters accept `echo.span-ir/v2`,
 the same tolerance the bounded-read route already has.
 
 The lowerer accepts exactly two target profiles: `echo.dpo@1` and the effect
-profile `echo.dpo@2` (#985). `echo.dpo@2` admits only this route; every other
-route refuses it with `echo.dpo@2 admits only authored effect programs`. Its
+profile `echo.dpo@2` (#985). `echo.dpo@2` admits only this route and the
+collections slot judgment below; every other route refuses it with `echo.dpo@2 admits only authored effect programs`. Its
 catalog, `echo.dpo.intrinsics/v3`, declares the runtime's effect intrinsics as
 `echo.dpo@2.*` and the profile names `echo.span-ir/v3`; the lowerer still accepts
 ordered `echo.span-ir/v2` Target IR, so effect steps can pass the judgment
@@ -336,12 +336,12 @@ either namespace.
 
 ## Collections slot judgment (echo#1455)
 
-A request that carries an auxiliary semantic input labelled `collections-slot-package` or `collections-slot-requirement` is a slot judgment, run by the one shared `echo_collections_slot::judgment::judge_slot_artifact` (echo#1125) with Echo's offer and ceilings. The request needs the `echo.dpo@2` target profile, exactly one package (domain `ambyte.collections.artifact/v1`) and exactly one requirement header (domain `echo.collections-slot-requirement/v1`, a canonical map of `apiVersion`, `semanticsId`, `semanticsDigest` and `features`), each digest-bound, and no requested outputs. Core is not read. Acceptance is a success with no outputs and no diagnostics. A refusal carries the first failed judgment as `echo.provider.collections-slot.<code>`:
+A request that carries an auxiliary semantic input labelled `collections-slot-package` or `collections-slot-requirement` is a slot judgment, run by the one shared `echo_collections_slot::judgment::judge_slot_artifact` (echo#1125) with Echo's offer and ceilings. The request needs the `echo.dpo@2` target profile, exactly one package (domain `ambyte.collections.artifact/v1`) and exactly one requirement header (domain `echo.collections-slot-requirement/v1`, a canonical map of `apiVersion`, `semanticsId`, `semanticsDigest` and `features`), each digest-bound, and no requested outputs. Core must be canonically digest-bound, but its content is not used. A slot judgment also accepts an outcome artifact: it checks the artifact's semantics, features and target roots, not whether the outcome happened, so acceptance grants no authority. Acceptance is a success with no outputs and no diagnostics. A refusal carries the first failed judgment as `echo.provider.collections-slot.<code>`:
 
-| Judgment | Refusal kind | Code suffix |
-| --- | --- | --- |
-| malformed package or requirement, a semantic digest or feature that disagrees with the requirement | `InvalidSemanticArtifact` | `artifact`, `requirement`, `artifact-semantics-mismatch`, `undeclared-feature`, `overdeclared-feature` |
-| semantics or feature Echo does not offer, a limit over Echo's ceiling | `UnsupportedSemantics` | `semantics-mismatch`, `unsupported-feature`, `budget-exceeded` |
-| a root that targets another profile | `UnsupportedTargetProfile` | `target-profile-mismatch` |
+| Judgment                                                                                           | Refusal kind               | Code suffix                                                                                            |
+| -------------------------------------------------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------ |
+| malformed package or requirement, a semantic digest or feature that disagrees with the requirement | `InvalidSemanticArtifact`  | `artifact`, `requirement`, `artifact-semantics-mismatch`, `undeclared-feature`, `overdeclared-feature` |
+| semantics or feature Echo does not offer, a limit over Echo's ceiling                              | `UnsupportedSemantics`     | `semantics-mismatch`, `unsupported-feature`, `budget-exceeded`                                         |
+| a root that targets another profile                                                                | `UnsupportedTargetProfile` | `target-profile-mismatch`                                                                              |
 
-A wrong input count, domain or digest binding is `InvalidSemanticArtifact` (`input-count`, `input-domain`, `input-binding`, `requirement-shape`); another target profile is `UnsupportedTargetProfile` (`profile-required`); a requested output is `UnsupportedOutputRole` (`no-outputs`). The verifier and the lowerer reach the same verdict on the same bytes. Tests: `tests/collections_slot_component.rs`.
+A wrong input count, domain or digest binding is `InvalidSemanticArtifact` (`input-count`, `input-domain`, `input-binding`, `requirement-shape`), as is a Core that is not canonically digest-bound (`request-binding`); both binding refusals carry the second `artifact-binding` diagnostic described above; another target profile is `UnsupportedTargetProfile` (`profile-required`); a requested output is `UnsupportedOutputRole` (`no-outputs`). The verifier and the lowerer reach the same verdict on the same bytes. Tests: `tests/collections_slot_component.rs`.

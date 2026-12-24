@@ -14,8 +14,10 @@ implementations check each other through Ambyte's golden vectors
 
 `SlotArtifact::encode_outcome(semantics_digest, &outcome)` is the one encoder:
 it writes an outcome artifact (admitted or refused) as canonical bytes that
-decode back to an equal outcome, and refuses a failure that is not a pair of
-the v1 failure table (`SLOT_FAILURE_TABLE`). Re-encoding Ambyte's golden
+decode back to an equal outcome. It decodes the bytes before it returns them,
+so it refuses an outcome that the decoder would refuse or read back unequal,
+and a failure that is not a pair of the v1 failure table
+(`SLOT_FAILURE_TABLE`). Re-encoding Ambyte's golden
 outcome reproduces its bytes (echo#1676).
 
 `SlotArtifact::decode(bytes, max_bytes)` checks these in order:

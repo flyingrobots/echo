@@ -82,15 +82,25 @@ impl SlotArtifact {
     ///
     /// # Errors
     ///
-    /// Refuses a failure that is not a pair of the v1 failure table, and a
-    /// value that does not encode. It does not re-run the decoder's other
-    /// checks, so callers that publish the bytes decode them first. The
-    /// artifact declares no features.
+    /// Refuses a failure that is not a pair of the v1 failure table, a value
+    /// that does not encode, any outcome [`Self::decode`] would refuse (with
+    /// its kind), and one that would read back unequal, such as an embedded
+    /// map whose entries are not in canonical order
+    /// ([`SlotArtifactErrorKind::Canonical`]). The artifact declares no
+    /// features.
     pub fn encode_outcome(
         semantics_digest: [u8; 32],
         outcome: &Outcome,
     ) -> Result<Vec<u8>, SlotArtifactError> {
-        encode::outcome_artifact(semantics_digest, outcome)
+        let bytes = encode::outcome_artifact(semantics_digest, outcome)?;
+        let decoded = Self::decode(&bytes, bytes.len())?;
+        if !matches!(&decoded.body, Body::Outcome(read) if **read == *outcome) {
+            return Err(SlotArtifactError::new(
+                SlotArtifactErrorKind::Canonical,
+                "the outcome would read back as a different value",
+            ));
+        }
+        Ok(bytes)
     }
 
     /// The `ambyte.collections/v1` semantic resource digest the artifact binds.

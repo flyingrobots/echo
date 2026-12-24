@@ -91,7 +91,8 @@ pub(crate) fn judge_request(
             "a slot judgment carries exactly the package and the requirement header",
         ));
     }
-    crate::artifact_binding::validate_binding(&request.core).map_err(|_| bad_bind("core"))?;
+    crate::artifact_binding::validate_binding(&request.core)
+        .map_err(|failure| failure.refuse(bad_bind("core"), &request.core))?;
     let package = single_input(request, PACKAGE_LABEL, PACKAGE_DOMAIN)?;
     let header = single_input(request, REQUIREMENT_LABEL, REQUIREMENT_DOMAIN)?;
     let requirement = requirement_header(header)?;
@@ -135,11 +136,14 @@ fn single_input<'a>(
             "the slot input has the wrong artifact domain",
         ));
     }
-    crate::artifact_binding::validate_binding(&input.artifact).map_err(|_| {
-        invalid(
-            label,
-            "input-binding",
-            "the slot input is not canonically digest-bound",
+    crate::artifact_binding::validate_binding(&input.artifact).map_err(|failure| {
+        failure.refuse(
+            invalid(
+                label,
+                "input-binding",
+                "the slot input is not canonically digest-bound",
+            ),
+            &input.artifact,
         )
     })?;
     Ok(&input.artifact)
@@ -251,6 +255,6 @@ fn bad_bind(subject: &str) -> ProviderRefusalV1 {
     invalid(
         subject,
         "request-binding",
-        "the request's Core and Target IR must be canonically digest-bound",
+        "the request's Core must be canonically digest-bound",
     )
 }

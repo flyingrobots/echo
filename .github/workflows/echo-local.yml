@@ -4,9 +4,6 @@ name: Echo local runner check
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ci/echo-local-runner]
-    paths: [.github/workflows/echo-local.yml]
 
 permissions:
   contents: read

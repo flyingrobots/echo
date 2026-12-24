@@ -253,8 +253,8 @@ enum Shape {
     Reads,
     /// As `Reads`, with at most this many envelopes admitted per pass.
     BudgetedReads(u32),
-    /// As `Reads`, with a second head on the worldline.
-    ReadsOnTwoHeads,
+    /// As `BudgetedReads`, with a second head on the worldline.
+    ReadsOnTwoHeads(u32),
 }
 
 #[derive(Clone, Copy)]
@@ -346,11 +346,12 @@ fn engine_of_a_world() -> warp_core::Engine {
         .build()
 }
 
-/// The worldline of `host` in a new host with two heads that admit all they
-/// have. Returns them in the order of the pass.
+/// The worldline of `host` in a new host with two heads that admit at most
+/// `max_per_tick` envelopes per pass. Returns them in the order of the pass.
 fn with_a_second_head(
     host: &TrustedRuntimeHost,
     first: WriterHeadKey,
+    max_per_tick: u32,
 ) -> (TrustedRuntimeHost, Vec<WriterHeadKey>) {
     let state = host
         .runtime()
@@ -375,7 +376,7 @@ fn with_a_second_head(
             .register_writer_head(WriterHead::with_routing(
                 head,
                 PlaybackMode::Play,
-                InboxPolicy::AcceptAll,
+                InboxPolicy::Budgeted { max_per_tick },
                 None,
                 is_default,
             ))
@@ -427,9 +428,9 @@ impl Rig {
                 let (host, head) = bounded_read_reopen::bare_host(b"hello");
                 (host, vec![head], vec![bounded_read_reopen::root()])
             }
-            Shape::ReadsOnTwoHeads => {
+            Shape::ReadsOnTwoHeads(max_per_tick) => {
                 let (host, head) = bounded_read_reopen::bare_host(b"hello");
-                let (host, heads) = with_a_second_head(&host, head);
+                let (host, heads) = with_a_second_head(&host, head, max_per_tick);
                 (host, heads, vec![bounded_read_reopen::root()])
             }
             Shape::BudgetedReads(max_per_tick) => {
@@ -455,7 +456,7 @@ impl Rig {
         .expect("the log opens");
         let installed = if matches!(
             shape,
-            Shape::Reads | Shape::BudgetedReads(_) | Shape::ReadsOnTwoHeads
+            Shape::Reads | Shape::BudgetedReads(_) | Shape::ReadsOnTwoHeads(_)
         ) {
             install_package(&mut host);
             None
@@ -523,7 +524,7 @@ impl Rig {
             });
         if matches!(
             self.shape,
-            Shape::Reads | Shape::BudgetedReads(_) | Shape::ReadsOnTwoHeads
+            Shape::Reads | Shape::BudgetedReads(_) | Shape::ReadsOnTwoHeads(_)
         ) {
             install_grant(&mut host, &bounded_read_reopen::grant());
         } else {
@@ -1484,7 +1485,11 @@ fn decided_per_void_pass(rig: &mut Rig, passes: usize) -> Vec<Vec<String>> {
 /// and is refused, void or not.
 #[test]
 fn a_void_turn_adds_no_record_to_a_pass_that_has_one() {
-    let mut rig = Rig::new(Shape::ReadsOnTwoHeads, Schedule::at(0, 0, false), true);
+    let mut rig = Rig::new(
+        Shape::ReadsOnTwoHeads(u32::MAX),
+        Schedule::at(0, 0, false),
+        true,
+    );
     read_at(&mut rig, 0, "A");
     rig.mix(0, 0, "N0");
     rig.mix(1, 0, "N1");
@@ -1500,7 +1505,7 @@ fn a_void_turn_adds_no_record_to_a_pass_that_has_one() {
 fn one_second_turn_records_per_pass() {
     let decided = |filesystem: bool, passes: usize| {
         let mut rig = Rig::new(
-            Shape::ReadsOnTwoHeads,
+            Shape::ReadsOnTwoHeads(u32::MAX),
             Schedule::at(0, 0, false),
             filesystem,
         );
@@ -1521,7 +1526,11 @@ fn one_second_turn_records_per_pass() {
 /// to a pass in which another head recorded an attempt.
 #[test]
 fn an_attempt_of_another_head_holds_a_second_turn_back() {
-    let mut rig = Rig::new(Shape::ReadsOnTwoHeads, Schedule::at(0, 0, false), true);
+    let mut rig = Rig::new(
+        Shape::ReadsOnTwoHeads(u32::MAX),
+        Schedule::at(0, 0, false),
+        true,
+    );
     read_at(&mut rig, 0, "A");
     rig.mix(0, 0, "N0");
     read_at(&mut rig, 1, "B");
@@ -1535,6 +1544,32 @@ fn an_attempt_of_another_head_holds_a_second_turn_back() {
     };
     assert_eq!(decided(), [false, false, true], "B leaves an attempt");
     assert_eq!(decided(), [false, true, true], "N0 commits");
+}
+
+/// The unit that grows adds no record to a pass that has one either. The
+/// first head has a read that is void and one behind it, the second head a
+/// native intent. If the first head went on at once, a filesystem log would
+/// undo the pass. It goes on in a pass that has no record.
+#[test]
+fn work_behind_a_void_read_waits_for_a_pass_without_a_record() {
+    let mut rig = Rig::new(Shape::ReadsOnTwoHeads(1), Schedule::at(0, 0, false), true);
+    read_at(&mut rig, 0, "A");
+    read_at(&mut rig, 0, "B");
+    rig.mix(1, 0, "N");
+    let mut passes = Vec::new();
+    for _ in 0..3 {
+        rig.host_mut().inject_bounded_read_voids_for_test(1);
+        rig.host_mut().tick_once().expect("the pass runs");
+        let waiting = std::mem::take(&mut rig.waiting);
+        let before = waiting.len();
+        for (label, id, action) in waiting {
+            if rig.decision(&id, action).is_none() {
+                rig.waiting.push((label, id, action));
+            }
+        }
+        passes.push((before - rig.waiting.len(), rig.waiting.len()));
+    }
+    assert_eq!(passes, [(1, 2), (1, 1), (1, 0)], "one is decided per pass");
 }
 
 /// Void work and nothing else: no pass records anything, however often it is

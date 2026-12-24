@@ -309,6 +309,16 @@ A log that reaches further than the ledger opens. The commits that a ledger know
 
 If such an epoch committed nothing and follows one whose end is in the ledger, the store opens and can be read, but it takes no writer any more. `acquire_fresh_writer_epoch` continues at the wrong start and refuses it with `WalStoreError::WriterEpochStartsBehindLogEnd`, and an earlier start is refused because epochs do not go back. Before, such a store took a writer, and the next save was acknowledged behind a gap and could not be read again. Only a direct caller of the store can have made it.
 
+**A log can have a name.** Nothing in the records or the ledger says which log this is: two stores with the same inputs hold the same bytes. So a host can give a log a name, sixteen bytes that it gives to no other one. The name is in the file `store-identity.ecwal` beside the ledger, with a digest. The host supplies the bytes, because Echo has neither a clock nor a random source here. A log without the file opens and works like any other.
+
+- `TrustedRuntimeHost::name_runtime_wal` writes it once, for a new log or for one that exists already. Call it after the host's own checks, because the name keeps every host that expects another one out. No opening writes it by itself, and neither does a read-only recovery.
+- A host that opens the log with `TrustedRuntimeWalConfig::expecting_store_identity` gets `WalStoreError::StoreIdentityMismatch` if the log has another name. A log without a name is opened, and the host can name it then.
+- If the file cannot be read, or is damaged, nobody knows whose log this is. No writer gets the log then, whether or not the host expects a name: `WalStoreError::StoreIdentityNotEstablished`. A read-only recovery does not look at the name.
+
+Both refusals happen before anything is written. A new name is given only when it is established that there is none, so a damaged file is never replaced. A person who knows whose log it is can move the damaged file out of the directory and keep it. The next opening finds no name, and the host can give it again.
+
+The name says which store this is, and not which copy. A copy of the directory and a restored backup have the same one, and nothing notices that. The file aperture gives its log the name that it has for the store, and refuses the log of another store with the same genesis.
+
 The store's internal lease guard explicitly attempts to unlock before its file
 descriptor closes, both when the store drops and when `close_epoch` releases
 the guard after persisting the closed epoch. This avoids extending that owner's

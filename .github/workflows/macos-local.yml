@@ -8,7 +8,7 @@ on:
 jobs:
   test-macos:
     name: Tests (macOS local only)
-    runs-on: macos-latest
+    runs-on: echo-local-arm64
     steps:
       - uses: actions/checkout@v4
         with:

@@ -184,7 +184,7 @@ fn scoped_pages_hide_foreign_records_and_bind_resume_to_the_live_grant() {
     assert_eq!(replay.rows, full.rows);
     assert_eq!(replay.coverage, full.coverage);
     drop(reopened);
-    fs::remove_dir_all(root).expect("remove fixture");
+    remove_runtime_wal_dir(root);
 }
 
 fn check_scope(
@@ -251,5 +251,5 @@ fn unclassified_witness_weakens_the_final_page() {
     assert!(last.next.is_none());
     assert_eq!(last.coverage, Coverage::Incomplete);
     drop(host);
-    fs::remove_dir_all(root).expect("remove fixture");
+    remove_runtime_wal_dir(root);
 }

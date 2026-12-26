@@ -1110,3 +1110,6 @@ fn serious_external_consumer_fixture_proves_hosted_contract_path() {
         .expect("receipt evidence should retain");
     assert_eq!(receipt_descriptor.byte_len, 29);
 }
+
+#[path = "external_consumer_contract_fixture_tests/scoped_history.rs"]
+mod scoped_history;

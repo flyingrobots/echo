@@ -294,3 +294,60 @@ fn a_visible_resolver_rename_requires_a_durable_directory_before_recovery() {
         Err(Error::Unavailable)
     ));
 }
+
+#[test]
+fn recovering_an_empty_log_cannot_import_a_post_tick_history() {
+    let origin = wal_dir("post-tick");
+    let mut source = Realm::create(origin.path(), genesis()).unwrap();
+    race(&mut source);
+    let mut g = genesis();
+    let post = source
+        .host()
+        .runtime()
+        .worldlines()
+        .get(&g.head.worldline_id)
+        .unwrap()
+        .state()
+        .clone();
+    assert_eq!(post.tick_history().len(), 1);
+    assert!(post.last_snapshot().is_some());
+    let head = g.head;
+    let dir = wal_dir("fresh-genesis");
+    g.state = WorldlineState::new(post.warp_state().clone(), *post.root()).unwrap();
+    let fresh = Realm::create(dir.path(), g).unwrap();
+    let expected = fresh
+        .host()
+        .echo_operation_evaluation_basis_v1(head, basis_for(&input()))
+        .unwrap();
+    drop(fresh);
+
+    let mut supplied = genesis();
+    supplied.state = post;
+    let recovered = Realm::recover(dir.path(), supplied).unwrap();
+    assert_eq!(recovered.position(), 0);
+    let frontier = recovered
+        .host()
+        .runtime()
+        .worldlines()
+        .get(&head.worldline_id)
+        .unwrap();
+    let state = frontier.state();
+    assert_eq!(frontier.frontier_tick(), crate::WorldlineTick::ZERO);
+    assert!(state.tick_history().is_empty());
+    assert!(state.last_snapshot().is_none());
+    assert!(state.committed_ingress.is_empty());
+    assert_eq!(state.tx_counter, 0);
+    assert!(state
+        .initial_state()
+        .store(&ROOT_WARP)
+        .unwrap()
+        .edges_from(&FROM)
+        .any(|edge| edge.id == new_edge()));
+    assert_eq!(
+        recovered
+            .host()
+            .echo_operation_evaluation_basis_v1(head, basis_for(&input()))
+            .unwrap(),
+        expected
+    );
+}

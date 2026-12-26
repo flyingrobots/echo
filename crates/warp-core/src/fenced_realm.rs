@@ -38,7 +38,7 @@ pub struct Genesis {
     pub realm: Hash,
     /// Only writable head.
     pub head: WriterHeadKey,
-    /// Complete initial graph.
+    /// Complete initial graph and commitment profile. Prior history is ignored.
     pub state: WorldlineState,
     /// Admission policy for both roles.
     pub admission: EchoOperationInvocationAdmissionPolicy,
@@ -175,7 +175,14 @@ impl Realm {
         Self::open(path, g, false)
     }
 
-    fn open(path: &Path, g: Genesis, create: bool) -> Result<Self, Error> {
+    fn open(path: &Path, mut g: Genesis, create: bool) -> Result<Self, Error> {
+        // Only this WAL can supply history, transaction counters or ingress
+        // deduplication. Normalize before both the identity and the first host.
+        let initial = WorldlineState::new(g.state.warp_state().clone(), *g.state.root())
+            .map_err(|_| Error::Evidence)?;
+        #[cfg(feature = "application_root_profile")]
+        let initial = initial.with_commitment_profile(g.state.commitment_profile());
+        g.state = initial;
         let host = g.host()?;
         let prefix = g.identity();
         let (wal, records) = Wal::open(path, create, prefix)?;

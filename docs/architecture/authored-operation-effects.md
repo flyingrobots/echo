@@ -334,6 +334,9 @@ footprint, patch and output. The caller cannot supply a patch. Preparation
 runs the five stages on a private replay of the accepted prefix.
 The genesis identity binds every store and instance, including detached
 nodes, edges and attachments that the reachable snapshot root omits.
+Creation and recovery use the supplied graph, root and commitment profile
+as a fresh worldline at Tick zero. Only replay of this realm’s log supplies
+prior Ticks, transaction counters and ingress deduplication evidence.
 The canonical event carries the admission policy ID in `release` and
 `Fence::anchor(attempt)` in `anchor`. The trusted realm chooses the attempt
 identity once for the logical event and preserves it across redelivery.

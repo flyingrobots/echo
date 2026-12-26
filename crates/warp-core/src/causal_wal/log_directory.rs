@@ -203,3 +203,47 @@ impl LogDirectory {
         match self.unsupported {}
     }
 }
+
+/// Single-writer whole-image WAL. All operations stay relative to the
+/// directory opened before taking the lease, even if the caller changes cwd.
+#[cfg(all(feature = "trusted_runtime", not(target_arch = "wasm32")))]
+pub(crate) struct LockedImage {
+    dir: LogDirectory,
+    _lease: File,
+}
+
+#[cfg(all(feature = "trusted_runtime", not(target_arch = "wasm32")))]
+impl LockedImage {
+    const IMAGE: &'static str = "realm.wal";
+    pub(crate) fn open(root: &Path, create: bool) -> io::Result<Self> {
+        let dir = LogDirectory::open(root)?.ok_or(io::ErrorKind::NotFound)?;
+        let lease = dir.open_with(
+            Path::new("realm.lock"),
+            OpenOptions::new().read(true).write(true).create_new(create),
+        )?;
+        lease.try_lock().map_err(io::Error::from)?;
+        if create && dir.exists(Path::new(Self::IMAGE))? {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        Ok(Self { dir, _lease: lease })
+    }
+
+    pub(crate) fn read(&self, max_bytes: usize) -> io::Result<Vec<u8>> {
+        let path = Path::new(Self::IMAGE);
+        if self.dir.length(path)? > max_bytes as u64 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.dir.read(path)
+    }
+
+    pub(crate) fn replace(&self, image: &[u8], seal: &[u8]) -> io::Result<()> {
+        use std::io::Write;
+        let tmp = Path::new("realm.next");
+        let mut file = self.dir.create_or_replace(tmp)?;
+        file.write_all(image)?;
+        file.write_all(seal)?;
+        file.sync_all()?;
+        self.dir.rename(tmp, Path::new(Self::IMAGE))?;
+        self.dir.sync(Path::new(""))
+    }
+}

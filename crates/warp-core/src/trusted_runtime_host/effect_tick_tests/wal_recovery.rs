@@ -887,3 +887,54 @@ fn a_failed_effects_observation_survives_recovery() {
     .expect("the WAL reopens");
     assert_eq!(effect_outcome(&fresh, &failed), written);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../../tests/support/child_process.rs"]
+mod child_process;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WalDir {
+    pub(super) fn cwd_child(&self, test: &str) {
+        child_process::run_child_phase(
+            &std::env::current_exe().unwrap(),
+            test,
+            "cwd",
+            "ECHO_REALM_TEST_ROOT",
+            self.path().as_os_str(),
+            "ECHO_REALM_PHASE",
+            self.path(),
+        );
+    }
+
+    pub(super) fn enter_child_root() {
+        std::env::set_current_dir(std::env::var_os("ECHO_REALM_TEST_ROOT").unwrap()).unwrap();
+        std::fs::create_dir("other").unwrap();
+    }
+
+    pub(super) fn change_child_directory() {
+        std::env::set_current_dir("other").unwrap();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WalDir {
+    pub(super) fn realm_len(&self) -> u64 {
+        std::fs::metadata(self.path().join("realm.wal"))
+            .unwrap()
+            .len()
+    }
+    pub(super) fn truncate_realm(&self, len: u64) {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(self.path().join("realm.wal"))
+            .unwrap()
+            .set_len(len)
+            .unwrap();
+    }
+    pub(super) fn block_realm_write(&self) {
+        std::fs::create_dir(self.path().join("realm.next")).unwrap();
+    }
+    pub(super) fn unblock_realm_write(&self) {
+        std::fs::remove_dir(self.path().join("realm.next")).unwrap();
+    }
+}

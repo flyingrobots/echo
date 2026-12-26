@@ -2,15 +2,10 @@
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 //! Each synchronized replacement is one whole verified prefix.
 use super::{digest, Error, Fence, Hash, Path};
-use std::{
-    fs::{self, File},
-    io::Write,
-    path::PathBuf,
-};
+use crate::causal_wal::LockedImage;
 
 const MAGIC: &[u8] = b"EORLM001";
 const MAX_BYTES: usize = 64 * 1024 * 1024;
-const LOG: &str = "realm.wal";
 
 pub(super) enum Command {
     Transfer(Fence),
@@ -106,37 +101,22 @@ impl Command {
 }
 type Records = Vec<(Command, Hash)>;
 pub(super) struct Wal {
-    _lock: File,
-    path: PathBuf,
+    storage: LockedImage,
     image: Vec<u8>,
     failed: bool,
 }
 impl Wal {
     pub(super) fn open(path: &Path, create: bool, genesis: Hash) -> Result<(Self, Records), Error> {
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create_new(create)
-            .open(path.join("realm.lock"))?;
-        lock.try_lock().map_err(std::io::Error::from)?;
         let mut wal = Self {
-            _lock: lock,
-            path: path.to_owned(),
+            storage: LockedImage::open(path, create)?,
             image: Vec::new(),
             failed: false,
         };
         let mut records = Vec::new();
-        let log = path.join(LOG);
         if create {
-            if log.try_exists()? {
-                return Err(Error::Evidence);
-            }
             wal.publish(MAGIC, genesis)?;
         } else {
-            if log.metadata()?.len() > MAX_BYTES as u64 {
-                return Err(Error::Evidence);
-            }
-            wal.image = fs::read(log)?;
+            wal.image = wal.storage.read(MAX_BYTES)?;
             let end = wal.image.len().checked_sub(32).ok_or(Error::Evidence)?;
             let (prefix, seal) = wal.image.split_at(end);
             if digest(b"wal-image", &[prefix]) != seal {
@@ -173,13 +153,8 @@ impl Wal {
         self.failed = true;
         self.image.extend(record);
         self.image.extend(stamp);
-        let tmp = self.path.join("realm.next");
-        let mut file = File::create(&tmp)?;
-        file.write_all(&self.image)?;
-        file.write_all(&digest(b"wal-image", &[&self.image]))?;
-        file.sync_all()?;
-        fs::rename(tmp, self.path.join(LOG))?;
-        File::open(&self.path)?.sync_all()?;
+        self.storage
+            .replace(&self.image, &digest(b"wal-image", &[&self.image]))?;
         self.failed = false;
         Ok(())
     }

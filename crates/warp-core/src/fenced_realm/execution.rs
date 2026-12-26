@@ -26,6 +26,7 @@ impl Genesis {
                 self.head.worldline_id.as_bytes(),
                 self.head.head_id.as_bytes(),
                 &self.state.state_root(),
+                &crate::tick_patch::realm_graph_digest(self.state.warp_state(), self.state.root()),
                 &self.admission.identity(),
                 &self.candidate.admission_policy_identity(),
                 &self.candidate.package_identity(),

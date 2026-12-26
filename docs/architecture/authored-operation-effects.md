@@ -332,6 +332,8 @@ No mutable reads or writes can cross that parent. A candidate binds its
 attempt, realm, epoch, canonical invocation, release, full parent, aggregate
 footprint, patch and output. The caller cannot supply a patch. Preparation
 runs the five stages on a private replay of the accepted prefix.
+The genesis identity binds every store and instance, including detached
+nodes, edges and attachments that the reachable snapshot root omits.
 The canonical event carries the admission policy ID in `release` and
 `Fence::anchor(attempt)` in `anchor`. The trusted realm chooses the attempt
 identity once for the logical event and preserves it across redelivery.
@@ -353,7 +355,9 @@ settlement. A fair driver resubmits pending work while the realm advances
 and retains its genesis, admitted programs and evidence. Missing evidence,
 a refused program or a storage failure cannot synthesize a result.
 
-The realm WAL is the sole publication point. Each durable replacement keeps
+The realm WAL is the sole publication point. The writer opens its directory
+before acquiring the lock. All later operations use that open directory,
+even when the process changes working directory. Each durable replacement keeps
 the entire ordered prefix, including invocations. The private runtime has no
 second durable log. Recovery checks the trusted genesis and pinned policy,
 then repeats admission and execution to verify the ordered decisions before

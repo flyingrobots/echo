@@ -157,10 +157,7 @@ fn transfer_fences_prepared_candidates_and_recovery_requires_exact_evidence() {
     let mut wrong = genesis();
     wrong.resolver = wrong.candidate.clone();
     assert!(Realm::recover(dir.path(), wrong).is_err());
-    let log = dir.path().join("realm.wal");
-    let mut bytes = std::fs::read(&log).unwrap();
-    bytes.pop();
-    std::fs::write(&log, bytes).unwrap();
+    dir.truncate_realm(dir.realm_len() - 1);
     assert!(Realm::recover(dir.path(), genesis()).is_err());
     assert_ne!(c.outcome, A);
 }
@@ -171,8 +168,7 @@ fn a_failed_resolver_write_does_not_consume_or_publish() {
     let mut realm = Realm::create(dir.path(), genesis()).unwrap();
     let c = race(&mut realm);
     let request = action(&realm, c.outcome, true);
-    let block = dir.path().join("realm.next");
-    std::fs::create_dir(&block).unwrap();
+    dir.block_realm_write();
     assert!(matches!(
         realm.resolve(c.fence, c.outcome, request.clone()),
         Err(crate::fenced_realm::Error::Storage(_))
@@ -180,7 +176,7 @@ fn a_failed_resolver_write_does_not_consume_or_publish() {
     assert_eq!(realm.position(), 1);
     assert!(realm.terminal(B).is_none());
     drop(realm);
-    std::fs::remove_dir(block).unwrap();
+    dir.unblock_realm_write();
     let mut recovered = Realm::recover(dir.path(), genesis()).unwrap();
     assert_eq!(recovered.pending().next(), Some(&c));
     recovered.resolve(c.fence, c.outcome, request).unwrap();
@@ -192,17 +188,69 @@ fn recovery_does_not_accept_a_record_aligned_truncation() {
     let dir = wal_dir("truncated-realm");
     let mut realm = Realm::create(dir.path(), genesis()).unwrap();
     let c = race(&mut realm);
-    let log = dir.path().join("realm.wal");
-    let len = std::fs::metadata(&log).unwrap().len();
+    let len = dir.realm_len();
     realm
         .resolve(c.fence, c.outcome, action(&realm, c.outcome, true))
         .unwrap();
     drop(realm);
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(log)
-        .unwrap()
-        .set_len(len)
-        .unwrap();
+    dir.truncate_realm(len);
     assert!(Realm::recover(dir.path(), genesis()).is_err());
+}
+
+#[test]
+fn detached_material_is_part_of_the_genesis_identity() {
+    let dir = wal_dir("detached");
+    let g = genesis();
+    let root = g.state.state_root();
+    drop(Realm::create(dir.path(), g).unwrap());
+    let mut altered = genesis();
+    let mut store = altered.state.store(&ROOT_WARP).unwrap().clone();
+    store.insert_node(FROM, NodeRecord { ty: PORTAL_TYPE });
+    altered.state = WorldlineState::from_root_store(store, ROOT).unwrap();
+    assert_eq!(root, altered.state.state_root());
+    assert!(Realm::recover(dir.path(), altered).is_err());
+}
+
+#[test]
+fn a_relative_path_cannot_redirect_a_locked_writer() {
+    let dir = wal_dir("realm-relative");
+    dir.cwd_child(
+        "trusted_runtime_host::effect_tick_tests::effect_sequence::fenced_realm::redirect_child",
+    );
+    assert_eq!(
+        Realm::recover(dir.path(), genesis()).unwrap().fence().epoch,
+        1
+    );
+}
+
+#[test]
+#[ignore = "invoked by a_relative_path_cannot_redirect_a_locked_writer in a separate process"]
+fn redirect_child() {
+    use super::super::wal_recovery::WalDir;
+    WalDir::enter_child_root();
+    let mut realm = Realm::create(std::path::Path::new("."), genesis()).unwrap();
+    WalDir::change_child_directory();
+    realm.transfer(realm.fence()).unwrap();
+}
+
+#[test]
+fn a_fresh_resolver_progresses_after_an_intervening_tick() {
+    let dir = wal_dir("fresh-resolver");
+    let mut realm = Realm::create(dir.path(), genesis()).unwrap();
+    let c = race(&mut realm);
+    let stale = action(&realm, c.outcome, true);
+    let third = [9; 32];
+    let proposal = realm
+        .prepare(c.fence, third, action(&realm, c.fence.anchor(third), false))
+        .unwrap();
+    assert!(matches!(
+        realm.settle(proposal).unwrap(),
+        Decision::Terminal(_)
+    ));
+    assert!(realm.resolve(c.fence, c.outcome, stale).is_err());
+    assert!(realm.terminal(B).is_none());
+    assert_eq!(realm.pending().next(), Some(&c));
+    let request = action(&realm, c.outcome, true);
+    let settlement = realm.resolve(c.fence, c.outcome, request).unwrap();
+    assert_eq!(realm.terminal(B), Some(&settlement));
 }

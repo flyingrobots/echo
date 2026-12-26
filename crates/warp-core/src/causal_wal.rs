@@ -72,6 +72,8 @@ mod log_directory;
 mod segment_scan;
 mod unfinished_pieces;
 
+#[cfg(all(feature = "trusted_runtime", not(target_arch = "wasm32")))]
+pub(crate) use log_directory::LockedImage;
 use log_directory::LogDirectory;
 pub use segment_scan::WalSegmentDamage;
 use segment_scan::{damaged, scan_segment, SegmentScan, DISK_RECORD_COMMIT, DISK_RECORD_FRAME};

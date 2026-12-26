@@ -222,7 +222,7 @@ fn a_continuation_that_repeats_the_child_write_discards_both() {
 
 #[test]
 fn all_programs_match_the_public_verifiers_accepted_reports() {
-    let reports: [&[u8]; 8] = [
+    let reports: [&[u8]; 9] = [
         include_bytes!("../../../tests/fixtures/edict-sequence/request-report.cbor"),
         include_bytes!("../../../tests/fixtures/edict-sequence/observe-report.cbor"),
         include_bytes!("../../../tests/fixtures/edict-sequence/decide-report.cbor"),
@@ -231,6 +231,7 @@ fn all_programs_match_the_public_verifiers_accepted_reports() {
         include_bytes!("../../../tests/fixtures/edict-sequence/repeatWrite-report.cbor"),
         include_bytes!("../../../tests/fixtures/edict-sequence/writingObservation-report.cbor"),
         include_bytes!("../../../tests/fixtures/edict-sequence/missingDestination-report.cbor"),
+        include_bytes!("../../../tests/fixtures/edict-sequence/resolve-report.cbor"),
     ];
     let pins = [
         "d435414fcbd036ba68a229253e14cc2febdc688dbff0c4ef2cb5dfd851a29d34",
@@ -241,10 +242,16 @@ fn all_programs_match_the_public_verifiers_accepted_reports() {
         "4ed31e84c582c3026d57a3be266669d3108b222ae52ec33780f6a7203fc5885b",
         "ae303762c529d801542a85a64e11f74141cab94a8cb8f18bfae2f59f62cf1aab",
         "498d9f8669775ba54255a1a2fe242ff37c27eb4f2b0c1b1ff078084302b6f959",
+        "e5d484447e001d2aea90474507843e81aae3525aa9fb8efdf36796ab5c180f19",
     ];
     let packages = std::iter::once(ENTRY.to_vec())
         .chain(components().map(|(_, bytes)| bytes))
-        .chain([REPEAT.to_vec(), WRITING_READ.to_vec(), MISSING.to_vec()]);
+        .chain([
+            REPEAT.to_vec(),
+            WRITING_READ.to_vec(),
+            MISSING.to_vec(),
+            RESOLVE.to_vec(),
+        ]);
     for ((package, report), pin) in packages.zip(reports).zip(pins) {
         let value = decode_canonical_cbor_v1(&package).unwrap();
         let digest = echo_edict_canonical::digest_canonical_value_bytes_v1(
@@ -435,3 +442,9 @@ fn abort_after_child_derivation_refusal_keeps_intermediate_output_private() {
     });
     assert!(recovered.is_empty());
 }
+
+const RESOLVE: &[u8] = include_bytes!("../../../tests/fixtures/edict-sequence/resolve.cbor");
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "fenced_realm.rs"]
+mod fenced_realm;

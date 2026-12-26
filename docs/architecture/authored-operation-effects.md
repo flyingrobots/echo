@@ -321,8 +321,69 @@ write if the continuation failed.
 
 The [sequence witness](../../crates/warp-core/src/trusted_runtime_host/effect_tick_tests/effect_sequence.rs)
 checks publication and refusal across a filesystem WAL restart. This decision
-covers a single parent. Fencing across authority epochs and resolving competing
-candidates remain separate.
+covers a single parent.
+
+### Fenced settlement of competing sequences
+
+For [#1868](https://github.com/flyingrobots/echo/issues/1868) a realm owns
+one writer head on one worldline. Its entire graph is the mutable precondition.
+The cost of this conservative choice is that unrelated writes can conflict.
+No mutable reads or writes can cross that parent. A candidate binds its
+attempt, realm, epoch, canonical invocation, release, full parent, aggregate
+footprint, patch and output. The caller cannot supply a patch. Preparation
+runs the five stages on a private replay of the accepted prefix.
+The genesis identity binds every store and instance, including detached
+nodes, edges and attachments that the reachable snapshot root omits.
+Creation and recovery use the supplied graph, root and commitment profile
+as a fresh worldline at Tick zero. Only replay of this realm’s log supplies
+prior Ticks, transaction counters and ingress deduplication evidence.
+The canonical event carries the admission policy ID in `release` and
+`Fence::anchor(attempt)` in `anchor`. The trusted realm chooses the attempt
+identity once for the logical event and preserves it across redelivery.
+
+One exclusive filesystem writer orders candidate settlements, resolutions and
+epoch transfers. A matching parent admits one combined Tick. A stale parent
+instead records the old and new basis, read-set digest, attempt, candidate,
+realm, epoch and order under one outcome identity. It publishes no Tick. The
+attempt remains open. Transferring authority advances the epoch and fences
+old requests while preserving every pending conflict and terminal slot.
+
+The first resolver contract is terminal. A separately pinned effect program
+runs against the current parent. `Realm::resolver_input` recovers the original
+event with only `anchor` replaced by the rejection identity. The resolver’s
+verified consequences define the application response. One commit publishes
+that Tick, consumes that outcome and fills that attempt's terminal slot.
+Redelivery can inspect the original evidence but cannot execute a second
+settlement. A fair driver resubmits pending work while the realm advances
+and retains its genesis, admitted programs and evidence. Missing evidence,
+a refused program or a storage failure cannot synthesize a result.
+
+A first write interrupted before rename leaves an empty `realm.lock` file.
+Creation can retry under the exclusive lease only while that file is empty
+and no WAL exists. After syncing the first image and directory, the writer
+sets the lease file length to one byte and syncs it before returning a handle.
+A visible WAL always requires recovery, which finishes an interrupted mark.
+The mark prevents recreation if an established realm loses its WAL.
+
+The realm WAL is the sole publication point. The writer opens its directory
+before acquiring the lock. All later operations use that open directory,
+even when the process changes working directory. Each durable replacement keeps
+the entire ordered prefix, including invocations. The private runtime has no
+second durable log. The writer syncs the new file before renaming it, then
+syncs the directory before acknowledging publication. An interrupted writer
+can leave a visible rename whose directory sync never succeeded. Recovery
+holds the exclusive lease and syncs the directory before accepting the image.
+If that sync fails, recovery exposes no handle. It checks the trusted genesis
+and pinned policy, then repeats admission and execution to verify the ordered
+decisions before serving reads. A storage error during publication requires
+reopening before further work. This initial local
+contract assumes a trusted directory, exclusive file locks, atomic replacement
+and durable sync. It does not protect against a storage administrator rolling
+back the whole directory. The WAL seals the full image to detect truncation
+even at a record boundary. It holds up to 64 MiB including the seal. Replaying
+from genesis trades speed for one recovery rule. The host needs available
+storage and a fair driver for progress. The [race and recovery tests](../../crates/warp-core/src/trusted_runtime_host/effect_tick_tests/fenced_realm.rs)
+exercise the [realm API](../../crates/warp-core/src/fenced_realm.rs).
 
 ## Lifecycle
 

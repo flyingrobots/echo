@@ -103,6 +103,8 @@ mod execution_graph_view;
 pub mod external_action;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod external_action_adapter;
+#[cfg(all(feature = "trusted_runtime", not(target_arch = "wasm32")))]
+pub mod fenced_realm;
 mod footprint;
 /// Footprint enforcement guard for parallel execution.
 ///

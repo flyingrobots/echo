@@ -74,6 +74,8 @@ mod echo_operation;
 pub mod edict_effects;
 #[cfg(feature = "trusted_runtime")]
 mod effect_package_host;
+#[cfg(feature = "trusted_runtime")]
+pub mod scoped_history;
 // Compile the same data checker without exposing trusted-host helper APIs.
 #[cfg(not(feature = "trusted_runtime"))]
 #[allow(dead_code, unused_imports)]

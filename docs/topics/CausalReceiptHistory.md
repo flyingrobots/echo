@@ -46,6 +46,39 @@ The query does not:
 - make a transition reversible;
 - grant receipt or retention authority.
 
+## Scoped client reads
+
+A trusted host can expose [ScopedHistory](../../crates/warp-core/src/scoped_history.rs)
+to a client with the `trusted_runtime` feature. The host binds an authenticated
+observer incarnation and a trusted application law to the reader. Keep the
+host, unrestricted reader and law on the provider side. The client supplies
+a view and limits. The law checks the worldline, frontier, subject, expected
+head and disclosure policy before inspection and again before delivery.
+It must issue a fresh grant identity after revocation or restart. A denial
+returns no page, counts or continuation.
+
+The law checks the installed contract and classifies the retained invocation
+inside the provider. Echo returns only matching receipt coordinates, operation
+numbers and decisions. A missing or ambiguous single decision is unknown.
+No raw invocation, foreign row, parent list or inspected range crosses the
+reader boundary. The projection describes the host's retained state. It does
+not attest storage durability or commit binding.
+
+One call reads one underlying page with the tick and record limits below,
+at most 64 candidates and at most 256 KiB of encoded witnesses passed to the
+decoder. The caller's row budget covers each canonical receipt plus four
+operation bytes and one decision byte. A transport must bound its own
+framing. Only a complete traversal with no matching rows establishes absence.
+A legacy tick, unknown attribution or insufficient witness budget leaves
+coverage incomplete through the final page.
+
+Keep the opaque continuation in the host. It binds the exact view, frontier
+commit, observer and grant, including the position within a tied tick.
+An authorized page may be empty with more work remaining. Page boundaries
+and timing are observable, so this interface does not conceal traversal cost.
+The [consumer fixture](../../crates/warp-core/tests/external_consumer_contract_fixture_tests/scoped_history.rs)
+exercises two observers, disjoint subjects, revocation, tied ticks and replay.
+
 ## Request
 
 `TrustedRuntimeApp::causal_receipt_history` accepts a

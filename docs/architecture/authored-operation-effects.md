@@ -358,6 +358,13 @@ settlement. A fair driver resubmits pending work while the realm advances
 and retains its genesis, admitted programs and evidence. Missing evidence,
 a refused program or a storage failure cannot synthesize a result.
 
+A first write interrupted before rename leaves an empty `realm.lock` file.
+Creation can retry under the exclusive lease only while that file is empty
+and no WAL exists. After syncing the first image and directory, the writer
+sets the lease file length to one byte and syncs it before returning a handle.
+A visible WAL always requires recovery, which finishes an interrupted mark.
+The mark prevents recreation if an established realm loses its WAL.
+
 The realm WAL is the sole publication point. The writer opens its directory
 before acquiring the lock. All later operations use that open directory,
 even when the process changes working directory. Each durable replacement keeps

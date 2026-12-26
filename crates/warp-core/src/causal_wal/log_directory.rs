@@ -209,7 +209,7 @@ impl LogDirectory {
 #[cfg(all(feature = "trusted_runtime", not(target_arch = "wasm32")))]
 pub(crate) struct LockedImage {
     dir: LogDirectory,
-    _lease: File,
+    lease: File,
 }
 
 #[cfg(all(feature = "trusted_runtime", not(target_arch = "wasm32")))]
@@ -217,15 +217,34 @@ impl LockedImage {
     const IMAGE: &'static str = "realm.wal";
     pub(crate) fn open(root: &Path, create: bool) -> io::Result<Self> {
         let dir = LogDirectory::open(root)?.ok_or(io::ErrorKind::NotFound)?;
-        let lease = dir.open_with(
-            Path::new("realm.lock"),
-            OpenOptions::new().read(true).write(true).create_new(create),
-        )?;
-        lease.try_lock().map_err(io::Error::from)?;
+        // A refused create must not manufacture a missing lease for an
+        // existing image. Recheck after locking to serialize racing creators.
         if create && dir.exists(Path::new(Self::IMAGE))? {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        Ok(Self { dir, _lease: lease })
+        let lease = dir.open_with(
+            Path::new("realm.lock"),
+            OpenOptions::new().read(true).write(true).create(create),
+        )?;
+        lease.try_lock().map_err(io::Error::from)?;
+        // A failed first write leaves an empty lease. Never reuse it when
+        // either the WAL or the durable initialization mark survived.
+        if create && (lease.metadata()?.len() != 0 || dir.exists(Path::new(Self::IMAGE))?) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        Ok(Self { dir, lease })
+    }
+
+    /// Mark a durable first image before handing out any realm handle.
+    /// Recovery completes an interrupted mark. Sync even a visible mark
+    /// because its previous writer may have failed that sync.
+    pub(crate) fn mark_initialized(&self) -> io::Result<()> {
+        match self.lease.metadata()?.len() {
+            0 => self.lease.set_len(1)?,
+            1 => {}
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+        self.lease.sync_all()
     }
 
     pub(crate) fn recover(&self, max_bytes: usize) -> io::Result<Vec<u8>> {

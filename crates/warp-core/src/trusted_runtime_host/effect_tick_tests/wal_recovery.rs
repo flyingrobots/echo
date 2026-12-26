@@ -937,4 +937,22 @@ impl WalDir {
     pub(super) fn unblock_realm_write(&self) {
         std::fs::remove_dir(self.path().join("realm.next")).unwrap();
     }
+
+    pub(super) fn hold_realm_lease(&self) -> std::fs::File {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.path().join("realm.lock"))
+            .unwrap();
+        file.try_lock().unwrap();
+        file
+    }
+
+    pub(super) fn remove_realm_image(&self) {
+        std::fs::remove_file(self.path().join("realm.wal")).unwrap();
+    }
+
+    pub(super) fn remove_realm_lease(&self) {
+        std::fs::remove_file(self.path().join("realm.lock")).unwrap();
+    }
 }

@@ -135,6 +135,7 @@ impl Wal {
                 records.push((Command::decode(&mut input)?, take(&mut input)?));
             }
         }
+        wal.storage.mark_initialized()?;
         Ok((wal, records))
     }
 

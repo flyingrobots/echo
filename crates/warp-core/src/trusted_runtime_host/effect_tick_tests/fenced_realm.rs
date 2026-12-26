@@ -351,3 +351,64 @@ fn recovering_an_empty_log_cannot_import_a_post_tick_history() {
         expected
     );
 }
+
+#[test]
+fn failed_initial_replacement_can_retry_only_under_the_exclusive_lease() {
+    let dir = wal_dir("interrupted-create");
+    dir.block_realm_write();
+    assert!(Realm::create(dir.path(), genesis()).is_err());
+    dir.unblock_realm_write();
+    assert!(Realm::recover(dir.path(), genesis()).is_err());
+
+    let lease = dir.hold_realm_lease();
+    assert!(Realm::create(dir.path(), genesis()).is_err());
+    drop(lease);
+    let mut realm = Realm::create(dir.path(), genesis()).expect("no image was published");
+    realm.transfer(realm.fence()).unwrap();
+    drop(realm);
+    assert!(Realm::create(dir.path(), genesis()).is_err());
+    assert_eq!(
+        Realm::recover(dir.path(), genesis()).unwrap().fence().epoch,
+        1
+    );
+}
+
+#[test]
+fn an_established_realm_cannot_be_recreated_after_evidence_loss() {
+    let dir = wal_dir("lost-image");
+    let mut realm = Realm::create(dir.path(), genesis()).unwrap();
+    realm.transfer(realm.fence()).unwrap();
+    drop(realm);
+    dir.truncate_realm(0);
+    assert!(Realm::create(dir.path(), genesis()).is_err());
+    assert!(Realm::recover(dir.path(), genesis()).is_err());
+    dir.remove_realm_image();
+    assert!(Realm::create(dir.path(), genesis()).is_err());
+    assert!(Realm::recover(dir.path(), genesis()).is_err());
+}
+
+#[test]
+fn an_interrupted_first_directory_sync_requires_recovery_instead_of_recreation() {
+    use crate::causal_wal::LockedImage;
+    let dir = wal_dir("interrupted-first-sync");
+    LockedImage::inject_sync_fault(dir.path(), true).unwrap();
+    assert!(Realm::create(dir.path(), genesis()).is_err());
+    assert!(dir.realm_len() > 0);
+    LockedImage::inject_sync_fault(dir.path(), false).unwrap();
+    assert!(Realm::create(dir.path(), genesis()).is_err());
+    let mut recovered = Realm::recover(dir.path(), genesis()).unwrap();
+    recovered.transfer(recovered.fence()).unwrap();
+    drop(recovered);
+    dir.remove_realm_image();
+    assert!(Realm::create(dir.path(), genesis()).is_err());
+}
+
+#[test]
+fn refused_creation_never_reconstructs_a_missing_lease_for_an_existing_wal() {
+    let dir = wal_dir("missing-lease");
+    drop(Realm::create(dir.path(), genesis()).unwrap());
+    dir.remove_realm_lease();
+    assert!(Realm::recover(dir.path(), genesis()).is_err());
+    assert!(Realm::create(dir.path(), genesis()).is_err());
+    assert!(Realm::recover(dir.path(), genesis()).is_err());
+}

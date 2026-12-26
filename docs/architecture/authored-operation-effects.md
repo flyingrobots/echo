@@ -321,8 +321,45 @@ write if the continuation failed.
 
 The [sequence witness](../../crates/warp-core/src/trusted_runtime_host/effect_tick_tests/effect_sequence.rs)
 checks publication and refusal across a filesystem WAL restart. This decision
-covers a single parent. Fencing across authority epochs and resolving competing
-candidates remain separate.
+covers a single parent.
+
+### Fenced settlement of competing sequences
+
+For [#1868](https://github.com/flyingrobots/echo/issues/1868) a realm owns
+one writer head on one worldline. Its entire graph is the mutable precondition.
+The cost of this conservative choice is that unrelated writes can conflict.
+No mutable reads or writes can cross that parent. A candidate binds its
+attempt, realm, epoch, canonical invocation, release, full parent, aggregate
+footprint, patch and output. The caller cannot supply a patch. Preparation
+runs the five stages on a private replay of the accepted prefix.
+
+One exclusive filesystem writer orders candidate settlements, resolutions and
+epoch transfers. A matching parent admits one combined Tick. A stale parent
+instead records the old and new basis, read-set digest, attempt, candidate,
+realm, epoch and order under one outcome identity. It publishes no Tick. The
+attempt remains open. Transferring authority advances the epoch and fences
+old requests while preserving every pending conflict and terminal slot.
+
+The first resolver contract is terminal. A separately pinned effect program
+runs against the current parent with the retained rejection identity. Its
+verified consequences define the application response. One commit publishes
+that Tick, consumes that outcome and fills that attempt's terminal slot.
+Redelivery can inspect the original evidence but cannot execute a second
+settlement. A fair driver resubmits pending work while the realm advances
+and retains its genesis, admitted programs and evidence. Missing evidence,
+a refused program or a storage failure cannot synthesize a result.
+
+The realm WAL is the sole publication point. Each durable replacement keeps
+the entire ordered prefix, including invocations. The private runtime has no
+second durable log. Recovery checks the trusted genesis and pinned policy,
+then repeats admission and execution to verify the ordered decisions before
+serving reads. A crash before replacement leaves the old prefix. A crash
+after replacement recovers a complete prefix. A storage error during
+publication requires reopening before further work. This initial local
+contract assumes a trusted directory, exclusive file locks, atomic replacement
+and durable sync. It does not protect against a storage administrator rolling
+back the whole directory. Replaying from genesis trades speed for a single
+recovery rule.
 
 ## Lifecycle
 

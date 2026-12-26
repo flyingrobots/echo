@@ -31,6 +31,10 @@ impl Stage {
 }
 
 impl EchoOperationAdmissionPolicy {
+    #[cfg(all(feature = "trusted_runtime", not(target_arch = "wasm32")))]
+    pub(crate) fn is_sequence(&self) -> bool {
+        self.sequence.is_some()
+    }
     /// Pin the reading, decision, child and continuation packages, in that
     /// order. Each pair contains the independent package ID and exact bytes.
     /// The entry event's `release` field must equal the resulting policy ID.

@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
+//! One authoritative filesystem log, two candidates and a terminal resolver.
+use super::*;
+use crate::fenced_realm::{Conflict, Decision, Fence, Genesis, Realm};
+
+const A: Hash = [1; 32];
+const B: Hash = [2; 32];
+const REALM: Hash = [3; 32];
+
+fn genesis() -> Genesis {
+    let (host, head) = bare_host(None);
+    let sequence = policy().with_effect_sequence(components()).unwrap();
+    let resolver = EchoOperationAdmissionPolicy::exact(
+        pinned(RESOLVE).0,
+        "consumer.links.program@1.resolve",
+        authority(),
+        budget(),
+    )
+    .with_effect_host_policy(EchoOperationEffectHostPolicyV1::new(
+        MAX_RANGE_EDGES,
+        NODE_TYPE,
+        limits(),
+    ));
+    Genesis {
+        realm: REALM,
+        head,
+        state: state(),
+        admission: invocation_policy(),
+        candidate: host
+            .admit_echo_operation_package(&sequence, ENTRY.to_vec())
+            .unwrap(),
+        resolver: host
+            .admit_echo_operation_package(&resolver, RESOLVE.to_vec())
+            .unwrap(),
+    }
+}
+
+fn action(realm: &Realm, anchor: Hash, resolver: bool) -> Vec<u8> {
+    let g = genesis();
+    let release = g.candidate.admission_policy_identity();
+    let (mut host, _) = bare_host(None);
+    let installed = host
+        .install_admitted_echo_operation_package(if resolver { g.resolver } else { g.candidate })
+        .unwrap();
+    let mut event = decode_canonical_cbor_v1(&input()).unwrap();
+    insert(&mut event, "release", id(release));
+    *field(&mut event, "anchor") = id(anchor);
+    if resolver || anchor == realm.fence().anchor(B) {
+        *field(&mut event, "fromId") = id(TARGET.0);
+        *field(&mut event, "edgeId") =
+            id(crate::content_address_v1::slot_edge_id(ROOT_WARP, TARGET, EDGE_TYPE).0);
+    }
+    request_for(
+        realm.host(),
+        g.head,
+        &installed,
+        event,
+        if resolver { 847 } else { TOTAL },
+    )
+}
+
+fn race(realm: &mut Realm) -> Conflict {
+    let fence = realm.fence();
+    let a = realm
+        .prepare(fence, A, action(realm, fence.anchor(A), false))
+        .unwrap();
+    let b = realm
+        .prepare(fence, B, action(realm, fence.anchor(B), false))
+        .unwrap();
+    let candidate = b.identity();
+    assert!(matches!(realm.settle(a).unwrap(), Decision::Terminal(_)));
+    let state_after = realm.position();
+    let Decision::Pending(conflict) = realm.settle(b).unwrap() else {
+        panic!("lost race")
+    };
+    assert_eq!(realm.position(), state_after);
+    assert_eq!(conflict.attempt, B);
+    assert_eq!(conflict.candidate, candidate);
+    assert_eq!(conflict.fence, fence);
+    assert_eq!(conflict.order, fence.epoch + 2);
+    assert_ne!(conflict.expected, conflict.current);
+    assert_ne!(conflict.read_set, [0; 32]);
+    assert!(realm.terminal(B).is_none());
+    assert!(root_store(realm.host(), genesis().head)
+        .edges_from(&FROM)
+        .any(|edge| edge.id == new_edge()));
+    assert!(root_store(realm.host(), genesis().head)
+        .edges_from(&TARGET)
+        .next()
+        .is_none());
+    *conflict
+}
+
+#[test]
+fn a_stale_candidate_never_publishes_and_only_the_resolver_settles_it() {
+    let dir = wal_dir("conflict");
+    let mut realm = Realm::create(dir.path(), genesis()).unwrap();
+    assert!(Realm::recover(dir.path(), genesis()).is_err());
+    let c = race(&mut realm);
+    let old = realm.fence();
+    let request = action(&realm, c.outcome, true);
+    drop(realm);
+    let mut realm = Realm::recover(dir.path(), genesis()).unwrap();
+    assert_eq!(realm.pending().collect::<Vec<_>>(), vec![&c]);
+    let expected = crate::EchoOperationInvocation::from_canonical_bytes(&request).unwrap();
+    assert_eq!(
+        realm.resolver_input(c.outcome).unwrap(),
+        expected.application_input_bytes().unwrap()
+    );
+    assert!(realm.resolver_input(A).is_err());
+    let next = realm.transfer(old).unwrap();
+    assert_eq!(next.epoch, old.epoch + 1);
+    assert!(realm.resolve(old, c.outcome, request.clone()).is_err());
+    assert!(realm.resolve(next, A, request.clone()).is_err());
+    assert!(realm
+        .resolve(next, c.outcome, action(&realm, A, true))
+        .is_err());
+    assert!(realm
+        .resolve(next, c.outcome, action(&realm, c.outcome, false))
+        .is_err());
+    assert!(realm.terminal(B).is_none());
+    let terminal = realm.resolve(next, c.outcome, request.clone()).unwrap();
+    assert_eq!(
+        terminal.observation,
+        hash(
+            b"echo:effect-observation:v1\0",
+            &encode_canonical_cbor_v1(&id(c.outcome)).unwrap()
+        )
+    );
+    drop(realm);
+    let mut realm = Realm::recover(dir.path(), genesis()).unwrap();
+    let epoch = realm.transfer(next).unwrap();
+    assert_eq!(realm.terminal(B), Some(&terminal));
+    assert_eq!(realm.pending().count(), 0);
+    assert!(realm.resolve(epoch, c.outcome, request).is_err());
+    assert!(realm
+        .prepare(epoch, B, action(&realm, epoch.anchor(B), false))
+        .is_err());
+    assert_eq!(realm.terminal(B), Some(&terminal));
+}
+
+#[test]
+fn transfer_fences_prepared_candidates_and_recovery_requires_exact_evidence() {
+    let dir = wal_dir("fence");
+    let mut realm = Realm::create(dir.path(), genesis()).unwrap();
+    let old = realm.fence();
+    let other = Fence { realm: A, ..old };
+    let bytes = action(&realm, old.anchor(A), false);
+    assert!(realm.prepare(other, A, bytes.clone()).is_err());
+    assert!(realm.prepare(old, B, bytes.clone()).is_err());
+    let a = realm.prepare(old, A, bytes).unwrap();
+    realm.transfer(old).unwrap();
+    assert!(realm.settle(a).is_err());
+    let c = race(&mut realm);
+    drop(realm);
+    let mut wrong = genesis();
+    wrong.resolver = wrong.candidate.clone();
+    assert!(Realm::recover(dir.path(), wrong).is_err());
+    let log = dir.path().join("realm.wal");
+    let mut bytes = std::fs::read(&log).unwrap();
+    bytes.pop();
+    std::fs::write(&log, bytes).unwrap();
+    assert!(Realm::recover(dir.path(), genesis()).is_err());
+    assert_ne!(c.outcome, A);
+}
+
+#[test]
+fn a_failed_resolver_write_does_not_consume_or_publish() {
+    let dir = wal_dir("failed-resolve");
+    let mut realm = Realm::create(dir.path(), genesis()).unwrap();
+    let c = race(&mut realm);
+    let request = action(&realm, c.outcome, true);
+    let block = dir.path().join("realm.next");
+    std::fs::create_dir(&block).unwrap();
+    assert!(matches!(
+        realm.resolve(c.fence, c.outcome, request.clone()),
+        Err(crate::fenced_realm::Error::Storage(_))
+    ));
+    assert_eq!(realm.position(), 1);
+    assert!(realm.terminal(B).is_none());
+    drop(realm);
+    std::fs::remove_dir(block).unwrap();
+    let mut recovered = Realm::recover(dir.path(), genesis()).unwrap();
+    assert_eq!(recovered.pending().next(), Some(&c));
+    recovered.resolve(c.fence, c.outcome, request).unwrap();
+    assert_eq!(recovered.position(), 2);
+}
+
+#[test]
+fn recovery_does_not_accept_a_record_aligned_truncation() {
+    let dir = wal_dir("truncated-realm");
+    let mut realm = Realm::create(dir.path(), genesis()).unwrap();
+    let c = race(&mut realm);
+    let log = dir.path().join("realm.wal");
+    let len = std::fs::metadata(&log).unwrap().len();
+    realm
+        .resolve(c.fence, c.outcome, action(&realm, c.outcome, true))
+        .unwrap();
+    drop(realm);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(log)
+        .unwrap()
+        .set_len(len)
+        .unwrap();
+    assert!(Realm::recover(dir.path(), genesis()).is_err());
+}

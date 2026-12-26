@@ -12,8 +12,9 @@ the duplicate write to cancel the candidate. Another program tries to write
 during observation. Its intent must fail even for an existing edge.
 `missingDestination` returns a distinct outcome but proposes a link to an
 absent node. Derivation refuses after the continuation completes.
+`resolve` reads the graph again and returns the rejection identity it settles.
 
-The eight source files were built independently with Ambyte
+The nine source files were built independently with Ambyte
 `2bca3f16c885b120cf1798507e41ef4dc6997322` and Echo provider package
 `schemas/edict-provider/package/v1` at `685207dff4fefe209b21f140ff9659fdebe798d4`.
 Each `<intent>.cbor` is the unmodified executable package. Each

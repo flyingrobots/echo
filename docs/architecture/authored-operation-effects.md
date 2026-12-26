@@ -332,6 +332,9 @@ No mutable reads or writes can cross that parent. A candidate binds its
 attempt, realm, epoch, canonical invocation, release, full parent, aggregate
 footprint, patch and output. The caller cannot supply a patch. Preparation
 runs the five stages on a private replay of the accepted prefix.
+The canonical event carries the admission policy ID in `release` and
+`Fence::anchor(attempt)` in `anchor`. The trusted realm chooses the attempt
+identity once for the logical event and preserves it across redelivery.
 
 One exclusive filesystem writer orders candidate settlements, resolutions and
 epoch transfers. A matching parent admits one combined Tick. A stale parent
@@ -341,7 +344,8 @@ attempt remains open. Transferring authority advances the epoch and fences
 old requests while preserving every pending conflict and terminal slot.
 
 The first resolver contract is terminal. A separately pinned effect program
-runs against the current parent with the retained rejection identity. Its
+runs against the current parent. `Realm::resolver_input` recovers the original
+event with only `anchor` replaced by the rejection identity. The resolver’s
 verified consequences define the application response. One commit publishes
 that Tick, consumes that outcome and fills that attempt's terminal slot.
 Redelivery can inspect the original evidence but cannot execute a second
@@ -358,8 +362,11 @@ after replacement recovers a complete prefix. A storage error during
 publication requires reopening before further work. This initial local
 contract assumes a trusted directory, exclusive file locks, atomic replacement
 and durable sync. It does not protect against a storage administrator rolling
-back the whole directory. Replaying from genesis trades speed for a single
-recovery rule.
+back the whole directory. The WAL seals the full image to detect truncation
+even at a record boundary. It holds up to 64 MiB including the seal. Replaying
+from genesis trades speed for one recovery rule. The host needs available
+storage and a fair driver for progress. The [race and recovery tests](../../crates/warp-core/src/trusted_runtime_host/effect_tick_tests/fenced_realm.rs)
+exercise the [realm API](../../crates/warp-core/src/fenced_realm.rs).
 
 ## Lifecycle
 

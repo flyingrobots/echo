@@ -59,6 +59,16 @@ fn event(
 ) -> Vec<u8> {
     let mut event = decode_canonical_cbor_v1(&input()).unwrap();
     insert(&mut event, "release", id(release));
+    request_for(host, head, installed, event, units)
+}
+
+fn request_for(
+    host: &TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: &InstalledEchoOperation,
+    event: Value,
+    units: i128,
+) -> Vec<u8> {
     let bytes = invocation_of(
         host,
         head,
@@ -212,7 +222,7 @@ fn a_continuation_that_repeats_the_child_write_discards_both() {
 
 #[test]
 fn all_programs_match_the_public_verifiers_accepted_reports() {
-    let reports: [&[u8]; 7] = [
+    let reports: [&[u8]; 8] = [
         include_bytes!("../../../tests/fixtures/edict-sequence/request-report.cbor"),
         include_bytes!("../../../tests/fixtures/edict-sequence/observe-report.cbor"),
         include_bytes!("../../../tests/fixtures/edict-sequence/decide-report.cbor"),
@@ -220,6 +230,7 @@ fn all_programs_match_the_public_verifiers_accepted_reports() {
         include_bytes!("../../../tests/fixtures/edict-sequence/settle-report.cbor"),
         include_bytes!("../../../tests/fixtures/edict-sequence/repeatWrite-report.cbor"),
         include_bytes!("../../../tests/fixtures/edict-sequence/writingObservation-report.cbor"),
+        include_bytes!("../../../tests/fixtures/edict-sequence/missingDestination-report.cbor"),
     ];
     let pins = [
         "d435414fcbd036ba68a229253e14cc2febdc688dbff0c4ef2cb5dfd851a29d34",
@@ -229,10 +240,11 @@ fn all_programs_match_the_public_verifiers_accepted_reports() {
         "07f31156a79f0e740baaf1bd55f9ff79318696303d5e50a37fa9761e2197027f",
         "4ed31e84c582c3026d57a3be266669d3108b222ae52ec33780f6a7203fc5885b",
         "ae303762c529d801542a85a64e11f74141cab94a8cb8f18bfae2f59f62cf1aab",
+        "498d9f8669775ba54255a1a2fe242ff37c27eb4f2b0c1b1ff078084302b6f959",
     ];
     let packages = std::iter::once(ENTRY.to_vec())
         .chain(components().map(|(_, bytes)| bytes))
-        .chain([REPEAT.to_vec(), WRITING_READ.to_vec()]);
+        .chain([REPEAT.to_vec(), WRITING_READ.to_vec(), MISSING.to_vec()]);
     for ((package, report), pin) in packages.zip(reports).zip(pins) {
         let value = decode_canonical_cbor_v1(&package).unwrap();
         let digest = echo_edict_canonical::digest_canonical_value_bytes_v1(
@@ -250,6 +262,8 @@ fn all_programs_match_the_public_verifiers_accepted_reports() {
     }
 }
 
+const MISSING: &[u8] =
+    include_bytes!("../../../tests/fixtures/edict-sequence/missingDestination.cbor");
 const REPEAT: &[u8] = include_bytes!("../../../tests/fixtures/edict-sequence/repeatWrite.cbor");
 const WRITING_READ: &[u8] =
     include_bytes!("../../../tests/fixtures/edict-sequence/writingObservation.cbor");
@@ -377,4 +391,47 @@ fn native_callbacks_cannot_enter_a_sequence_invocation() {
         error.kind(),
         crate::EchoOperationInvocationAdmissionErrorKind::MalformedInvocation
     );
+}
+
+fn check_aborted_continuation(program: &[u8], bound: i128, destination: NodeId) {
+    let mut expected = Vec::new();
+    let recovered = super::wal_recovery_mixed::recovered_pending_output(|host, head| {
+        let mut stages = components();
+        stages[3] = pinned(program);
+        let (installed, release) = install_under(host, stages);
+        let mut request = decode_canonical_cbor_v1(&input()).unwrap();
+        insert(&mut request, "release", id(release));
+        expected = encode_canonical_cbor_v1(&map(vec![
+            ("event", request),
+            ("destination", id(destination.0)),
+        ]))
+        .unwrap();
+        event(host, head, &installed, release, TOTAL - 1401 + bound)
+    });
+    assert_eq!(recovered, expected, "tag 130 must retain completed output");
+}
+
+#[test]
+fn abort_after_overlapping_writes_retains_continuation_output() {
+    check_aborted_continuation(REPEAT, 6111, TARGET);
+}
+
+#[test]
+fn abort_after_derivation_refusal_retains_continuation_output() {
+    check_aborted_continuation(MISSING, 7017, FROM);
+}
+
+#[test]
+fn abort_after_child_derivation_refusal_keeps_intermediate_output_private() {
+    let recovered = super::wal_recovery_mixed::recovered_pending_output(|host, head| {
+        let (installed, release) = install(host);
+        let mut request = decode_canonical_cbor_v1(&input()).unwrap();
+        insert(&mut request, "release", id(release));
+        let absent = NodeId([0x5a; 32]);
+        *field(&mut request, "fromId") = id(absent.0);
+        *field(&mut request, "edgeId") =
+            id(crate::content_address_v1::slot_edge_id(ROOT_WARP, absent, EDGE_TYPE).0);
+        request_for(host, head, &installed, request, TOTAL)
+    });
+    assert!(recovered.is_empty());
 }

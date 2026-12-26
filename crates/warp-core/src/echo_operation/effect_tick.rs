@@ -222,14 +222,23 @@ fn evaluation_refused(
     observation: Option<EchoOperationEffectFailedObservationV1>,
 ) -> EffectTickResultV1 {
     EffectTickResultV1::Refused {
-        arm: EchoOperationEffectArmV1::EvaluationRefused(EchoOperationEffectEvaluationRefusalV1 {
-            stage,
-            detail: action_record::truncated_detail(&format!("{error:?}")).to_owned(),
-            observation,
-        }),
+        arm: evaluation_refusal_arm(stage, error, observation),
         units,
         output: Vec::new(),
     }
+}
+
+#[cfg(feature = "trusted_runtime")]
+fn evaluation_refusal_arm(
+    stage: EchoOperationEffectEvaluationStageV1,
+    error: &impl core::fmt::Debug,
+    observation: Option<EchoOperationEffectFailedObservationV1>,
+) -> EchoOperationEffectArmV1 {
+    EchoOperationEffectArmV1::EvaluationRefused(EchoOperationEffectEvaluationRefusalV1 {
+        stage,
+        detail: action_record::truncated_detail(&format!("{error:?}")).to_owned(),
+        observation,
+    })
 }
 
 /// Evaluates one selected effect on the frozen parent `frontier` at `basis`

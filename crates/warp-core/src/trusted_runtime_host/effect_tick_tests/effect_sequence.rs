@@ -5,7 +5,7 @@ use super::wal_recovery::wal_dir;
 use super::*;
 
 const ENTRY: &[u8] = include_bytes!("../../../tests/fixtures/edict-sequence/request.cbor");
-const TOTAL: i128 = 586 + 1359 + 2110 + 5072 + 1071;
+const TOTAL: i128 = 586 + 1359 + 2110 + 6111 + 1401;
 
 fn policy() -> EchoOperationAdmissionPolicy {
     EchoOperationAdmissionPolicy::exact(
@@ -28,7 +28,7 @@ fn components() -> [(Hash, Vec<u8>); 4] {
         include_bytes!("../../../tests/fixtures/edict-sequence/apply.cbor"),
         include_bytes!("../../../tests/fixtures/edict-sequence/settle.cbor"),
     ];
-    components.map(|b| (hash(b"echo:operation-package:v1\0", b), b.to_vec()))
+    components.map(pinned)
 }
 
 fn install(host: &mut TrustedRuntimeHost) -> (InstalledEchoOperation, Hash) {
@@ -90,6 +90,18 @@ fn one_tick_follows_the_observation_and_recovers_the_same_outcome() {
     assert!(
         matches!(outcome.arm(), EchoOperationEffectArmV1::Committed { .. }),
         "{outcome:?}"
+    );
+    let EchoOperationEffectArmV1::Committed {
+        observation_digest, ..
+    } = outcome.arm()
+    else {
+        panic!("expected commitment")
+    };
+    let view = encode_canonical_cbor_v1(&map(vec![("selected", id(TARGET.0))])).unwrap();
+    assert_eq!(
+        *observation_digest,
+        hash(b"echo:effect-observation:v1\0", &view),
+        "continuation must select the verified child destination"
     );
     let linked = |host: &TrustedRuntimeHost| {
         root_store(host, head)
@@ -167,9 +179,9 @@ fn a_continuation_that_repeats_the_child_write_discards_both() {
     let wal = || Some(TrustedRuntimeWalConfig::filesystem(dir.path()));
     let (mut host, head) = bare_host(wal());
     let mut stages = components();
-    stages[3] = stages[2].clone();
+    stages[3] = pinned(REPEAT);
     let (installed, release) = install_under(&mut host, stages);
-    let request = event(&host, head, &installed, release, TOTAL - 1071 + 5072);
+    let request = event(&host, head, &installed, release, TOTAL - 1401 + 6111);
     let envelope =
         echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, request).unwrap();
     let submission = host
@@ -192,22 +204,28 @@ fn a_continuation_that_repeats_the_child_write_discards_both() {
 }
 
 #[test]
-fn all_five_programs_match_the_public_verifiers_accepted_reports() {
-    let reports: [&[u8]; 5] = [
+fn all_programs_match_the_public_verifiers_accepted_reports() {
+    let reports: [&[u8]; 7] = [
         include_bytes!("../../../tests/fixtures/edict-sequence/request-report.cbor"),
         include_bytes!("../../../tests/fixtures/edict-sequence/observe-report.cbor"),
         include_bytes!("../../../tests/fixtures/edict-sequence/decide-report.cbor"),
         include_bytes!("../../../tests/fixtures/edict-sequence/apply-report.cbor"),
         include_bytes!("../../../tests/fixtures/edict-sequence/settle-report.cbor"),
+        include_bytes!("../../../tests/fixtures/edict-sequence/repeatWrite-report.cbor"),
+        include_bytes!("../../../tests/fixtures/edict-sequence/writingObservation-report.cbor"),
     ];
     let pins = [
         "d435414fcbd036ba68a229253e14cc2febdc688dbff0c4ef2cb5dfd851a29d34",
         "42aee2a0b66cb772274c0f033c5284acbd71e6b921ed8541bb9f08ef88e18317",
         "228ebfc9b2dd5cdec1ee306fab01c6633bd5dc3f4c36cdd25a71be8929319f6a",
-        "b37aca121c58963448d04394ca6a9304899915fd2394f935345880508a21359a",
-        "c9418a9e64bf5e7d46338a01e499e3546379e27a7897432ac25efdf11502b23c",
+        "42a427ad57bc0e209d0f1586581d54b7b896a239f215f946fa61acbb637ba537",
+        "07f31156a79f0e740baaf1bd55f9ff79318696303d5e50a37fa9761e2197027f",
+        "4ed31e84c582c3026d57a3be266669d3108b222ae52ec33780f6a7203fc5885b",
+        "ae303762c529d801542a85a64e11f74141cab94a8cb8f18bfae2f59f62cf1aab",
     ];
-    let packages = std::iter::once(ENTRY.to_vec()).chain(components().map(|(_, bytes)| bytes));
+    let packages = std::iter::once(ENTRY.to_vec())
+        .chain(components().map(|(_, bytes)| bytes))
+        .chain([REPEAT.to_vec(), WRITING_READ.to_vec()]);
     for ((package, report), pin) in packages.zip(reports).zip(pins) {
         let value = decode_canonical_cbor_v1(&package).unwrap();
         let digest = echo_edict_canonical::digest_canonical_value_bytes_v1(
@@ -221,6 +239,50 @@ fn all_five_programs_match_the_public_verifiers_accepted_reports() {
         assert_eq!(
             *field(field(&mut report, "package"), "digest"),
             Value::Array(vec![t("sha256"), id(digest)])
+        );
+    }
+}
+
+const REPEAT: &[u8] = include_bytes!("../../../tests/fixtures/edict-sequence/repeatWrite.cbor");
+const WRITING_READ: &[u8] =
+    include_bytes!("../../../tests/fixtures/edict-sequence/writingObservation.cbor");
+fn pinned(b: &[u8]) -> (Hash, Vec<u8>) {
+    (hash(b"echo:operation-package:v1\0", b), b.to_vec())
+}
+
+#[test]
+fn observing_cannot_stage_a_write_even_if_the_edge_already_exists() {
+    for existing in [false, true] {
+        let mut store = state().store(&ROOT_WARP).unwrap().clone();
+        if existing {
+            store.insert_edge(
+                FROM,
+                EdgeRecord {
+                    id: new_edge(),
+                    from: FROM,
+                    to: TARGET,
+                    ty: EDGE_TYPE,
+                },
+            );
+        }
+        let initial = WorldlineState::from_root_store(store, ROOT).unwrap();
+        let (mut host, head) = try_bare_host_on(None, initial).unwrap();
+        let mut stages = components();
+        stages[0] = pinned(WRITING_READ);
+        let (installed, release) = install_under(&mut host, stages);
+        let request = event(&host, head, &installed, release, TOTAL - 1359 + 3127);
+        let submission = submit(&mut host, head, request);
+        host.tick_once().unwrap();
+        let outcome = effect_outcome(&host, &submission);
+        assert!(
+            matches!(outcome.arm(),EchoOperationEffectArmV1::EvaluationRefused(error) if error.detail().contains("read-only")),
+            "existing={existing}, {outcome:?}"
+        );
+        assert_eq!(
+            root_store(&host, head)
+                .edges_from(&FROM)
+                .any(|edge| edge.id == new_edge()),
+            existing
         );
     }
 }

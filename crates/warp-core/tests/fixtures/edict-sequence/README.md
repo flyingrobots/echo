@@ -5,11 +5,13 @@
 
 The entry passes a request to the observer. The observer follows the first
 edge and returns its destination. The decision passes that destination to
-the child, which proposes a link. The continuation reads the parent. The
-negative test runs the child again in the continuation slot and requires
-the duplicate write to cancel the candidate.
+the child, which proposes a link. The child turns the order into an outcome
+whose destination the continuation projects into a view. The
+negative test repeats the write in the continuation slot and requires
+the duplicate write to cancel the candidate. Another program tries to write
+during observation. Its intent must fail even for an existing edge.
 
-The five source files were built independently with Ambyte
+The seven source files were built independently with Ambyte
 `2bca3f16c885b120cf1798507e41ef4dc6997322` and Echo provider package
 `schemas/edict-provider/package/v1` at `685207dff4fefe209b21f140ff9659fdebe798d4`.
 Each `<intent>.cbor` is the unmodified executable package. Each

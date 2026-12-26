@@ -284,11 +284,13 @@ pub(crate) fn evaluate_tick_effect_v1(
     if let Some(stages) = &installed.admission_policy.sequence {
         return run.sequence(input, program, stages);
     }
-    run.evaluate(program, input, keys)
+    run.evaluate(program, input, keys, Purpose::Effect)
 }
 
 #[cfg(feature = "trusted_runtime")]
 mod sequence;
+#[cfg(feature = "trusted_runtime")]
+use sequence::Purpose;
 #[cfg(feature = "trusted_runtime")]
 struct Evaluation<'a> {
     frontier: &'a crate::WorldlineFrontier,
@@ -306,6 +308,7 @@ impl Evaluation<'_> {
         program: &crate::edict_effects::EffectProgram,
         input: &[u8],
         keys: &DeclaredEffectKeys,
+        purpose: Purpose,
     ) -> Result<EffectTickResultV1, super::EchoOperationCommitErrorV1> {
         use crate::edict_effects::{EffectEvaluationFrame, EffectRangeReadSession};
         use EchoOperationEffectEvaluationStageV1 as Stage;
@@ -368,6 +371,16 @@ impl Evaluation<'_> {
                 frame.buffered_mutations(),
             )));
         };
+        // An ensure of an existing fact may derive an empty patch. Enforce
+        // read-only execution before derivation erases that distinction.
+        if matches!(purpose, Purpose::Observation) && !frame.buffered_mutations().is_empty() {
+            return Ok(evaluation_refused(
+                Stage::Evaluation,
+                &"observation stages must be read-only",
+                units,
+                Some(kept_observation(&frame, frame.buffered_mutations())),
+            ));
+        }
         let cap = usize::try_from(host.limits().max_allocated_bytes).unwrap_or(usize::MAX);
         self.limits.max_allocated_bytes = limits
             .max_allocated_bytes

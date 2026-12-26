@@ -3,7 +3,8 @@ use lawpack consumer.links@1 digest "sha256:98417bc4f4eda367388448185df583eaf9c7
 type Input = { release: Bytes<exact=32>, anchor: Bytes<exact=32>, read: fx.EdgeQuery, edgeId: Bytes<exact=32>, fromId: Bytes<exact=32> };
 type Observation = { event: Input, result: Bytes<exact=32> };
 type Order = { event: Input, target: Bytes<exact=32> };
-intent apply(input: Order) returns Order
+type Outcome = { event: Input, destination: Bytes<exact=32> };
+intent apply(input: Order) returns Outcome
   profile fx.graphEffects
   basis input.event.anchor
   budget <= fx.budget
@@ -16,5 +17,5 @@ intent apply(input: Order) returns Order
     };
   let write: fx.EdgeWrite = { warpId: input.event.read.warpId, edgeId: input.event.edgeId, fromId: input.event.fromId, toId: input.target, edgeType: input.event.read.edgeType };
   let linked: fx.Written = fx.ensureEdge(write);
-  return input;
+  return { event: input.event, destination: input.target };
 }

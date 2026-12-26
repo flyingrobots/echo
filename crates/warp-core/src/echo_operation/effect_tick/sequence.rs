@@ -8,6 +8,11 @@ use super::{
 };
 use crate::edict_effects::EffectProgram;
 
+#[derive(Clone, Copy)]
+pub(super) enum Purpose {
+    Observation,
+    Effect,
+}
 fn refuse(reason: &str, units: u64) -> EffectTickResultV1 {
     evaluation_refused(
         EchoOperationEffectEvaluationStageV1::Completion,
@@ -39,7 +44,12 @@ impl Evaluation<'_> {
                 return Ok(refuse("invalid stage input", candidate.units));
             };
             self.basis.application_basis = effect_input_basis(&input);
-            match self.evaluate(program, &input, &keys)? {
+            let purpose = if index < 3 {
+                Purpose::Observation
+            } else {
+                Purpose::Effect
+            };
+            match self.evaluate(program, &input, &keys, purpose)? {
                 EffectTickResultV1::Derived {
                     patch,
                     footprint,
@@ -52,9 +62,6 @@ impl Evaluation<'_> {
                     candidate.units = total;
                     if keys.check_coverage(&footprint).is_err() {
                         return Ok(refuse("stage exceeded its declaration", total));
-                    }
-                    if index < 3 && !patch.ops().is_empty() {
-                        return Ok(refuse("observation stages must be read-only", total));
                     }
                     if !candidate.append(patch, footprint) {
                         return Ok(refuse("overlapping writes", total));

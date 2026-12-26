@@ -78,6 +78,7 @@ fn one_tick_follows_the_observation_and_recovers_the_same_outcome() {
     let (mut host, head) = bare_host(wal());
     let (installed, release) = install(&mut host);
     let request = event(&host, head, &installed, release, TOTAL);
+    let expected_units = frame_total(&host, head, &request);
     let envelope =
         echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, request).unwrap();
     let submission = host
@@ -87,6 +88,12 @@ fn one_tick_follows_the_observation_and_recovers_the_same_outcome() {
         .submission_id;
     host.tick_once().expect("one tick");
     let outcome = effect_outcome(&host, &submission);
+    assert_eq!(outcome.charge().tariff(), TARIFF);
+    assert_eq!(
+        outcome.charge().units(),
+        expected_units,
+        "the receipt must charge all five frames"
+    );
     assert!(
         matches!(outcome.arm(), EchoOperationEffectArmV1::Committed { .. }),
         "{outcome:?}"
@@ -285,4 +292,89 @@ fn observing_cannot_stage_a_write_even_if_the_edge_already_exists() {
             existing
         );
     }
+}
+
+/// Evaluate each package separately through the host's frame API. The
+/// sequence scheduler, its aggregate budget and its receipt stay out of
+/// this calculation.
+fn frame_total(host: &TrustedRuntimeHost, head: WriterHeadKey, request: &[u8]) -> u64 {
+    let mut action = decode_canonical_cbor_v1(request).unwrap();
+    let Value::Bytes(mut input) = field(&mut action, "application_input_bytes").clone() else {
+        panic!("missing input")
+    };
+    let stages = std::iter::once(pinned(ENTRY)).chain(components());
+    let mut total = 0u64;
+    for ((pin, bytes), name) in stages.zip(["request", "observe", "decide", "apply", "settle"]) {
+        let policy = EchoOperationAdmissionPolicy::exact(
+            pin,
+            format!("consumer.links.program@1.{name}"),
+            authority(),
+            budget(),
+        );
+        let package = host.admit_echo_operation_package(&policy, bytes).unwrap();
+        let program = package.package().program().as_effect_program().unwrap();
+        let parent = host
+            .echo_operation_evaluation_basis_v1(head, basis_for(&input))
+            .unwrap();
+        let mut frame = host
+            .effect_evaluation_frame_v1(parent, &[EDGE_TYPE], MAX_RANGE_EDGES, budget(), limits())
+            .unwrap()
+            .with_footprint_law(program.footprint_law().clone())
+            .unwrap();
+        input = frame
+            .evaluate_effect(
+                program,
+                &input,
+                &[TypedNodeRead {
+                    node: NodeKey {
+                        warp_id: ROOT_WARP,
+                        local_id: SOURCE,
+                    },
+                    absent_node_type: NODE_TYPE,
+                }],
+            )
+            .unwrap()
+            .to_vec();
+        total = total.checked_add(frame.tariff_charge().unwrap()).unwrap();
+    }
+    total
+}
+
+#[test]
+fn an_event_in_place_of_a_reading_refuses_before_the_child_writes() {
+    let (mut host, head) = bare_host(None);
+    let mut stages = components();
+    stages[0] = pinned(ENTRY);
+    let (installed, release) = install_under(&mut host, stages);
+    let before = root_store(&host, head).canonical_state_hash();
+    let request = event(&host, head, &installed, release, TOTAL - 1359 + 586);
+    let submission = submit(&mut host, head, request);
+    host.tick_once().unwrap();
+    let outcome = effect_outcome(&host, &submission);
+    assert!(
+        matches!(outcome.arm(),EchoOperationEffectArmV1::EvaluationRefused(error)
+        if error.stage()==crate::EchoOperationEffectEvaluationStageV1::Completion
+        && error.detail().contains("invalid stage input")),
+        "{outcome:?}"
+    );
+    assert_eq!(root_store(&host, head).canonical_state_hash(), before);
+}
+
+#[test]
+fn native_callbacks_cannot_enter_a_sequence_invocation() {
+    let (mut host, head) = bare_host(None);
+    let (installed, release) = install(&mut host);
+    let request = event(&host, head, &installed, release, TOTAL);
+    let mut bad = decode_canonical_cbor_v1(&request).unwrap();
+    insert(&mut bad, "native_callback", t("external-handler"));
+    let error = host
+        .admit_echo_operation_invocation(
+            &invocation_policy(),
+            &encode_canonical_cbor_v1(&bad).unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.kind(),
+        crate::EchoOperationInvocationAdmissionErrorKind::MalformedInvocation
+    );
 }

@@ -1044,3 +1044,45 @@ mod unit;
 
 #[path = "recorded_refusals.rs"]
 mod recorded_refusals;
+
+/// Return the pending effect payload after a fixed peer aborts its unit.
+pub(super) fn recovered_pending_output(
+    build: impl FnOnce(&mut TrustedRuntimeHost, WriterHeadKey) -> Vec<u8>,
+) -> Vec<u8> {
+    let dir = wal_dir();
+    let (mut host, head, _) = mixed_host(dir.path(), false);
+    let fixed = install_fixed(&mut host, authority(), budget());
+    let effect_bytes = build(&mut host, head);
+    let fixed_bytes = fixed_invocation(&host, head, &fixed, b"world");
+    inject_fixed_invariant_for_test(invocation_id(&fixed_bytes));
+    let effect = durable(&mut host, head, effect_bytes);
+    let violator = durable(&mut host, head, fixed_bytes);
+    host.tick_once().expect("abort");
+    assert!(matches!(
+        host.echo_operation_action_outcome_v1(&violator),
+        Some(EchoOperationActionOutcomeV1::Violated(_))
+    ));
+    assert!(host.echo_operation_action_outcome_v1(&effect).is_none());
+    drop(host);
+
+    let (fresh, _, _) = mixed_host(dir.path(), false);
+    let recovery = fresh.runtime_wal().unwrap().recover_read_only().unwrap();
+    recovery.validate_action_attempts_for_test(&fresh).unwrap();
+    let [attempt] = &recovery.action_attempts[..] else {
+        panic!("one attempted unit")
+    };
+    assert!(attempt.record.aborts());
+    let member = attempt
+        .record
+        .members
+        .iter()
+        .find(|m| m.submission_id == effect)
+        .unwrap();
+    let crate::echo_operation::AttemptArmV1::Pending(
+        crate::echo_operation::action_record::PendingArmV1::AbortedEffect { output, .. },
+    ) = &member.arm
+    else {
+        panic!("expected tag 130")
+    };
+    output.clone()
+}

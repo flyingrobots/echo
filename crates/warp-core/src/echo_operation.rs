@@ -52,6 +52,7 @@ mod bounded_read_tick_tests;
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod effect_admission_tests;
 mod effect_host_policy;
+mod effect_sequence;
 pub use effect_host_policy::EchoOperationEffectHostPolicyV1;
 mod effect_outcome;
 #[cfg(feature = "trusted_runtime")]
@@ -2855,6 +2856,7 @@ pub struct EchoOperationAdmissionPolicy {
     bounded_read_host: Option<EchoOperationBoundedReadHostPolicyV1>,
     effect_host: Option<EchoOperationEffectHostPolicyV1>,
     maximum_effect_units: Option<u64>,
+    sequence: Option<Arc<[effect_sequence::Stage; 4]>>,
 }
 
 impl EchoOperationAdmissionPolicy {
@@ -2874,6 +2876,7 @@ impl EchoOperationAdmissionPolicy {
             bounded_read_host: None,
             effect_host: None,
             maximum_effect_units: None,
+            sequence: None,
         }
     }
 
@@ -2943,6 +2946,12 @@ impl EchoOperationAdmissionPolicy {
         }
         // Domain-tagged and fixed-width, so it cannot be read as either host
         // suffix, and a policy without `B` keeps its identity.
+        if let Some(stages) = &self.sequence {
+            hasher.update(b"echo:effect-sequence:v1\0");
+            for stage in stages.iter() {
+                hasher.update(&stage.id);
+            }
+        }
         if let Some(units) = self.maximum_effect_units {
             hasher.update(b"echo:operation-admission-policy:maximum-effect-units:v1\0");
             hasher.update(&units.to_be_bytes());
@@ -3038,6 +3047,22 @@ impl EchoOperationAdmissionPolicy {
         if let Some(host) = &self.effect_host {
             fields.push(("effect_host_policy", host.to_value()));
         }
+        if let Some(stages) = &self.sequence {
+            fields.push((
+                "sequence",
+                CanonicalValueV1::Array(
+                    stages
+                        .iter()
+                        .map(|s| {
+                            map_value([
+                                ("pin", hash_value(s.id)),
+                                ("package", CanonicalValueV1::Bytes(s.bytes.clone())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ));
+        }
         if let Some(units) = self.maximum_effect_units {
             fields.push((
                 "maximum_effect_units",
@@ -3074,6 +3099,9 @@ impl EchoOperationAdmissionPolicy {
         if has_maximum {
             names.push("maximum_effect_units");
         }
+        if present.contains_key("sequence") {
+            names.push("sequence");
+        }
         let mut fields = exact_text_map(value, &names)?;
         let bounded_read_host = if has_host {
             Some(EchoOperationBoundedReadHostPolicyV1::from_value(
@@ -3099,6 +3127,10 @@ impl EchoOperationAdmissionPolicy {
             bounded_read_host,
             effect_host,
             maximum_effect_units,
+            sequence: fields
+                .remove("sequence")
+                .map(effect_sequence::recover)
+                .transpose()?,
             expected_package_id: take_hash(&mut fields, "expected_package_id")?,
             expected_operation_coordinate: take_text(&mut fields, "expected_operation_coordinate")?,
             expected_authority_profile_identity: take_hash(
@@ -3448,6 +3480,7 @@ fn admit_operation_package_unchecked(
         installed_budget_ceiling,
     )?;
     policy.validate_effect_maximum(&package)?;
+    policy.validate_sequence(&package)?;
     let program_id =
         package
             .program
@@ -5150,11 +5183,7 @@ pub(crate) fn tick_effect_keys_v1(
     if admitted.invocation.kind != EchoOperationInvocationKind::EdictEffect {
         return None;
     }
-    let profile = installed?.program.as_effect_program()?.effect_profile()?;
-    profile
-        .declaration()
-        .select(admitted.invocation.application_input_bytes()?)
-        .ok()
+    effect_sequence::reserve(installed?, &admitted.invocation).ok()
 }
 
 /// One admitted effect of a Tick's Action unit, before its effect pass.
@@ -5482,6 +5511,9 @@ fn admit_invocation_static_mode_v1<'a>(
     };
     if let Some(effect) = installed.program.as_effect_program() {
         admit_effect_profile_v1(&invocation, effect.effect_profile())?;
+        if installed.admission_policy.sequence.is_some() {
+            effect_sequence::reserve(installed, &invocation)?;
+        }
     }
     Ok(StaticAdmissionV1::Ready {
         invocation: Box::new(invocation),

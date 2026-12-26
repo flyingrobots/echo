@@ -284,6 +284,46 @@ Echo learns no application vocabulary. A proposal is nodes, edges, and atoms.
   open state-root decision in
   [Sliced Readings and Copy-on-Write Strands](sliced-readings-and-copy-on-write-strands.md#open-decisions-that-bound-these-laws).
 
+### One private candidate from a fixed sequence
+
+This decision refines the [admission rules](one-admission-path.md) for a
+profiled effect. The runtime owner can pin four more exact package identities
+and their canonical bytes with `EchoOperationAdmissionPolicy::with_effect_sequence`.
+The order is reading, decision, child effect, continuation. The root operation
+takes the opaque event and produces the reading request. Each program receives
+only the preceding program's canonical output. The continuation receives the
+child's successful result before settlement. A program failure ends the whole
+sequence with a typed refusal.
+
+The entry event carries the policy identity in its `release` field. That
+identity binds the entry package, ordered pins, authority and limits. The
+installation record retains the bytes and pins. Recovery verifies them again
+without consulting a live package catalog. A sequence cannot nest another
+sequence or supply a callback. All five packages must use profiled effects,
+one authority profile and one tariff. Admission checks the sum of independently
+verified bounds against the invocation and policy ceilings.
+
+Before execution the scheduler reserves the union of declared keys. The
+entry and reading declarations select from the event. The decision, child
+and continuation declarations select from a record containing the event
+under `event`. All addresses needed for reservation must therefore be known
+at ingress. Each stage also checks its actual footprint against the declaration
+selected on its received input. The ordinary scheduler coverage check applies
+to the combined footprint.
+
+Each stage evaluates at the same frozen parent with the remaining budget.
+The first three stages are read-only. Child and continuation may write
+distinct slots. The continuation sees the child's result through the handoff,
+and reads the same parent as the child. An overlapping write fails completion.
+One scheduler Action publishes the combined patch, one receipt and the charge
+of all evaluated stages. Separate public submissions would expose a child
+write if the continuation failed.
+
+The [sequence witness](../../crates/warp-core/src/trusted_runtime_host/effect_tick_tests/effect_sequence.rs)
+checks publication and refusal across a filesystem WAL restart. This decision
+covers a single parent. Fencing across authority epochs and resolving competing
+candidates remain separate.
+
 ## Lifecycle
 
 ```text

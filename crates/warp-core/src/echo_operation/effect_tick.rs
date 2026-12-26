@@ -249,12 +249,7 @@ pub(crate) fn evaluate_tick_effect_v1(
     basis: EchoOperationEvaluationBasisV1,
     policy_id: u32,
 ) -> Result<EffectTickResultV1, super::EchoOperationCommitErrorV1> {
-    use crate::edict_effects::{EffectEvaluationFrame, EffectRangeReadSession};
-    use EchoOperationEffectEvaluationStageV1 as Stage;
     let changed = EffectTickResultV1::package_changed();
-    let host_fault = || super::EchoOperationCommitErrorV1::EffectHostAllocationFailed {
-        invocation_id: admitted.invocation_id.as_hash(),
-    };
     let Some(installed) = installed else {
         return Ok(changed);
     };
@@ -277,136 +272,200 @@ pub(crate) fn evaluate_tick_effect_v1(
             output: Vec::new(),
         });
     }
-    let budget = admitted.invocation.delegated_budget();
-    let reads = EffectRangeReadSession::new(
+    let mut run = Evaluation {
         frontier,
-        &keys.range_edge_types(),
-        host.max_range_edges(),
-        budget,
-    );
-    let frame = EffectEvaluationFrame::at_parent(
-        reads,
-        host.limits(),
+        installed,
+        admitted,
         basis,
-        admitted.evaluation_authority.clone(),
-    )
-    .and_then(|frame| frame.with_footprint_law(program.footprint_law().clone()));
-    let mut frame = match frame {
-        Ok(frame) => frame,
-        Err(error) => return Ok(evaluation_refused(Stage::Setup, &error, 0, None)),
-    };
-    let evaluated = if injected_host_allocation_failure(admitted.invocation_id.as_hash()) {
-        Err(crate::edict_effects::EffectFrameError::Read(
-            crate::edict_effects::EffectRangeReadError::HostAllocationFailed,
-        ))
-    } else {
-        frame
-            .evaluate_effect(program, input, &keys.node_aperture(host.absent_node_type()))
-            .map(|_| ())
-    };
-    if let Err(error) = evaluated {
-        if is_host_fault(&error) {
-            return Err(host_fault());
-        }
-        let observation = kept_observation(&frame, frame.failed_staging());
-        return Ok(match frame.tariff_charge() {
-            Some(units) => evaluation_refused(Stage::Evaluation, &error, units, Some(observation)),
-            None => overflowed_tariff_refusal(observation),
-        });
-    }
-    let Some(units) = frame.tariff_charge() else {
-        return Ok(overflowed_tariff_refusal(kept_observation(
-            &frame,
-            frame.buffered_mutations(),
-        )));
-    };
-    let cap = usize::try_from(host.limits().max_allocated_bytes).unwrap_or(usize::MAX);
-    let completed = match frame.into_effect_evaluation(cap) {
-        Ok(completed) => completed,
-        Err(crate::edict_effects::EffectCompletionError::ReadImage(
-            crate::edict_effects::EffectReadImageError::HostAllocationFailed,
-        )) => return Err(host_fault()),
-        Err(error) => return Ok(evaluation_refused(Stage::Completion, &error, units, None)),
-    };
-    let output = completed.output().to_vec();
-    let invocation = admitted.invocation_id.as_hash();
-    let derived = crate::edict_effects::derive::derive(
-        frontier.state(),
-        program,
-        completed,
-        budget,
         policy_id,
-        installed.identity(),
-        invocation,
-    );
-    let refusal = |kind, detail: String, units| {
-        let refusal = EchoOperationEffectDerivationRefusalV1 {
-            kind: EchoOperationEffectDerivationKindV1::from(kind),
-            detail,
-        };
-        EffectTickResultV1::Refused {
-            arm: if refusal.is_violation() {
-                EchoOperationEffectArmV1::Violated(refusal)
-            } else {
-                EchoOperationEffectArmV1::DerivationRefused(refusal)
-            },
-            units,
-            output: output.clone(),
-        }
+        remaining: admitted.invocation.delegated_budget(),
+        limits: host.limits(),
     };
-    Ok(match derived {
-        Ok(_) if injected_footprint_mismatch(invocation) => refusal(
-            crate::edict_effects::EffectDerivationKind::FootprintMismatch,
-            "injected fault: derived operations differ from their write set".to_owned(),
-            units,
-        ),
-        Ok(derived) => {
-            let mut patch = derived.patch().clone();
-            let mut footprint = derived.footprint().clone();
-            let warp_id = frontier.state().root().warp_id;
-            if injected_outside_keys(invocation) {
-                // A node in a warp no key names.
-                footprint
-                    .n_write
-                    .insert_with_warp(crate::WarpId([0xee; 32]), crate::NodeId([0xee; 32]));
+    if let Some(stages) = &installed.admission_policy.sequence {
+        return run.sequence(input, program, stages);
+    }
+    run.evaluate(program, input, keys)
+}
+
+#[cfg(feature = "trusted_runtime")]
+mod sequence;
+#[cfg(feature = "trusted_runtime")]
+struct Evaluation<'a> {
+    frontier: &'a crate::WorldlineFrontier,
+    installed: &'a InstalledEchoOperation,
+    admitted: &'a AdmittedEchoOperationInvocation,
+    basis: EchoOperationEvaluationBasisV1,
+    policy_id: u32,
+    remaining: super::EchoOperationBudgetV1,
+    limits: crate::edict_pure::EvaluationLimits,
+}
+#[cfg(feature = "trusted_runtime")]
+impl Evaluation<'_> {
+    fn evaluate(
+        &mut self,
+        program: &crate::edict_effects::EffectProgram,
+        input: &[u8],
+        keys: &DeclaredEffectKeys,
+    ) -> Result<EffectTickResultV1, super::EchoOperationCommitErrorV1> {
+        use crate::edict_effects::{EffectEvaluationFrame, EffectRangeReadSession};
+        use EchoOperationEffectEvaluationStageV1 as Stage;
+        let Self {
+            frontier,
+            installed,
+            admitted,
+            basis,
+            policy_id,
+            remaining: budget,
+            limits,
+        } = *self;
+        let Some(host) = installed.admission_policy.effect_host_policy() else {
+            return Ok(EffectTickResultV1::package_changed());
+        };
+        let host_fault = || super::EchoOperationCommitErrorV1::EffectHostAllocationFailed {
+            invocation_id: admitted.invocation_id.as_hash(),
+        };
+        let reads = EffectRangeReadSession::new(
+            frontier,
+            &keys.range_edge_types(),
+            host.max_range_edges(),
+            budget,
+        );
+        let frame = EffectEvaluationFrame::at_parent(
+            reads,
+            limits,
+            basis,
+            admitted.evaluation_authority.clone(),
+        )
+        .and_then(|frame| frame.with_footprint_law(program.footprint_law().clone()));
+        let mut frame = match frame {
+            Ok(frame) => frame,
+            Err(error) => return Ok(evaluation_refused(Stage::Setup, &error, 0, None)),
+        };
+        let evaluated = if injected_host_allocation_failure(admitted.invocation_id.as_hash()) {
+            Err(crate::edict_effects::EffectFrameError::Read(
+                crate::edict_effects::EffectRangeReadError::HostAllocationFailed,
+            ))
+        } else {
+            frame
+                .evaluate_effect(program, input, &keys.node_aperture(host.absent_node_type()))
+                .map(|_| ())
+        };
+        if let Err(error) = evaluated {
+            if is_host_fault(&error) {
+                return Err(host_fault());
             }
-            if injected_oversized_patch(invocation) {
-                let mut ops = patch.ops().to_vec();
-                ops.extend((0..=super::ACTION_BATCH_OPERATION_LIMIT_V1).map(|index| {
-                    let mut id = [0xef; 32];
-                    id[..8].copy_from_slice(&(index as u64).to_le_bytes());
-                    crate::WarpOp::UpsertNode {
-                        node: crate::NodeKey {
-                            warp_id,
-                            local_id: crate::NodeId(id),
-                        },
-                        record: crate::NodeRecord {
-                            ty: crate::TypeId([0xef; 32]),
-                        },
-                    }
-                }));
-                patch = WarpTickPatchV1::new(
-                    patch.policy_id(),
-                    patch.rule_pack_id(),
-                    patch.commit_status(),
-                    patch.in_slots().to_vec(),
-                    patch.out_slots().to_vec(),
-                    ops,
-                );
-            }
-            EffectTickResultV1::Derived {
-                patch,
-                footprint,
-                units,
-                output,
-            }
+            let observation = kept_observation(&frame, frame.failed_staging());
+            return Ok(match frame.tariff_charge() {
+                Some(units) => {
+                    evaluation_refused(Stage::Evaluation, &error, units, Some(observation))
+                }
+                None => overflowed_tariff_refusal(observation),
+            });
         }
-        Err(error) => refusal(
-            error.kind(),
-            action_record::truncated_detail(&error.to_string()).to_owned(),
-            units,
-        ),
-    })
+        let Some(units) = frame.tariff_charge() else {
+            return Ok(overflowed_tariff_refusal(kept_observation(
+                &frame,
+                frame.buffered_mutations(),
+            )));
+        };
+        let cap = usize::try_from(host.limits().max_allocated_bytes).unwrap_or(usize::MAX);
+        self.limits.max_allocated_bytes = limits
+            .max_allocated_bytes
+            .saturating_sub(frame.allocated_bytes());
+        let completed = match frame.into_effect_evaluation(cap) {
+            Ok(completed) => completed,
+            Err(crate::edict_effects::EffectCompletionError::ReadImage(
+                crate::edict_effects::EffectReadImageError::HostAllocationFailed,
+            )) => return Err(host_fault()),
+            Err(error) => return Ok(evaluation_refused(Stage::Completion, &error, units, None)),
+        };
+        let output = completed.output().to_vec();
+        let invocation = admitted.invocation_id.as_hash();
+        let derived = crate::edict_effects::derive::derive(
+            frontier.state(),
+            program,
+            completed,
+            budget,
+            policy_id,
+            installed.identity(),
+            invocation,
+        );
+        let refusal = |kind, detail: String, units| {
+            let refusal = EchoOperationEffectDerivationRefusalV1 {
+                kind: EchoOperationEffectDerivationKindV1::from(kind),
+                detail,
+            };
+            EffectTickResultV1::Refused {
+                arm: if refusal.is_violation() {
+                    EchoOperationEffectArmV1::Violated(refusal)
+                } else {
+                    EchoOperationEffectArmV1::DerivationRefused(refusal)
+                },
+                units,
+                output: output.clone(),
+            }
+        };
+        Ok(match derived {
+            Ok(_) if injected_footprint_mismatch(invocation) => refusal(
+                crate::edict_effects::EffectDerivationKind::FootprintMismatch,
+                "injected fault: derived operations differ from their write set".to_owned(),
+                units,
+            ),
+            Ok(derived) => {
+                let used = derived.consumed();
+                self.remaining = super::EchoOperationBudgetV1::new(
+                    budget.steps().saturating_sub(used.steps()),
+                    budget.read_bytes().saturating_sub(used.read_bytes()),
+                    budget.write_bytes().saturating_sub(used.write_bytes()),
+                );
+                self.limits.max_steps = limits.max_steps.saturating_sub(used.steps());
+                let mut patch = derived.patch().clone();
+                let mut footprint = derived.footprint().clone();
+                let warp_id = frontier.state().root().warp_id;
+                if injected_outside_keys(invocation) {
+                    // A node in a warp no key names.
+                    footprint
+                        .n_write
+                        .insert_with_warp(crate::WarpId([0xee; 32]), crate::NodeId([0xee; 32]));
+                }
+                if injected_oversized_patch(invocation) {
+                    let mut ops = patch.ops().to_vec();
+                    ops.extend((0..=super::ACTION_BATCH_OPERATION_LIMIT_V1).map(|index| {
+                        let mut id = [0xef; 32];
+                        id[..8].copy_from_slice(&(index as u64).to_le_bytes());
+                        crate::WarpOp::UpsertNode {
+                            node: crate::NodeKey {
+                                warp_id,
+                                local_id: crate::NodeId(id),
+                            },
+                            record: crate::NodeRecord {
+                                ty: crate::TypeId([0xef; 32]),
+                            },
+                        }
+                    }));
+                    patch = WarpTickPatchV1::new(
+                        patch.policy_id(),
+                        patch.rule_pack_id(),
+                        patch.commit_status(),
+                        patch.in_slots().to_vec(),
+                        patch.out_slots().to_vec(),
+                        ops,
+                    );
+                }
+                EffectTickResultV1::Derived {
+                    patch,
+                    footprint,
+                    units,
+                    output,
+                }
+            }
+            Err(error) => refusal(
+                error.kind(),
+                action_record::truncated_detail(&error.to_string()).to_owned(),
+                units,
+            ),
+        })
+    }
 }
 
 /// Whether a frame failure is a host fault rather than the effect's own

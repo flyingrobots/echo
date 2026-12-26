@@ -1427,6 +1427,7 @@ fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
 }
 
 mod compiler_link;
+mod effect_sequence;
 mod require_payload;
 mod tag10_refusals;
 mod wal_recovery;

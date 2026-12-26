@@ -116,7 +116,7 @@ impl Wal {
         if create {
             wal.publish(MAGIC, genesis)?;
         } else {
-            wal.image = wal.storage.read(MAX_BYTES)?;
+            wal.image = wal.storage.recover(MAX_BYTES)?;
             let end = wal.image.len().checked_sub(32).ok_or(Error::Evidence)?;
             let (prefix, seal) = wal.image.split_at(end);
             if digest(b"wal-image", &[prefix]) != seal {

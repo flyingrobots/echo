@@ -228,7 +228,11 @@ impl LockedImage {
         Ok(Self { dir, _lease: lease })
     }
 
-    pub(crate) fn read(&self, max_bytes: usize) -> io::Result<Vec<u8>> {
+    pub(crate) fn recover(&self, max_bytes: usize) -> io::Result<Vec<u8>> {
+        // The previous writer synced the file before rename, but may have
+        // lost power or failed the directory sync before acknowledging it.
+        // Stabilize the visible name under the lease before exposing bytes.
+        self.sync_directory()?;
         let path = Path::new(Self::IMAGE);
         if self.dir.length(path)? > max_bytes as u64 {
             return Err(io::ErrorKind::InvalidData.into());
@@ -244,6 +248,28 @@ impl LockedImage {
         file.write_all(seal)?;
         file.sync_all()?;
         self.dir.rename(tmp, Path::new(Self::IMAGE))?;
+        self.sync_directory()
+    }
+
+    #[cfg(test)]
+    const FAIL_SYNC: &'static str = "fail-directory-sync";
+
+    #[cfg(test)]
+    pub(crate) fn inject_sync_fault(root: &Path, enabled: bool) -> io::Result<()> {
+        let dir = LogDirectory::open(root)?.ok_or(io::ErrorKind::NotFound)?;
+        let marker = Path::new(Self::FAIL_SYNC);
+        if enabled {
+            dir.create_directory(marker)
+        } else {
+            dir.remove_directory(marker)
+        }
+    }
+
+    fn sync_directory(&self) -> io::Result<()> {
+        #[cfg(test)]
+        if self.dir.exists(Path::new(Self::FAIL_SYNC))? {
+            return Err(io::Error::other("injected realm directory sync failure"));
+        }
         self.dir.sync(Path::new(""))
     }
 }

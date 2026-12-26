@@ -254,3 +254,43 @@ fn a_fresh_resolver_progresses_after_an_intervening_tick() {
     let settlement = realm.resolve(c.fence, c.outcome, request).unwrap();
     assert_eq!(realm.terminal(B), Some(&settlement));
 }
+
+#[test]
+fn a_visible_resolver_rename_requires_a_durable_directory_before_recovery() {
+    use crate::causal_wal::LockedImage;
+    use crate::fenced_realm::Error;
+
+    let dir = wal_dir("resolver-sync");
+    let mut realm = Realm::create(dir.path(), genesis()).unwrap();
+    let c = race(&mut realm);
+    let request = action(&realm, c.outcome, true);
+    let before = dir.realm_len();
+    LockedImage::inject_sync_fault(dir.path(), true).unwrap();
+    assert!(matches!(
+        realm.resolve(c.fence, c.outcome, request.clone()),
+        Err(Error::Storage(_))
+    ));
+    assert!(
+        dir.realm_len() > before,
+        "the replacement is already visible"
+    );
+    assert!(realm.terminal(B).is_none());
+    drop(realm);
+
+    assert!(
+        matches!(
+            Realm::recover(dir.path(), genesis()),
+            Err(Error::Storage(_))
+        ),
+        "a visible rename alone cannot authorize recovery"
+    );
+    LockedImage::inject_sync_fault(dir.path(), false).unwrap();
+    let mut fresh = Realm::recover(dir.path(), genesis()).unwrap();
+    assert_eq!(fresh.position(), 2);
+    assert_eq!(fresh.terminal(B).unwrap().order, 3);
+    assert_eq!(fresh.pending().count(), 0);
+    assert!(matches!(
+        fresh.resolve(c.fence, c.outcome, request),
+        Err(Error::Unavailable)
+    ));
+}

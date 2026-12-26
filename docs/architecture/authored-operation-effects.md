@@ -359,11 +359,14 @@ The realm WAL is the sole publication point. The writer opens its directory
 before acquiring the lock. All later operations use that open directory,
 even when the process changes working directory. Each durable replacement keeps
 the entire ordered prefix, including invocations. The private runtime has no
-second durable log. Recovery checks the trusted genesis and pinned policy,
-then repeats admission and execution to verify the ordered decisions before
-serving reads. A crash before replacement leaves the old prefix. A crash
-after replacement recovers a complete prefix. A storage error during
-publication requires reopening before further work. This initial local
+second durable log. The writer syncs the new file before renaming it, then
+syncs the directory before acknowledging publication. An interrupted writer
+can leave a visible rename whose directory sync never succeeded. Recovery
+holds the exclusive lease and syncs the directory before accepting the image.
+If that sync fails, recovery exposes no handle. It checks the trusted genesis
+and pinned policy, then repeats admission and execution to verify the ordered
+decisions before serving reads. A storage error during publication requires
+reopening before further work. This initial local
 contract assumes a trusted directory, exclusive file locks, atomic replacement
 and durable sync. It does not protect against a storage administrator rolling
 back the whole directory. The WAL seals the full image to detect truncation

@@ -62,6 +62,51 @@ fn save_beside(root: &Path, last: WalSegmentId, unfinished: bool) {
     }
 }
 
+#[test]
+fn a_stalled_metadata_write_cannot_overwrite_a_third_holders_scratch() {
+    for name in ["manifest.ecwal", "writer-epochs.ecwal"] {
+        for back in [false, true] {
+            let root = temp_wal_dir(&format!("metadata-{name}-{back}"));
+            unfinished(&root, FIRST);
+            let stalled = must_ok(FilesystemWriterLease::acquire(&root));
+            move_lock_away(&root);
+            {
+                let mut writer = must_ok(FilesystemWalStore::open(&root, FIRST));
+                must_ok(writer.acquire_writer_lease());
+                must_ok(must_ok(writer.held_writer_lease()).recover_writable());
+                let epoch = must_ok(writer.acquire_fresh_writer_epoch(lsn(2))).epoch_id;
+                must_ok(writer.append_transaction(save_in_epoch(epoch, FIRST, lsn(2), "two")));
+                must_ok(writer.publish_manifest(
+                    epoch,
+                    WalManifest {
+                        manifest_digest: digest("two"),
+                        last_committed_lsn: Some(lsn(3)),
+                        last_commit_digest: None,
+                        sealed_segment_count: 0,
+                    },
+                ));
+            }
+            let third = must_ok(FilesystemWriterLease::acquire(&root));
+            let saved = must_ok(fs::read(root.join(name)));
+            must_ok(third.replace_during_test(name, &saved, || {
+                if back {
+                    put_lock_back(&root);
+                }
+                assert_eq!(
+                    stalled.replace_during_test(name, b"obsolete", || ()),
+                    Err(WalStoreError::WriterEpochLeaseUnavailable)
+                );
+                assert_eq!(
+                    must_ok(fs::read(root.join("writer-scratch").join(name))),
+                    saved
+                );
+            }));
+            assert_eq!(must_ok(fs::read(root.join(name))), saved);
+            assert_eq!(saves(&root), 2);
+        }
+    }
+}
+
 /// The review of flyingrobots/echo#1849 found this one. A recovery stalls
 /// before it writes its scratch file. Another writer saves and stops, and a
 /// third recovery has its scratch file ready. The first one goes on, and then
@@ -212,7 +257,7 @@ fn the_next_lease_deletes_nothing_that_is_no_scratch_of_echo() {
 
             let entry = root.join(at).join(name);
             if entry.exists() {
-                must_ok(fs::remove_dir(&entry));
+                must_ok(fs::rename(&entry, root.join("original-scratch")));
             }
             match case {
                 "outside" => must_ok(symlink(&outside, &entry)),

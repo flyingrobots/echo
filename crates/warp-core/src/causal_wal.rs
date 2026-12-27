@@ -9258,75 +9258,122 @@ fn scratch_name(path: &Path) -> &OsStr {
     path.file_name().unwrap_or_default()
 }
 
-/// Removes scratch files that an earlier version left beside the files they
-/// were for.
-///
-/// Segment discovery ignores them, because their extension is not the segment
-/// extension, so they never count as history.
-fn remove_earlier_scratch_files(log: &LogDirectory) -> Result<(), WalStoreError> {
+/// Check every legacy location before retiring the current lease. Repeat
+/// validation at removal so an earlier inspection never authorizes a new entry.
+fn earlier_scratch(log: &LogDirectory, remove: bool) -> Result<(), WalStoreError> {
     for directory in SEGMENT_DIRECTORIES {
-        let mut stale = log.entries(Path::new(directory))?;
-        stale.retain(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == WAL_SEGMENT_REWRITE_SUFFIX)
-        });
-        for path in &stale {
-            remove_scratch(log, path)?;
+        let directory = Path::new(directory);
+        let mut changed = false;
+        for path in log.entries(directory)? {
+            if path.extension() != Some(OsStr::new(WAL_SEGMENT_REWRITE_SUFFIX)) {
+                continue;
+            }
+            if !scratch_segment(&path.with_extension("")) {
+                return Err(foreign_scratch(&path, "unknown segment name"));
+            }
+            match log.entry_kind(&path)? {
+                Some(EntryKind::Directory) => {
+                    inspect_scratch_directory(
+                        log,
+                        &path,
+                        remove,
+                        LogDirectory::is_one_file_system_with,
+                        || (),
+                    )?;
+                }
+                Some(EntryKind::File) => {
+                    if remove {
+                        log.remove_file(&path)?;
+                    }
+                }
+                _ => return Err(foreign_scratch(&path, "expected rewrite scratch")),
+            }
+            changed = true;
         }
-        if !stale.is_empty() {
-            log.sync(Path::new(directory))?;
+        if changed && remove {
+            log.sync(directory)?;
         }
     }
     for temporary in WAL_EARLIER_TEMPORARIES {
-        let temporary = Path::new(temporary);
-        // It was always a file. A directory is not Echo's.
-        if log.entry_kind(temporary)? == Some(EntryKind::Directory) {
-            return Err(foreign_scratch(temporary, "it is a directory"));
+        let path = Path::new(temporary);
+        match log.entry_kind(path)? {
+            None => {}
+            Some(EntryKind::File) => {
+                if remove {
+                    log.remove_file(path)?;
+                }
+            }
+            Some(_) => return Err(foreign_scratch(path, "expected a temporary file")),
         }
-        remove_scratch(log, temporary)?;
     }
     Ok(())
 }
 
-/// Removes a scratch file, or a scratch directory with the files in it.
-///
-/// Anything else at `path` is not from a writer of Echo. It is refused, and
-/// nothing is removed then: a link could lead to the segments. A directory is
-/// opened once without following a link, and is judged and emptied through
-/// that. So its name can lead somewhere else meanwhile.
-fn remove_scratch(log: &LogDirectory, path: &Path) -> Result<(), WalStoreError> {
-    match log.entry_kind(path)? {
-        None => Ok(()),
-        // This removes a name and follows no link.
-        Some(EntryKind::File) => log
-            .remove_file(path)
-            .map_err(|error| in_scratch(path, &error)),
-        Some(EntryKind::Directory) => remove_scratch_directory(log, path),
-        Some(EntryKind::Other) => Err(foreign_scratch(path, "it is a link or a special file")),
-    }
+fn scratch_segment(path: &Path) -> bool {
+    parse_segment_id(path).is_ok_and(|id| {
+        let name = scratch_name(path);
+        name == OsStr::new(&segment_file_name(id))
+            || name == OsStr::new(&format!("segment-{}.ecwal", id.as_u64()))
+    })
 }
 
-fn remove_scratch_directory(log: &LogDirectory, path: &Path) -> Result<(), WalStoreError> {
-    remove_scratch_directory_in_steps(log, path, || ())
+const SCRATCH_MARKER: &str = ".echo-wal-writer-scratch";
+
+fn writer_scratch_name(path: &Path) -> bool {
+    path.to_str().is_some_and(|name| {
+        matches!(name, WAL_MANIFEST_FILE | WAL_WRITER_EPOCH_LEDGER_FILE)
+            || scratch_segment(path)
+            || unfinished_pieces::place_in(name).is_some()
+    })
 }
 
-/// [`remove_scratch_directory`], calling `once_open` when it was opened.
-fn remove_scratch_directory_in_steps(
+/// The legacy directory held only a segment renamed to `removed`. The
+/// current directory must carry the marker installed before publication.
+fn inspect_scratch_directory(
     log: &LogDirectory,
     path: &Path,
+    remove: bool,
+    same_mount: impl FnOnce(&LogDirectory, &Path) -> std::io::Result<bool>,
     once_open: impl FnOnce(),
 ) -> Result<(), WalStoreError> {
     let failed = |error: std::io::Error| in_scratch(path, &error);
     let directory = log.open_directory(path).map_err(failed)?;
     once_open();
+    if !log.leads_to_directory(path, &directory).map_err(failed)? {
+        return Err(WalStoreError::WriterEpochLeaseUnavailable);
+    }
+    if !same_mount(log, path).map_err(failed)? {
+        return Err(foreign_scratch(path, "separate mount"));
+    }
+    let writer = path == Path::new(WAL_LEASE_SCRATCH_DIR);
+    let marker = Path::new(SCRATCH_MARKER);
     let entries = directory.entries(Path::new("")).map_err(failed)?;
-    for entry in &entries {
-        if directory.entry_kind(entry).map_err(failed)? == Some(EntryKind::Directory) {
-            return Err(foreign_scratch(path, "it holds a directory"));
-        }
+    if writer
+        && (directory.entry_kind(marker).map_err(failed)? != Some(EntryKind::File)
+            || directory.length(marker).map_err(failed)? != 0)
+    {
+        return Err(foreign_scratch(path, "missing or invalid ownership marker"));
     }
     for entry in &entries {
-        directory.remove_file(entry).map_err(failed)?;
+        let known = if writer {
+            entry == marker || writer_scratch_name(entry)
+        } else {
+            entry == Path::new(WAL_REMOVED_DIR)
+        };
+        if !known || directory.entry_kind(entry).map_err(failed)? != Some(EntryKind::File) {
+            return Err(foreign_scratch(path, "unrecognized scratch entry"));
+        }
+    }
+    if !remove {
+        return Ok(());
+    }
+    for entry in &entries {
+        if entry != marker {
+            directory.remove_file(entry).map_err(failed)?;
+        }
+    }
+    if writer {
+        directory.remove_file(marker).map_err(failed)?;
     }
     log.remove_directory(path).map_err(failed)?;
     // Nothing can be made in a removed directory. If something can, another
@@ -9846,6 +9893,7 @@ fn acquire_writer_epoch_lock(
             std::fs::TryLockError::Error(error) => Err(error.into()),
         };
     }
+    earlier_scratch(log, false)?;
     if !log.leads_to(Path::new(WAL_LOCK_FILE), &file)? {
         return Err(WalStoreError::WriterEpochLeaseUnavailable);
     }
@@ -9856,7 +9904,8 @@ fn acquire_writer_epoch_lock(
     };
     // Another writer can have taken a lease beside this one since.
     lease.ensure_exclusive()?;
-    remove_earlier_scratch_files(log)?;
+    earlier_scratch(log, true)?;
+    lease.ensure_exclusive()?;
     Ok(lease)
 }
 
@@ -9890,7 +9939,7 @@ fn ensure_log_is_one_file_system(log: &LogDirectory) -> Result<(), WalStoreError
 /// The new directory is made under a name that was free, opened, and then
 /// renamed. No writer removes such a name, and it is made only once. So what
 /// is opened is what was made, and no two leases hold one directory. A stop in
-/// between leaves an empty directory with such a name.
+/// between leaves at most the ownership marker in the numbered directory.
 fn replace_lease_scratch(log: &LogDirectory) -> Result<LogDirectory, WalStoreError> {
     replace_lease_scratch_opening_with(log, LogDirectory::open_directory)
 }
@@ -9904,7 +9953,13 @@ fn replace_lease_scratch_opening_with(
     let failed = |error: std::io::Error| in_scratch(path, &error);
     match log.entry_kind(path).map_err(failed)? {
         None => {}
-        Some(EntryKind::Directory) => remove_scratch_directory(log, path)?,
+        Some(EntryKind::Directory) => inspect_scratch_directory(
+            log,
+            path,
+            true,
+            LogDirectory::is_one_file_system_with,
+            || (),
+        )?,
         Some(_) => return Err(foreign_scratch(path, "it is no directory")),
     }
     let mut ordinal = 0_u64;
@@ -9917,7 +9972,11 @@ fn replace_lease_scratch_opening_with(
         }
     };
     let ready = open(log, &made).and_then(|scratch| {
-        log.rename_to(&made, log, path)?;
+        scratch.create_new(Path::new(SCRATCH_MARKER))?;
+        if let Err(error) = log.rename_to(&made, log, path) {
+            let _ = scratch.remove_file(Path::new(SCRATCH_MARKER));
+            return Err(error);
+        }
         Ok(scratch)
     });
     ready.map_err(|error| {
@@ -9933,6 +9992,50 @@ fn replace_lease_scratch_opening_with(
 mod writer_lease_tests {
     use super::*;
 
+    impl FilesystemWriterLease {
+        pub(crate) fn replace_during_test(
+            &self,
+            name: &str,
+            bytes: &[u8],
+            before_publish: impl FnOnce(),
+        ) -> Result<(), WalStoreError> {
+            self.write_scratch(OsStr::new(name), bytes)?;
+            before_publish();
+            self.publish_scratch(OsStr::new(name), Path::new(name))
+        }
+    }
+
+    #[test]
+    fn a_mounted_legacy_rewrite_is_never_emptied() {
+        let root = scratch_root();
+        let log = LogDirectory::open(&root).expect("open").expect("present");
+        let path = Path::new("segment-1.ecwal.rewrite-tmp");
+        log.create_new_directory(path).expect("legacy scratch");
+        let file = path.join(WAL_REMOVED_DIR);
+        fs::write(root.join(&file), b"segment").expect("removed segment");
+        let result = inspect_scratch_directory(&log, path, true, |_, _| Ok(false), || ());
+        assert!(result
+            .expect_err("mount")
+            .to_string()
+            .contains("separate mount"));
+        assert_eq!(log.read(&file).expect("preserved"), b"segment");
+        earlier_scratch(&log, true).expect("same mount");
+        assert!(!log.exists(path).expect("cleaned"));
+        fs::remove_dir_all(root).expect("fixture");
+    }
+
+    #[test]
+    fn a_manifest_name_alone_does_not_authorize_cleanup() {
+        let root = scratch_root();
+        let directory = root.join(WAL_LEASE_SCRATCH_DIR);
+        fs::create_dir(&directory).expect("unmarked");
+        let file = directory.join(WAL_MANIFEST_FILE);
+        fs::write(&file, b"foreign").expect("fixture");
+        assert!(FilesystemWriterLease::acquire(&root).is_err());
+        assert_eq!(fs::read(file).expect("preserved"), b"foreign");
+        fs::remove_dir_all(root).expect("fixture");
+    }
+
     fn scratch_root() -> PathBuf {
         const MAX_DIRECTORY_ATTEMPTS: usize = 1_024;
         let parent = PathBuf::from("target/warp-core-test-tmp");
@@ -9946,6 +10049,32 @@ mod writer_lease_tests {
             }
         }
         panic!("no unclaimed scratch directory");
+    }
+
+    #[test]
+    fn flat_foreign_files_survive_lease_acquisition() {
+        for name in [WAL_LEASE_SCRATCH_DIR, "segment-1.ecwal.rewrite-tmp"] {
+            let root = scratch_root();
+            let log = Arc::new(LogDirectory::open(&root).expect("open").expect("present"));
+            let lease = acquire_writer_epoch_lock(&log).expect("first writer");
+            lease
+                .write_scratch(OsStr::new(WAL_MANIFEST_FILE), b"partial")
+                .expect("scratch");
+            drop(lease);
+            let directory = root.join(name);
+            fs::create_dir_all(&directory).expect("fixture");
+            let note = directory.join("note.txt");
+            fs::write(&note, b"keep").expect("note");
+            let answer = acquire_writer_epoch_lock(&log);
+            assert_eq!(fs::read(&note).expect("foreign note must survive"), b"keep");
+            assert!(answer.is_err(), "{name}");
+            assert_eq!(
+                fs::read(root.join(WAL_LEASE_SCRATCH_DIR).join(WAL_MANIFEST_FILE))
+                    .expect("no partial cleanup"),
+                b"partial"
+            );
+            fs::remove_dir_all(root).expect("fixture");
+        }
     }
 
     #[test]
@@ -9967,7 +10096,7 @@ mod writer_lease_tests {
         assert!(!log.exists(Path::new(WAL_SEGMENTS_DIR)).expect("look"));
 
         lease
-            .write_scratch(OsStr::new("own"), b"scratch")
+            .write_scratch(OsStr::new(WAL_MANIFEST_FILE), b"scratch")
             .expect("own scratch");
         let scratch = [
             WAL_EARLIER_TEMPORARIES[0],
@@ -9982,7 +10111,10 @@ mod writer_lease_tests {
             assert!(!log.exists(Path::new(path)).expect("look"), "{path}");
         }
         let left = log.entries(Path::new(WAL_LEASE_SCRATCH_DIR));
-        assert_eq!(left.expect("entries"), Vec::<PathBuf>::new());
+        assert_eq!(
+            left.expect("entries"),
+            [Path::new(WAL_LEASE_SCRATCH_DIR).join(SCRATCH_MARKER)]
+        );
         fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");
     }
 
@@ -10117,8 +10249,12 @@ mod writer_lease_tests {
                 Ok(scratch) => {
                     assert_eq!(left, [scratch_path.to_path_buf()]);
                     set_mode(scratch_path, 0o700);
-                    scratch.create_new(Path::new("file")).expect("make");
-                    assert!(log.exists(&scratch_path.join("file")).expect("look"));
+                    scratch
+                        .create_new(Path::new(WAL_MANIFEST_FILE))
+                        .expect("make");
+                    assert!(log
+                        .exists(&scratch_path.join(WAL_MANIFEST_FILE))
+                        .expect("look"));
                 }
                 Err(error) => {
                     assert!(error.to_string().contains(WAL_LEASE_SCRATCH_DIR), "{error}");
@@ -10140,16 +10276,22 @@ mod writer_lease_tests {
             log.create_new_directory(path).expect("scratch");
             let file = path.join("file");
             log.create_new(&file).expect("its file");
-            let answer = remove_scratch_directory_in_steps(&log, path, || {
-                log.rename_to(path, &log, moved).expect("move it away");
-                log.create_new_directory(path).expect("another");
-                if with_file {
-                    log.create_new(&file).expect("a file");
-                }
-            });
-            let error = answer.expect_err("exchanged").to_string();
-            assert!(error.contains(WAL_LEASE_SCRATCH_DIR), "{error}");
-            assert!(!error.contains("left as it is"), "{error}");
+            let answer = inspect_scratch_directory(
+                &log,
+                path,
+                true,
+                LogDirectory::is_one_file_system_with,
+                || {
+                    log.rename_to(path, &log, moved).expect("move it away");
+                    log.create_new_directory(path).expect("another");
+                    if with_file {
+                        log.create_new(&file).expect("a file");
+                    }
+                },
+            );
+            assert_eq!(answer, Err(WalStoreError::WriterEpochLeaseUnavailable));
+            assert!(log.exists(&moved.join("file")).expect("original preserved"));
+            assert!(log.exists(path).expect("replacement preserved"));
             assert_eq!(log.exists(&file).expect("look"), with_file);
             fs::remove_dir_all(root).expect("remove only this invocation's scratch directory");
         }

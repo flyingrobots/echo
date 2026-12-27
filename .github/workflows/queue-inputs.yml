@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0 OR LicenseRef-MIND-UCAL-1.0
+name: Queue inputs
+on:
+    pull_request:
+        branches: [promotion-queue]
+        types: [opened, reopened, synchronize, edited]
+permissions:
+    contents: read
+jobs:
+    admission:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 8
+        steps:
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+              with:
+                  ref: ${{ github.event.pull_request.base.sha }}
+                  persist-credentials: false
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+              with:
+                  path: candidate
+                  persist-credentials: false
+            - name: Verify merge tree with base policy
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: node --experimental-strip-types scripts/admission/run.ts candidate

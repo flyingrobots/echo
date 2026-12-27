@@ -3154,6 +3154,12 @@ impl TrustedRuntimeHost {
                     max_scheduler_passes,
                 });
             }
+            // A successful slot pass consumes the entire pass without emitting
+            // a worldline step. Ordinary inbox work has not been visited yet.
+            let slot_pass = self
+                .runtime_wal
+                .as_ref()
+                .is_some_and(|wal| wal.slots.pending_pass());
             let action_posture_before = self.echo_operation_action_scheduler_posture_v1();
             let steps = self.tick_once()?;
             let action_admission_progressed =
@@ -3168,7 +3174,8 @@ impl TrustedRuntimeHost {
                     crate::echo_operation::echo_operation_action_intent_kind_v1(),
                 )
             });
-            if steps.is_empty() && !action_admission_progressed && !partition_deferred {
+            if !slot_pass && steps.is_empty() && !action_admission_progressed && !partition_deferred
+            {
                 return Ok(report);
             }
             report.committed_steps += steps.len();

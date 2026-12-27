@@ -174,6 +174,12 @@ pub(super) fn is_slot(tx: &crate::causal_wal::WalRecoveredTransaction) -> bool {
 }
 
 impl Slots {
+    fn empty_graph() -> SlotStore<GraphState> {
+        SlotStore::with_state(GraphState::new(crate::make_warp_id("collections-slot")))
+    }
+    pub(super) fn pending_pass(&self) -> bool {
+        self.pending.is_some()
+    }
     fn check(&self, p: &Pending) -> ResultOf<()> {
         if self.scope.as_ref().is_some_and(|scope| scope != &p.scope) {
             return Err(Invalid);
@@ -181,14 +187,18 @@ impl Slots {
         Ok(())
     }
 
-    fn plan(&mut self, p: &Pending, previous: Hash) -> ResultOf<Plan> {
+    fn plan(&self, p: &Pending, previous: Hash) -> ResultOf<Plan> {
         self.check(p)?;
         if self.results.contains_key(&p.candidate.id) {
             return Err(Invalid);
         }
-        let graph = self.graph.get_or_insert_with(|| {
-            SlotStore::with_state(GraphState::new(crate::make_warp_id("collections-slot")))
-        });
+        let initial;
+        let graph = if let Some(graph) = self.graph.as_ref() {
+            graph
+        } else {
+            initial = Self::empty_graph();
+            &initial
+        };
         let (decision, changes) = graph.prepare(&p.candidate);
         let mut hash = blake3::Hasher::new_derive_key("echo.collections-slot.transaction");
         hash.update(&previous);
@@ -216,8 +226,10 @@ impl Slots {
     fn publish(&mut self, p: Pending, plan: Plan) {
         self.scope = Some(p.scope);
         self.frontier = plan.frontier.after_digest;
-        if let (Some(graph), Some(changes)) = (&mut self.graph, plan.changes) {
-            graph.publish(&changes);
+        if let Some(changes) = plan.changes {
+            self.graph
+                .get_or_insert_with(Self::empty_graph)
+                .publish(&changes);
         }
         self.results
             .insert(p.candidate.id, (plan.artifact, plan.transaction));

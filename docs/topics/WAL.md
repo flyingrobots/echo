@@ -334,6 +334,10 @@ With `trusted_runtime`, configure the WAL before calling
 candidate bytes (at most 1 MiB). Staging is volatile. The first decision
 fixes the namespace and root occurrence for the slot graph in that log.
 Only one candidate can wait at a time.
+A slot decision counts as scheduler progress in `run_until_idle`. The host
+checks for ordinary work on the following pass. Until the first committed
+graph change, `slot_observe` returns `None`, including after a refusal or
+a failed first append.
 
 The next `tick_once` reserves the pass for this candidate. It returns no
 worldline steps. Other rewrites wait for another pass. A single

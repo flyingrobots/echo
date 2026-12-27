@@ -14,146 +14,16 @@
 
 use std::collections::BTreeSet;
 
-use echo_collections_slot::{Body, ResourceRef, RootOccurrence, SlotArtifact};
-use echo_edict_canonical::{
-    decode_canonical_cbor_v1, encode_canonical_cbor_v1, CanonicalValueV1 as V,
-};
-use warp_core::collections_slot::binding::{slot_claim_type, SlotBinding, SlotBindingError};
+use echo_collections_slot::{RootOccurrence, SlotArtifact};
+use echo_edict_canonical::{encode_canonical_cbor_v1, CanonicalValueV1 as V};
+use warp_core::collections_slot::binding::{SlotBinding, SlotBindingError};
 use warp_core::collections_slot::{
     required_support, SlotCandidate, SlotClaim, SlotOutcome, SlotRequest, SlotStore, SupportKey,
 };
 
-const VECTORS: &str =
-    include_str!("../../echo-collections-slot/tests/fixtures/slot-artifact-vectors.txt");
-
-fn golden(name: &str) -> V {
-    let line = VECTORS
-        .lines()
-        .find(|line| line.split(' ').next() == Some(name))
-        .expect("vector is present");
-    let bytes = hex::decode(line.split(' ').nth(1).expect("bytes")).expect("hex");
-    decode_canonical_cbor_v1(&bytes).expect("canonical")
-}
-
-fn text(value: &str) -> V {
-    V::Text(value.to_owned())
-}
-
-fn field<'a>(value: &'a mut V, key: &str) -> &'a mut V {
-    let V::Map(entries) = value else {
-        panic!("expected a map holding {key}");
-    };
-    entries
-        .iter_mut()
-        .find(|(k, _)| *k == text(key))
-        .map_or_else(|| panic!("missing field {key}"), |(_, v)| v)
-}
-
-fn items(value: &mut V) -> &mut Vec<V> {
-    let V::Array(items) = value else {
-        panic!("expected an array");
-    };
-    items
-}
-
-fn resource_value(resource: &ResourceRef) -> V {
-    V::Map(vec![
-        (text("id"), text(&resource.id)),
-        (
-            text("digest"),
-            V::Array(vec![text("sha256"), V::Bytes(resource.digest.to_vec())]),
-        ),
-    ])
-}
-
-/// An Echo slot claim as typed evidence.
-fn claim(form: V) -> V {
-    V::Map(vec![
-        (text("type"), resource_value(&slot_claim_type())),
-        (text("value"), form),
-    ])
-}
-
-fn form(kind: &str, extra: Option<(&str, V)>) -> V {
-    let mut entries = vec![(text("kind"), text(kind))];
-    entries.extend(extra.map(|(k, v)| (text(k), v)));
-    V::Map(entries)
-}
-
-fn get<'a>(value: &'a V, key: &str) -> &'a V {
-    let V::Map(entries) = value else {
-        panic!("expected a map holding {key}");
-    };
-    entries
-        .iter()
-        .find(|(k, _)| *k == text(key))
-        .map_or_else(|| panic!("missing field {key}"), |(_, v)| v)
-}
-
-/// The owner `docs/1`'s key as Ambyte's golden types it, reused as its value.
-fn owner_value() -> V {
-    let candidate = golden("candidate");
-    let V::Array(support) = get(get(&candidate, "body"), "support") else {
-        panic!("support is an array");
-    };
-    let owner = support
-        .iter()
-        .find(|fact| *get(fact, "kind") == text("owner"))
-        .expect("owner fact");
-    get(get(owner, "subject"), "key").clone()
-}
-
-/// The golden candidate, made Echo-profile: an 8-byte snapshot `basis`,
-/// and claims an honest producer would make when `docs/1` holds the owner
-/// value and `lines/3` is empty.
-fn echo_candidate(basis: u64) -> V {
-    let mut value = golden("candidate");
-    let body = field(&mut value, "body");
-    *field(field(body, "basis"), "snapshot") = V::Bytes(basis.to_be_bytes().to_vec());
-    for fact in items(field(body, "support")) {
-        let kind = field(fact, "kind").clone();
-        let evidence = if kind == text("slot") {
-            claim(form("absent", None))
-        } else if kind == text("range") {
-            claim(form("members", Some(("count", V::Integer(0)))))
-        } else {
-            claim(form("present", Some(("value", owner_value()))))
-        };
-        *field(fact, "evidence") = evidence;
-    }
-    value
-}
-
-fn decode(value: &V) -> SlotArtifact {
-    let bytes = encode_canonical_cbor_v1(value).expect("encodes");
-    SlotArtifact::decode(&bytes, bytes.len()).expect("valid slot artifact")
-}
-
-fn wire_candidate(artifact: &SlotArtifact) -> &echo_collections_slot::Candidate {
-    let Body::Candidate(candidate) = artifact.body() else {
-        panic!("expected a candidate");
-    };
-    candidate
-}
-
-/// A binding to the golden's namespace and root, granting every collection
-/// the golden candidate touches.
-fn binding(artifact: &SlotArtifact) -> SlotBinding {
-    let candidate = wire_candidate(artifact);
-    let place = match &candidate.requests[0] {
-        echo_collections_slot::Request::Add(place, _) => place,
-        other => panic!("expected the golden add, got {other:?}"),
-    };
-    let mut binding = SlotBinding::new(
-        place.collection.namespace.clone(),
-        candidate.basis.root.clone(),
-    );
-    let lines = binding.collection(&place.collection).expect("lines binds");
-    let docs = lines.owner().expect("owned").collection().clone();
-    binding.grant(lines);
-    binding.grant(docs);
-    binding
-}
+#[path = "support/slot_fixture.rs"]
+mod slot_fixture;
+use slot_fixture::*;
 
 fn refusal(value: &V, binding_for: &SlotArtifact) -> SlotBindingError {
     let artifact = decode(value);
@@ -307,7 +177,7 @@ fn a_reading_is_not_a_candidate() {
 #[cfg(all(feature = "trusted_runtime", feature = "host_test"))]
 mod durable {
     use super::*;
-    use echo_collections_slot::OutcomeStatus;
+    use echo_collections_slot::{Body, OutcomeStatus};
     use warp_core::{
         causal_wal::{FilesystemWalFaultPlan, FilesystemWalFaultTarget as Fault},
         make_node_id, make_type_id, EngineBuilder, GraphStore, NodeRecord, TrustedRuntimeHost,
@@ -330,6 +200,47 @@ mod durable {
         host
     }
 
+    #[test]
+    fn slot_first_refusal_preserves_uninitialized_graph() {
+        first_decision(None);
+    }
+    #[test]
+    fn slot_first_append_failure_preserves_uninitialized_graph() {
+        first_decision(Some(Fault::AppendFrame));
+    }
+    fn first_decision(fault: Option<Fault>) {
+        let path =
+            std::env::temp_dir().join(format!("slot-first-{}-{fault:?}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let mut host = open(&path);
+        let value = if fault.is_some() {
+            owner_add()
+        } else {
+            echo_candidate(1)
+        };
+        let artifact = decode(&value);
+        let grant = binding(&decode(&echo_candidate(1)));
+        let candidate = grant.candidate(&artifact).unwrap();
+        let key = SupportKey::Slot(candidate.requests[0].place().clone());
+        assert_eq!(host.slot_observe(&key), None);
+        host.stage_slot_candidate(&grant, &encode_canonical_cbor_v1(&value).unwrap())
+            .unwrap();
+        if let Some(target) = fault {
+            host.inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
+                target,
+            ))
+            .unwrap();
+        }
+        assert_eq!(host.tick_once().is_err(), fault.is_some());
+        assert_eq!(host.slot_observe(&key), None);
+        drop(host);
+        let reopened = open(&path);
+        assert_eq!(reopened.slot_observe(&key), None);
+        assert_eq!(
+            reopened.slot_result(artifact.digest()).is_some(),
+            fault.is_none()
+        );
+    }
     fn owner_add() -> V {
         let mut value = echo_candidate(0);
         let body = field(&mut value, "body");

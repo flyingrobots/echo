@@ -505,6 +505,10 @@ const LINK_KEYS_PACKAGE: &str = include_str!(
 const LINK_KEYS_PIN: &str = "7135fb62ae564c06135d5fb39eef917b2737ad1a18a6401a4a3f487e31eb7a5e";
 /// The compiler's constant `effectBound`, in `ambyte-tariff/3` units.
 const LINK_KEYS_BOUND: u64 = 2_674;
+/// One matching edge selects `listAt`. The Ambyte oracle hand sum for
+/// tariff/3 Tables 1 and 2 is recorded in `public_graph_read_effect.rs`
+/// (`link_charges_what_the_oracle_charges_under_tariff_three`).
+const LINK_CHARGE: u64 = 2_247;
 const TARIFF: &str = "ambyte-tariff/3";
 
 fn link_keys_package() -> (Vec<u8>, [u8; 32]) {
@@ -647,6 +651,11 @@ fn commit_link(
         "the compiler-built link commits: {outcome:?}"
     );
     assert_eq!(outcome.charge().tariff(), TARIFF);
+    assert_eq!(
+        outcome.charge().units(),
+        LINK_CHARGE,
+        "committed link charge"
+    );
     let Some(EchoOperationActionCoordinateV1::Commit(coordinate)) = outcome.coordinate() else {
         panic!("a Commit coordinate: {outcome:?}");
     };
@@ -692,7 +701,13 @@ fn a_fresh_consumer_host_recovers_the_committed_link_from_its_wal() {
     };
     let (mut fresh, fresh_head) = owner(Some(&dir.0));
     assert_eq!(fresh_head, head);
-    assert_eq!(effect_outcome(&fresh, &submission), outcome);
+    let recovered = effect_outcome(&fresh, &submission);
+    assert_eq!(
+        recovered.charge().units(),
+        LINK_CHARGE,
+        "recovered link charge"
+    );
+    assert_eq!(recovered, outcome);
     let basis = fresh
         .echo_operation_evaluation_basis_v1(head, application_basis(&input()))
         .expect("basis");

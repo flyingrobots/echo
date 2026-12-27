@@ -57,6 +57,45 @@ for recovery across restarts.
 
 Core ids are 32-byte values. Instance-scoped keys combine a warp id with a local node or edge id. Canonical ordering treats ids as raw byte strings.
 
+## Bounded collections traversal
+
+`SlotStore<GraphState>::admit_traversal` takes the compiler reading and
+candidate together. The host supplies the source operation, resolved basis,
+collection, mode and limits independently of those bytes. It must resolve
+the opaque anchor to the snapshot of this store and grant both the focus
+and its immediate owner. A different snapshot refuses with `Conflict`.
+This serializes even independent changes to this slot graph.
+Before scanning, the runtime requires a 32-byte evidence value and checks
+all eight declared limits against `ECHO_SLOT_CEILINGS`. Invalid declarations
+yield `Mismatch` even when the host would run with a tighter budget.
+
+The runtime orders byte keys by length and then bytes. Every scan observes
+the membership range, including an empty one. The receipt retains each
+original payload, including exclusions, and the selected entries. A removal
+also checks children and can only remove selected storage keys after both
+canonical records match. The receipt digest binds the pair. This API
+operates on the graph-backed slot store. It adds no provider offer or WAL
+record type.
+
+A scan charges one request, one range, an optional owner, two work units
+per inspection and one per selected copy. Removal preparation charges five
+more per removal plus one for an owned collection. The physical edge
+budget spans membership and child probes, including unrelated edges.
+The store stays exclusively borrowed through publication. Selected removals
+reuse the verified membership and child observations in the slot commit
+planner, so admission performs no second scan. Exhaustion yields `LocalFence`
+with no reading or mutation. Canonical work, scan, depth,
+request and result limits have separate refusals. Only one straight-line
+iteration fits the wire profile.
+
+The regression vectors in `collections_slot/traversal/` come from Ambyte
+commit `ce17ae1261a3c549f60c0aee53da8b1bcacbd966`. The compiler test's
+`filtered("removeEqual")` case uses shelf `s1`, keys `a` and `b`, values
+`b` and `c`, and needle `b`. The target evidence callback supplies Echo
+slot claims with shelf payload `s`, range count two and child count zero.
+The synthetic offer enables slot and traversal. The resulting reading
+costs eight units and the candidate costs fourteen.
+
 ## Implementation map
 
 | Concept         | Primary surface                                    |

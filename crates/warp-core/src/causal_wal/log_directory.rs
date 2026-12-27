@@ -277,3 +277,92 @@ impl LogDirectory {
         match self.unsupported {}
     }
 }
+
+/// Single-writer whole-image WAL. All operations stay relative to the
+/// directory opened before taking the lease, even if the caller changes cwd.
+#[cfg(all(feature = "trusted_runtime", not(target_arch = "wasm32")))]
+pub(crate) struct LockedImage {
+    dir: LogDirectory,
+    lease: File,
+}
+
+#[cfg(all(feature = "trusted_runtime", not(target_arch = "wasm32")))]
+impl LockedImage {
+    const IMAGE: &'static str = "realm.wal";
+    pub(crate) fn open(root: &Path, create: bool) -> io::Result<Self> {
+        let dir = LogDirectory::open(root)?.ok_or(io::ErrorKind::NotFound)?;
+        // A refused create must not manufacture a missing lease for an
+        // existing image. Recheck after locking to serialize racing creators.
+        if create && dir.exists(Path::new(Self::IMAGE))? {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let lease = dir.open_with(
+            Path::new("realm.lock"),
+            OpenOptions::new().read(true).write(true).create(create),
+        )?;
+        lease.try_lock().map_err(io::Error::from)?;
+        // A failed first write leaves an empty lease. Never reuse it when
+        // either the WAL or the durable initialization mark survived.
+        if create && (lease.metadata()?.len() != 0 || dir.exists(Path::new(Self::IMAGE))?) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        Ok(Self { dir, lease })
+    }
+
+    /// Mark a durable first image before handing out any realm handle.
+    /// Recovery completes an interrupted mark. Sync even a visible mark
+    /// because its previous writer may have failed that sync.
+    pub(crate) fn mark_initialized(&self) -> io::Result<()> {
+        match self.lease.metadata()?.len() {
+            0 => self.lease.set_len(1)?,
+            1 => {}
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+        self.lease.sync_all()
+    }
+
+    pub(crate) fn recover(&self, max_bytes: usize) -> io::Result<Vec<u8>> {
+        // The previous writer synced the file before rename, but may have
+        // lost power or failed the directory sync before acknowledging it.
+        // Stabilize the visible name under the lease before exposing bytes.
+        self.sync_directory()?;
+        let path = Path::new(Self::IMAGE);
+        if self.dir.length(path)? > max_bytes as u64 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.dir.read(path)
+    }
+
+    pub(crate) fn replace(&self, image: &[u8], seal: &[u8]) -> io::Result<()> {
+        use std::io::Write;
+        let tmp = Path::new("realm.next");
+        let mut file = self.dir.create_or_replace(tmp)?;
+        file.write_all(image)?;
+        file.write_all(seal)?;
+        file.sync_all()?;
+        self.dir.rename_to(tmp, &self.dir, Path::new(Self::IMAGE))?;
+        self.sync_directory()
+    }
+
+    #[cfg(test)]
+    const FAIL_SYNC: &'static str = "fail-directory-sync";
+
+    #[cfg(test)]
+    pub(crate) fn inject_sync_fault(root: &Path, enabled: bool) -> io::Result<()> {
+        let dir = LogDirectory::open(root)?.ok_or(io::ErrorKind::NotFound)?;
+        let marker = Path::new(Self::FAIL_SYNC);
+        if enabled {
+            dir.create_directory(marker)
+        } else {
+            dir.remove_directory(marker)
+        }
+    }
+
+    fn sync_directory(&self) -> io::Result<()> {
+        #[cfg(test)]
+        if self.dir.exists(Path::new(Self::FAIL_SYNC))? {
+            return Err(io::Error::other("injected realm directory sync failure"));
+        }
+        self.dir.sync(Path::new(""))
+    }
+}

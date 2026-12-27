@@ -13,7 +13,11 @@
 // shipped in a promoted component (echo#972).
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
+/// Fixed-basis membership judgment without publication or runtime authority.
+pub use echo_collections_slot::membership as collections_membership;
 pub mod collections_slot;
+/** Independent, non-publishing bounded traversal judgment. */
+pub use echo_collections_slot::traversal as collections_traversal;
 #[cfg(target_arch = "wasm32")]
 mod component;
 pub mod effect_contract;

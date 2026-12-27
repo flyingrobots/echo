@@ -420,6 +420,14 @@ pub struct DeclaredEffectKeys {
 }
 
 impl DeclaredEffectKeys {
+    pub(crate) fn include(&mut self, other: Self) {
+        for (key, mode) in other.keys {
+            self.keys
+                .entry(key)
+                .and_modify(|old| *old = (*old).max(mode))
+                .or_insert(mode);
+        }
+    }
     /// Keys in canonical path order.
     pub fn iter(&self) -> impl Iterator<Item = (&EffectKeyPath, &EffectKeyMode)> {
         self.keys.iter()

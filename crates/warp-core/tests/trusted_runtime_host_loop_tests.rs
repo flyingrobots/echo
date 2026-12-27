@@ -5258,3 +5258,33 @@ fn an_unreadable_log_after_a_failed_tick_fails_the_storage() {
     drop(host);
     fs::remove_dir_all(&wal_root).expect("WAL fixture should be removable");
 }
+
+#[path = "support/slot_fixture.rs"]
+mod slot_fixture;
+
+#[test]
+fn slot_pass_does_not_strand_one_ordinary_submission() {
+    let (runtime, worldline) = runtime();
+    let mut host = TrustedRuntimeHost::new(runtime, empty_engine()).expect("host");
+    host.enable_in_memory_runtime_wal().expect("wal");
+    host.register_contract_package(package()).expect("package");
+    let submission = host
+        .app()
+        .submit_intent_with_runtime_wal_ack(eint_envelope(worldline))
+        .expect("submit");
+    host.stage_installed_contract_submission(submission.submission_id, &admission_ticket(55))
+        .expect("stage");
+    let value = slot_fixture::echo_candidate(1);
+    let artifact = slot_fixture::decode(&value);
+    let bytes = echo_edict_canonical::encode_canonical_cbor_v1(&value).expect("candidate");
+    host.stage_slot_candidate(&slot_fixture::binding(&artifact), &bytes)
+        .expect("slot");
+    let report = host.run_until_idle(3).expect("idle");
+    assert!(host.slot_result(artifact.digest()).is_some());
+    assert_eq!(report.committed_steps, 1);
+    assert_eq!(report.scheduler_passes, 3);
+    assert!(matches!(
+        host.app().observe_intent_outcome(&submission.submission_id),
+        IntentOutcome::Applied { .. }
+    ));
+}

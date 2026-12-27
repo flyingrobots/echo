@@ -1044,3 +1044,122 @@ mod unit;
 
 #[path = "recorded_refusals.rs"]
 mod recorded_refusals;
+
+/// Return the pending effect payload after a fixed peer aborts its unit.
+pub(super) fn recovered_pending_output(
+    build: impl FnOnce(&mut TrustedRuntimeHost, WriterHeadKey) -> Vec<u8>,
+) -> Vec<u8> {
+    let dir = wal_dir();
+    let (mut host, head, _) = mixed_host(dir.path(), false);
+    let fixed = install_fixed(&mut host, authority(), budget());
+    let effect_bytes = build(&mut host, head);
+    let fixed_bytes = fixed_invocation(&host, head, &fixed, b"world");
+    inject_fixed_invariant_for_test(invocation_id(&fixed_bytes));
+    let effect = durable(&mut host, head, effect_bytes);
+    let violator = durable(&mut host, head, fixed_bytes);
+    host.tick_once().expect("abort");
+    assert!(matches!(
+        host.echo_operation_action_outcome_v1(&violator),
+        Some(EchoOperationActionOutcomeV1::Violated(_))
+    ));
+    assert!(host.echo_operation_action_outcome_v1(&effect).is_none());
+    drop(host);
+
+    let (fresh, _, _) = mixed_host(dir.path(), false);
+    let recovery = fresh.runtime_wal().unwrap().recover_read_only().unwrap();
+    recovery.validate_action_attempts_for_test(&fresh).unwrap();
+    let [attempt] = &recovery.action_attempts[..] else {
+        panic!("one attempted unit")
+    };
+    assert!(attempt.record.aborts());
+    let member = attempt
+        .record
+        .members
+        .iter()
+        .find(|m| m.submission_id == effect)
+        .unwrap();
+    let crate::echo_operation::AttemptArmV1::Pending(
+        crate::echo_operation::action_record::PendingArmV1::AbortedEffect { output, .. },
+    ) = &member.arm
+    else {
+        panic!("expected tag 130")
+    };
+    output.clone()
+}
+
+#[test]
+fn retry_edit_after_grant_replacement() {
+    check_retry_edit(
+        EchoOperationInvocationAdmissionPolicy::new(authority(), [0x62; 32], budget()),
+        false,
+    );
+}
+
+#[test]
+fn retry_edit_after_binding_retirement() {
+    check_retry_edit(
+        EchoOperationInvocationAdmissionPolicy::new([0x61; 32], GRANT, budget()),
+        false,
+    );
+}
+
+#[test]
+fn retry_edit_with_current_policy() {
+    check_retry_edit(invocation_policy(), true);
+}
+
+fn check_retry_edit(policy: EchoOperationInvocationAdmissionPolicy, commits: bool) {
+    let dir = wal_dir();
+    let (mut host, head, installed) = mixed_host(dir.path(), true);
+    let (link, fixed) = installed.unwrap();
+    let basis = |host: &TrustedRuntimeHost| {
+        host.echo_operation_evaluation_basis_v1(head, application_basis())
+            .unwrap()
+    };
+    let before = basis(&host);
+    let bytes = invocation_with_steps(&host, head, &link, 16_384);
+    let edit = host
+        .admit_echo_operation_invocation(&invocation_policy(), &bytes)
+        .unwrap();
+    let fixed_bytes = fixed_invocation(&host, head, &fixed, b"world");
+    inject_fixed_invariant_for_test(invocation_id(&fixed_bytes));
+    let violator = durable(&mut host, head, fixed_bytes);
+    let id = host
+        .dispatch_admitted_effect_v1(edit)
+        .unwrap()
+        .expect("edit dispatched");
+    assert!(matches!(
+        host.echo_operation_action_outcome_v1(&violator),
+        Some(EchoOperationActionOutcomeV1::Violated(_))
+    ));
+    assert!(host.echo_operation_action_outcome_v1(&id).is_none());
+    assert_eq!(basis(&host), before);
+
+    host.install_echo_operation_action_admission_policy_v1(policy);
+    host.tick_once().expect("retry");
+    let after = basis(&host);
+    if commits {
+        assert!(matches!(
+            effect_outcome(&host, &id).arm(),
+            EchoOperationEffectArmV1::Committed { .. }
+        ));
+        assert_eq!(after.worldline_tick().as_u64(), 1);
+    } else {
+        assert!(
+            host.echo_operation_action_outcome_v1(&id).is_none(),
+            "retired edit disclosed an outcome"
+        );
+        assert!(host
+            .echo_operation_action_admission_obstruction_v1(&id)
+            .is_some());
+        assert_eq!(after, before);
+    }
+    drop(host);
+    let (mut fresh, _, _) = mixed_host(dir.path(), false);
+    fresh.tick_once().expect("retry after recovery");
+    assert_eq!(basis(&fresh), after);
+    assert_eq!(
+        fresh.echo_operation_action_outcome_v1(&id).is_some(),
+        commits
+    );
+}

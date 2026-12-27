@@ -315,7 +315,7 @@ fn checked_materials_assemble_one_digest_locked_provider_package() {
     assert_eq!(package.members().len(), 28);
     assert_eq!(package.files().len(), 29);
     assert_eq!(package.manifest().artifacts.len(), 12);
-    assert_eq!(package.manifest().schema_bindings.len(), 34);
+    assert_eq!(package.manifest().schema_bindings.len(), 36);
     assert_eq!(
         package
             .manifest()
@@ -1122,4 +1122,27 @@ fn a_drifted_offer_is_refused_even_when_the_manifest_and_root_are_rebuilt() {
     let error = admit_provider_package_v1(files, package.provider_reference())
         .expect_err("a self-consistent drifted offer must still not admit");
     assert_eq!(error.kind(), ProviderPackageErrorKind::CapabilityOfferDrift);
+}
+
+/// Both auxiliary inputs of the checked slot components must pass the
+/// public host's mandatory, manifest-owned schema lookup before invocation.
+#[test]
+fn slot_judgment_domains_have_published_schema_roots() {
+    let package = assemble(false);
+    for (domain, root) in [
+        ("ambyte.collections.artifact/v1", "echo-slot-candidate"),
+        (
+            "echo.collections-slot-requirement/v1",
+            "echo-slot-requirement",
+        ),
+    ] {
+        assert!(
+            package
+                .manifest()
+                .schema_bindings
+                .iter()
+                .any(|binding| { binding.domain == domain && binding.root_rule == root }),
+            "no published slot schema for {domain}"
+        );
+    }
 }

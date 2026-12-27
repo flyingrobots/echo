@@ -22,6 +22,25 @@ storage in that step; the in-memory store has no storage to sync.
 
 [Echo WAL v2](../architecture/wal-v2-rfc.md) proposes a durable record of how far committed history reached. Its design is accepted, its format is not frozen and nothing of it is implemented. This page describes the log as it is.
 
+## Minimum retention for WAL material
+
+For every recoverable frontier, retain a validated starting basis and the
+complete ordered committed suffix needed to reach it. Preserve the identities
+and evidence that link submissions, decisions, patches and receipts to their
+worldlines. Keep referenced bytes available for every replay or audit the
+host promises. A digest alone cannot restore missing bytes.
+
+Recovery must distinguish an accepted submission still awaiting a decision
+from a committed decision. Never apply a decided submission again. Exclude
+an uncommitted tail from the recovered frontier. A gap in required committed
+material obstructs recovery through that gap. A checkpoint that restores
+state alone cannot answer an audit of earlier decisions.
+
+These guarantees cover local recovery and inspection within the retained
+range. They grant no transport authority, payload disclosure or reliance
+outside that range. A `RetentionContractId` identifies a contract. Its hash
+alone does not establish that the host kept the required material.
+
 ## What We Found
 
 The current runtime WAL evidence says twelve concrete things.
@@ -326,6 +345,39 @@ chain-position markers, not ambient PID or machine measurements and not a
 second lock. Their distinct values make epoch transitions attributable and
 replayable without sampling time, randomness, or global process state. This
 generic WAL authority contains no application vocabulary or callback.
+
+## Slot decisions
+
+With `trusted_runtime`, configure the WAL before calling
+`TrustedRuntimeHost::stage_slot_candidate`. Supply a host grant and canonical
+candidate bytes (at most 1 MiB). Staging is volatile. The first decision
+fixes the namespace and root occurrence for the slot graph in that log.
+Only one candidate can wait at a time.
+A slot decision counts as scheduler progress in `run_until_idle`. The host
+checks for ordinary work on the following pass. Until the first committed
+graph change, `slot_observe` returns `None`, including after a refusal or
+a failed first append.
+
+The next `tick_once` reserves the pass for this candidate. It returns no
+worldline steps. Other rewrites wait for another pass. A single
+`SchedulerTick` transaction holds one `SlotOutcomeRecorded` frame (35).
+The frame retains the candidate bytes, namespace, grant bits in required
+support order and canonical outcome. The transaction identity binds the
+previous commit and the bound input. The admitted receipt names that
+transaction, the candidate digest and the resulting snapshot. A refusal
+names the operation and failure code and leaves the graph unchanged.
+Both decisions advance the slot outcome frontier.
+
+Read `slot_result` by candidate digest or iterate `slot_receipt_history` in
+commit order. Each entry pairs the candidate digest and scheduler transaction
+ID with the canonical outcome bytes. Recovery rebuilds this view from the
+validated WAL prefix. Slot passes produce no worldline tick receipts.
+Retrying a decided candidate leaves the first decision intact and adds no
+history entry. After a storage error reopen the log before
+retrying. Recovery reconstructs the graph from committed decisions in order,
+rechecks the admission against the recorded grant and compares the encoded
+outcome, transaction identity and frontier before applying the changes.
+An interrupted attempt without a commit marker contributes no decision.
 
 ## Boundaries
 

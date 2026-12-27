@@ -282,6 +282,20 @@ These must be settled before the design can be implemented.
 Both are cited as the origin of the vocabulary and the rules. Neither is
 evidence that Echo implements them.
 
+## Minimum retention for a braid shell
+
+Keep the settlement coordinate, target worldline, comparison basis, ordered
+members and verdicts, policy identity, outcome, posture and witness with the
+shell digest. Preserve the records needed to validate the shell by digest.
+`replay_braid_shell` reproduces the recorded judgment from those records.
+An auditor can check which members received which verdict under the named
+policy. Missing or inconsistent records obstruct that check.
+
+The self-witness checks integrity. It supplies no independent attestation.
+Replaying a judgment neither reruns the source histories nor applies their
+patches. A member reference grants no right to reveal its payload, transport
+its history or rely on the judgment at a different basis.
+
 ## Current implementation
 
 The runtime does not implement this design. It implements the local half.

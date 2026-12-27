@@ -239,7 +239,55 @@ pub struct ImportSuffixRequest {
     pub basis_report: Option<StrandBasisReport>,
 }
 
+/// Verified export identity and receiver coordinate before comparison or admission.
+#[derive(Debug, PartialEq, Eq)]
+pub struct VerifiedSuffixMapping<'a> {
+    request: &'a ImportSuffixRequest,
+}
+
+impl VerifiedSuffixMapping<'_> {
+    /// Original Echo export, including its sender endpoint and digest.
+    #[must_use]
+    pub fn sender_bundle(&self) -> &CausalSuffixBundle {
+        &self.request.bundle
+    }
+
+    /// Continuum target frontier resolved against receiver history.
+    #[must_use]
+    pub fn target_frontier(&self) -> ProvenanceRef {
+        self.request.target_basis
+    }
+}
+
 impl ImportSuffixRequest {
+    /// Maps a canonical sender export to the exact requested receiving basis.
+    ///
+    /// Supply independent source history and the receiver's local resolution
+    /// of the requested basis. Missing or inconsistent evidence returns None.
+    /// This establishes neither shared ancestry nor permission to admit.
+    #[must_use]
+    pub fn verify_transport(
+        &self,
+        source: &impl WitnessedSuffixExportContext,
+        resolved_receiver: Option<ProvenanceRef>,
+    ) -> Option<VerifiedSuffixMapping<'_>> {
+        if self.target_basis.worldline_id != self.target_worldline_id
+            || resolved_receiver? != self.target_basis
+        {
+            return None;
+        }
+
+        let shell = &self.bundle.source_suffix;
+        let export = ExportSuffixRequest {
+            source_worldline_id: shell.source_worldline_id,
+            base_frontier: self.bundle.base_frontier,
+            target_frontier: Some(self.bundle.target_frontier),
+            basis_report: shell.basis_report.clone(),
+        };
+        let canonical = export_suffix(&export, source).ok()?;
+        (canonical == self.bundle).then_some(VerifiedSuffixMapping { request: self })
+    }
+
     /// Converts the import request into its ABI DTO.
     #[must_use]
     pub fn to_abi(&self) -> abi::ImportSuffixRequest {

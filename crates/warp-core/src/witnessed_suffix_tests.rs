@@ -1157,3 +1157,97 @@ fn witnessed_suffix_evaluator_has_no_status_or_execution_surface() {
         );
     }
 }
+
+fn transport_fixture(
+    empty: bool,
+) -> Result<(ImportSuffixRequest, FakeExportContext), &'static str> {
+    let mut export = export_request();
+    export.target_frontier = None;
+    let source = FakeExportContext {
+        source_entries: Some(if empty {
+            vec![]
+        } else {
+            vec![provenance_ref(3, 4)]
+        }),
+        boundary_witness: Some(export.base_frontier),
+    };
+    let mut request =
+        import_request(export_suffix(&export, &source).map_err(|_| "fixture export failed")?);
+    request.target_worldline_id = request.target_basis.worldline_id;
+    Ok((request, source))
+}
+
+#[test]
+fn transport_preserves_both_coordinates() -> Result<(), &'static str> {
+    let (request, source) = transport_fixture(false)?;
+    let mapping = request
+        .verify_transport(&source, Some(request.target_basis))
+        .ok_or("valid mapping rejected")?;
+    assert_eq!(mapping.target_frontier(), provenance_ref(12, 9));
+    assert_eq!(mapping.sender_bundle(), &request.bundle);
+    assert_eq!(
+        mapping.sender_bundle().target_frontier,
+        provenance_ref(3, 4)
+    );
+    Ok(())
+}
+
+#[test]
+fn transport_rejects_resealed_wrong_endpoint_with_same_hash() -> Result<(), &'static str> {
+    let (mut request, source) = transport_fixture(false)?;
+    request.bundle = CausalSuffixBundle::new(
+        request.bundle.base_frontier,
+        provenance_ref(3, 5),
+        request.bundle.source_suffix,
+    );
+    assert!(request
+        .verify_transport(&source, Some(request.target_basis))
+        .is_none());
+    Ok(())
+}
+
+#[test]
+fn transport_checks_shell_bundle_and_independent_source_evidence() -> Result<(), &'static str> {
+    let (request, mut source) = transport_fixture(false)?;
+    let receiver = Some(request.target_basis);
+    let mut bad = request.clone();
+    bad.bundle.source_suffix.witness_digest = [0; 32];
+    assert!(bad.verify_transport(&source, receiver).is_none());
+    bad = request.clone();
+    bad.bundle.bundle_digest = [0; 32];
+    assert!(bad.verify_transport(&source, receiver).is_none());
+    source.source_entries = None;
+    assert!(request.verify_transport(&source, receiver).is_none());
+    Ok(())
+}
+
+#[test]
+fn transport_requires_exact_local_receiver() -> Result<(), &'static str> {
+    let (mut request, source) = transport_fixture(false)?;
+    assert!(request.verify_transport(&source, None).is_none());
+    assert!(request
+        .verify_transport(&source, Some(provenance_ref(12, 8)))
+        .is_none());
+    request.target_worldline_id = worldline(3);
+    assert!(request
+        .verify_transport(&source, Some(request.target_basis))
+        .is_none());
+    Ok(())
+}
+
+#[test]
+fn transport_empty_suffix_requires_boundary_at_base() -> Result<(), &'static str> {
+    let (request, mut source) = transport_fixture(true)?;
+    let receiver = Some(request.target_basis);
+    let mapping = request
+        .verify_transport(&source, receiver)
+        .ok_or("valid mapping rejected")?;
+    assert_eq!(
+        mapping.sender_bundle().target_frontier,
+        provenance_ref(3, 2)
+    );
+    assert_eq!(mapping.target_frontier(), provenance_ref(12, 9));
+    source.boundary_witness = None;
+    assert!(request.verify_transport(&source, receiver).is_none());
+    Ok(())
+}

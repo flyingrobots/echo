@@ -5149,3 +5149,4 @@ fn in_memory_rewind_refuses_a_mark_that_no_longer_names_the_prefix() {
 
 mod damaged_log_tests;
 mod short_log_tests;
+mod store_identity_tests;

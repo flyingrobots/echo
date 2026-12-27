@@ -9,8 +9,10 @@
 
 use std::num::NonZeroUsize;
 
-use echo_file_aperture::{CausalSiteId, FileCapabilityRef, FileSessionError, FileSiteId};
-use warp_core::causal_wal::WalStoreError;
+use echo_file_aperture::{
+    CausalSiteId, FileApertureIncarnation, FileCapabilityRef, FileSessionError, FileSiteId,
+};
+use warp_core::causal_wal::{WalStoreError, WalStoreIdentity};
 use warp_core::{
     echo_operation_action_occurrence_envelope_v1,
     echo_operation_anchored_node_application_basis_v1, echo_operation_atom_value_digest_v1,
@@ -144,6 +146,7 @@ impl Runtime {
     /// the one operation this crate submits.
     pub(crate) fn start(
         genesis: &FileGenesis,
+        identity: FileApertureIncarnation,
         granted: FileCapabilityRef,
         log: Log,
     ) -> Result<Self, OpenError> {
@@ -172,9 +175,11 @@ impl Runtime {
         let engine = EngineBuilder::new(store, root).build();
         let mut host = TrustedRuntimeHost::new(runtime, engine).map_err(refused)?;
         let exists = matches!(log, Log::Existing(_));
+        let on_disk = !matches!(log, Log::InMemory);
+        let identity = WalStoreIdentity::from_bytes(*identity.as_bytes());
         host.enable_runtime_wal(match log {
             Log::InMemory => TrustedRuntimeWalConfig::in_memory(),
-            Log::New(config) | Log::Existing(config) => config,
+            Log::New(config) | Log::Existing(config) => config.expecting_store_identity(identity),
         })
         .map_err(log_refused)?;
 
@@ -190,6 +195,11 @@ impl Runtime {
                 .is_none()
         {
             return Err(OpenError::LogMismatch);
+        }
+        // Not before the check above. The log of another genesis would get the
+        // name of this store, and its own one could not open it any more.
+        if on_disk {
+            host.name_runtime_wal(identity).map_err(log_refused)?;
         }
         let policy = EchoOperationAdmissionPolicy::exact(
             package_id.as_hash(),
@@ -725,10 +735,12 @@ fn log_refused(error: TrustedRuntimeHostError) -> OpenError {
         TrustedRuntimeHostError::Wal(TrustedRuntimeWalError::Store(
             WalStoreError::WriterEpochLeaseUnavailable,
         )) => OpenError::InUse,
-        // The runtime holds a worldline the log does not know.
-        TrustedRuntimeHostError::Wal(TrustedRuntimeWalError::RuntimeAuthorityNotDurable {
-            ..
-        }) => OpenError::LogMismatch,
+        // The runtime holds a worldline the log does not know, or the log has
+        // the name of another store.
+        TrustedRuntimeHostError::Wal(
+            TrustedRuntimeWalError::RuntimeAuthorityNotDurable { .. }
+            | TrustedRuntimeWalError::Store(WalStoreError::StoreIdentityMismatch { .. }),
+        ) => OpenError::LogMismatch,
         error => refused(error),
     }
 }

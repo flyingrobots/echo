@@ -27,6 +27,8 @@ use echo_file_aperture_runtime::{
     FileGenesis, FileGenesisError, GenesisFile, OpenError, RuntimeFileAperture, GENESIS_FILE,
     LOG_DIRECTORY, MAX_CONTENT_BYTES, UNFINISHED_GENESIS_FILE,
 };
+use warp_core::causal_wal::{read_filesystem_store_identity, WalStoreIdentity};
+use warp_core::StorageObservation;
 
 const SCOPE: FileBindingScope = FileBindingScope::from_bytes([0x5C; 32]);
 const FILE: FileSiteId = FileSiteId::from_bytes([0xF1; 32]);
@@ -243,6 +245,72 @@ fn a_log_is_refused_beside_the_genesis_of_another() {
         let mut aperture = open(&ours, GRANTED).unwrap();
         let want: &[u8] = if saves == 0 { b"one" } else { b"two" };
         assert_eq!(bytes(&mut aperture, FILE), want, "the refusal changed it");
+    }
+}
+
+/// The name of the log in `directory`.
+fn log_identity(directory: &Path) -> StorageObservation<WalStoreIdentity> {
+    read_filesystem_store_identity(directory.join(LOG_DIRECTORY))
+}
+
+/// Two stores with the same genesis hold the same history, so only the name of
+/// the log can tell that it is not the one of this store.
+#[test]
+fn the_log_of_another_store_with_the_same_genesis_is_refused() {
+    let limits = FileSessionLimits::DEFAULT;
+    let other = FileApertureIncarnation::from_bytes([0x77; 16]);
+    let ours = empty_directory("same-genesis-ours");
+    drop(create(&ours, &genesis(), GRANTED).unwrap());
+    let theirs = empty_directory("same-genesis-theirs");
+    drop(RuntimeFileAperture::create(&theirs, &genesis(), other, GRANTED, limits).unwrap());
+    for (directory, store) in [(&ours, STORE), (&theirs, other)] {
+        let name = WalStoreIdentity::from_bytes(*store.as_bytes());
+        assert_eq!(log_identity(directory), StorageObservation::Present(name));
+    }
+
+    let own = fs::read(ours.join(GENESIS_FILE)).unwrap();
+    fs::copy(theirs.join(GENESIS_FILE), ours.join(GENESIS_FILE)).unwrap();
+    let before = contents(&ours);
+    let refused = open(&ours, GRANTED).unwrap_err();
+    assert!(matches!(refused, OpenError::LogMismatch), "{refused:?}");
+    assert_eq!(contents(&ours), before);
+
+    fs::write(ours.join(GENESIS_FILE), own).unwrap();
+    assert_eq!(bytes(&mut open(&ours, GRANTED).unwrap(), FILE), b"one");
+}
+
+/// A log from before logs had names gets the one of its store. An aperture of
+/// another genesis is refused, and does not leave its name there. Without a
+/// save the runtime opens the log, and only the check of the genesis refuses.
+#[test]
+fn a_log_without_a_name_gets_that_of_its_own_store_only() {
+    let other = FileApertureIncarnation::from_bytes([0x77; 16]);
+    let limits = FileSessionLimits::DEFAULT;
+    let theirs = empty_directory("no-name-theirs");
+    let genesis_of_theirs = genesis_with(b"uno");
+    drop(RuntimeFileAperture::create(&theirs, &genesis_of_theirs, other, GRANTED, limits).unwrap());
+    for saves in [0, 1] {
+        let ours = empty_directory("no-name");
+        let mut aperture = create(&ours, &genesis(), GRANTED).unwrap();
+        for number in 1..=saves {
+            save(&mut aperture, number, FILE, b"two");
+        }
+        drop(aperture);
+        fs::remove_file(ours.join(LOG_DIRECTORY).join("store-identity.ecwal")).unwrap();
+
+        let own = fs::read(ours.join(GENESIS_FILE)).unwrap();
+        fs::copy(theirs.join(GENESIS_FILE), ours.join(GENESIS_FILE)).unwrap();
+        let refused = open(&ours, GRANTED).unwrap_err();
+        assert!(matches!(refused, OpenError::LogMismatch), "{refused:?}");
+        assert_eq!(log_identity(&ours), StorageObservation::Absent);
+
+        fs::write(ours.join(GENESIS_FILE), own).unwrap();
+        let want: &[u8] = if saves == 0 { b"one" } else { b"two" };
+        for _ in 0..2 {
+            assert_eq!(bytes(&mut open(&ours, GRANTED).unwrap(), FILE), want);
+            let name = WalStoreIdentity::from_bytes(*STORE.as_bytes());
+            assert_eq!(log_identity(&ours), StorageObservation::Present(name));
+        }
     }
 }
 

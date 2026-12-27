@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 OR LicenseRef-MIND-UCAL-1.0
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 import { inventory } from "./inventory.ts";
 import { verify } from "./verify.ts";
 import { asset, reachable, hash, policy, git } from "./check.ts";

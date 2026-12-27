@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 OR LicenseRef-MIND-UCAL-1.0
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 import type { Input } from "./verify.ts";
 
 // The reviewed tree digest is the completeness guard. Report the actual

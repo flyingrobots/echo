@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 OR LicenseRef-MIND-UCAL-1.0
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { verify, type Input } from "./verify.ts";

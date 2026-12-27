@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 OR LicenseRef-MIND-UCAL-1.0
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 import type { Input } from "./verify.ts";
 const ambyte = "ambyte-lang/ambyte";
 const echo = "flyingrobots/echo";
@@ -23,7 +24,7 @@ export const inventory: Input[] = [
     source: "audited Git tree except inventory",
     path: ".",
     identity:
-      "27a3b50917c4901f1e34a85bedd9f4037ccfb003964499184337c0fcd6c9dcb1",
+      "e8e2591dc194e68b1383fdd4029682bef0a19e1fcc35dc29d7f833044f0720da",
   },
   {
     kind: "snapshot",

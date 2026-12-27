@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0 OR LicenseRef-MIND-UCAL-1.0
+// SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 

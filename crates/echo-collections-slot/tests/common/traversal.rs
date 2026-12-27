@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 use echo_collections_slot::traversal::*;
 use echo_collections_slot::{judgment::*, *};
 use echo_edict_canonical::{encode_canonical_cbor_v1, CanonicalValueV1 as V};

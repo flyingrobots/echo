@@ -6,7 +6,8 @@ use echo_collections_slot::judgment::{ECHO_DPO_2_PROFILE_DIGEST, ECHO_DPO_2_PROF
 mod tests;
 
 use super::{
-    graph::GraphState, SlotClaim, SlotCollection, SlotPlace, SlotState, SlotStore, SupportKey,
+    graph::GraphState, SlotClaim, SlotCollection, SlotEffect, SlotPlace, SlotState, SlotStore,
+    SupportKey,
 };
 use echo_edict_canonical::{
     decode_canonical_cbor_v1, encode_canonical_cbor_v1, CanonicalValueV1 as V,
@@ -257,6 +258,20 @@ pub struct Source<'a> {
     pub limits: Limits,
 }
 
+// The authored declarations themselves travel on the wire. Tightening the
+// execution budget cannot make an over-ceiling declaration admissible.
+fn within_ceilings(declared: Limits) -> bool {
+    let cap = echo_collections_slot::judgment::ECHO_SLOT_CEILINGS;
+    declared.work <= cap.work
+        && declared.scan <= cap.scan
+        && declared.results <= cap.results
+        && declared.requests <= cap.requests
+        && declared.owner_depth <= cap.owner_depth
+        && declared.group_depth <= cap.group_depth
+        && declared.content_nodes <= cap.content_nodes
+        && declared.content_links <= cap.content_links
+}
+
 /// A checked traversal and its actual selection support.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Receipt {
@@ -294,6 +309,8 @@ impl SlotStore<GraphState> {
             || root.world.is_empty()
             || root.root.is_empty()
             || source.basis.evidence.ty.id.is_empty()
+            || !matches!(&source.basis.evidence.value, V::Bytes(anchor) if anchor.len() == 32)
+            || !within_ceilings(source.limits)
             || source.operation.source_core.id.is_empty()
             || source.operation.intent.is_empty()
             || reading.len() > 1 << 20
@@ -352,30 +369,21 @@ impl SlotStore<GraphState> {
         let digest = hash.finalize().into();
         observed.validate(self)?;
         if !observed.removals.is_empty() {
-            let requests = observed
-                .removals
-                .iter()
-                .cloned()
-                .map(super::SlotRequest::Remove)
-                .collect::<Vec<_>>();
-            let required = super::required_support(&requests);
-            let claims = observed
-                .support
-                .iter()
-                .filter(|(k, _)| required.contains(k))
-                .cloned()
-                .collect();
-            let change = super::SlotCandidate {
-                id: digest,
-                basis: observed.basis,
-                authority: grant.authority.clone(),
-                requests,
-                claims,
-            };
-            let (decision, commit) = self.prepare(&change);
-            if !matches!(decision, super::SlotOutcome::Admitted(_)) {
+            // The exclusive borrow spans grant checks, scan, byte comparison
+            // and publication. The scan already proved unique present slots,
+            // owner liveness and empty children at this exact snapshot. Do
+            // not repeat range or child walks via ordinary slot preparation.
+            if observed.basis == u64::MAX {
                 return Err(Failure::Incomplete);
             }
+            let mut effects = Vec::with_capacity(observed.removals.len());
+            let mut overlay = super::Overlay::new();
+            for place in &observed.removals {
+                effects.push((place.clone(), SlotEffect::Removed));
+                overlay.insert(place.clone(), None);
+            }
+            let (decision, commit) =
+                self.plan(digest, observed.basis, Vec::new(), effects, overlay);
             self.state.commit(&commit.ok_or(Failure::Incomplete)?);
             self.history.push(decision);
         }

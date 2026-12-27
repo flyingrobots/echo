@@ -103,8 +103,15 @@ fn metering_precedes_filter_and_order_is_canonical() {
     }
 }
 
-#[test]
-fn compiler_pair_removes_selected_only_after_full_verification() {
+fn compiler_fixture() -> (
+    SlotStore<GraphState>,
+    SlotBinding,
+    Operation,
+    Basis,
+    Collection,
+    SlotPlace,
+    SlotPlace,
+) {
     use echo_collections_slot::{
         judgment::{ECHO_DPO_2_PROFILE_DIGEST, ECHO_DPO_2_PROFILE_ID},
         OwnerComponent, ResourceRef, RootOccurrence, TypedValue,
@@ -163,7 +170,7 @@ fn compiler_pair_removes_selected_only_after_full_verification() {
     grant.grant(c.clone());
     let mut graph = store();
     let a = SlotPlace::new(c.clone(), component("Key", b"a").unwrap());
-    let b = SlotPlace::new(c.clone(), component("Key", b"b").unwrap());
+    let b = SlotPlace::new(c, component("Key", b"b").unwrap());
     for (index, (p, v)) in [(parent, b"s"), (a.clone(), b"b"), (b.clone(), b"c")]
         .into_iter()
         .enumerate()
@@ -187,10 +194,14 @@ fn compiler_pair_removes_selected_only_after_full_verification() {
             SlotOutcome::Admitted(_)
         ));
     }
-    let source = Source {
-        operation: &operation,
-        basis: &basis,
-        collection: &focus,
+    (graph, grant, operation, basis, focus, a, b)
+}
+
+fn removal<'a>(operation: &'a Operation, basis: &'a Basis, focus: &'a Collection) -> Source<'a> {
+    Source {
+        operation,
+        basis,
+        collection: focus,
         snapshot: 3,
         mode: Mode::RemoveEqual(b"b".to_vec()),
         limits: Limits {
@@ -203,7 +214,14 @@ fn compiler_pair_removes_selected_only_after_full_verification() {
             content_nodes: 0,
             content_links: 0,
         },
-    };
+    }
+}
+
+#[test]
+fn compiler_pair_removes_selected_only_after_full_verification() {
+    let (mut graph, grant, operation, basis, focus, a, b) = compiler_fixture();
+    let source = removal(&operation, &basis, &focus);
+    let c = grant.collection(&focus).unwrap();
     let reading = hex::decode(include_str!("reading.hex").trim()).unwrap();
     let candidate = hex::decode(include_str!("candidate.hex").trim()).unwrap();
     let mut nested = decode_canonical_cbor_v1(&candidate).unwrap();
@@ -328,4 +346,125 @@ fn removal_preparation_shares_one_budget_across_members() {
             .work,
         18
     );
+}
+
+fn assert_bad_declaration(
+    graph: &mut SlotStore<GraphState>,
+    grant: &SlotBinding,
+    source: &Source<'_>,
+) {
+    let c = grant.collection(source.collection).unwrap();
+    let scan = graph.scan(&c, &source.mode, budget()).unwrap();
+    let (reading, candidate) = wire::project(source, &scan).unwrap();
+    let snapshot = graph.snapshot();
+    let receipts = graph.history().len();
+    for physical in [budget().physical, 0] {
+        assert_eq!(
+            graph.admit_traversal(
+                grant,
+                source,
+                Budget {
+                    physical,
+                    ..budget()
+                },
+                &reading,
+                &candidate
+            ),
+            Err(Failure::Mismatch)
+        );
+        assert_eq!(graph.snapshot(), snapshot);
+        assert_eq!(graph.history().len(), receipts);
+    }
+}
+
+#[test]
+fn paired_bytes_cannot_authorize_malformed_basis_evidence() {
+    let (mut graph, grant, operation, mut basis, focus, _, _) = compiler_fixture();
+    for value in [
+        V::Bytes(vec![7; 31]),
+        V::Bytes(vec![7; 33]),
+        text("not bytes"),
+    ] {
+        basis.evidence.value = value;
+        assert_bad_declaration(&mut graph, &grant, &removal(&operation, &basis, &focus));
+    }
+}
+
+#[test]
+fn paired_bytes_cannot_exceed_any_declared_ceiling() {
+    use echo_collections_slot::judgment::ECHO_SLOT_CEILINGS as cap;
+    let (mut graph, grant, operation, basis, focus, _, _) = compiler_fixture();
+    let mut source = removal(&operation, &basis, &focus);
+    for declared in [
+        Limits {
+            content_nodes: cap.content_nodes + 1,
+            ..cap
+        },
+        Limits {
+            content_links: cap.content_links + 1,
+            ..cap
+        },
+        Limits {
+            work: cap.work + 1,
+            ..cap
+        },
+        Limits {
+            scan: cap.scan + 1,
+            ..cap
+        },
+        Limits {
+            results: cap.results + 1,
+            ..cap
+        },
+        Limits {
+            requests: cap.requests + 1,
+            ..cap
+        },
+        Limits {
+            group_depth: cap.group_depth + 1,
+            ..cap
+        },
+        Limits {
+            owner_depth: cap.owner_depth + 1,
+            ..cap
+        },
+    ] {
+        source.limits = declared;
+        assert_bad_declaration(&mut graph, &grant, &source);
+    }
+}
+
+#[test]
+fn exact_physical_budget_includes_unrelated_edges_without_rescanning() {
+    let (mut graph, grant, operation, basis, focus, a, b) = compiler_fixture();
+    // An unrelated edge to a real slot consumes physical budget but cannot
+    // establish a child. A second generic children walk would misclassify it.
+    graph.state.link_unrelated_for_test(&a, &b);
+    let source = removal(&operation, &basis, &focus);
+    let reading = hex::decode(include_str!("reading.hex").trim()).unwrap();
+    let candidate = hex::decode(include_str!("candidate.hex").trim()).unwrap();
+    let receipts = graph.history().len();
+    let attempt = |store: &mut SlotStore<GraphState>, physical| {
+        store.admit_traversal(
+            &grant,
+            &source,
+            Budget {
+                physical,
+                ..budget()
+            },
+            &reading,
+            &candidate,
+        )
+    };
+    assert_eq!(attempt(&mut graph, 2), Err(Failure::LocalFence));
+    assert_eq!(graph.snapshot(), 3);
+    assert_eq!(graph.history().len(), receipts);
+    assert!(matches!(
+        graph.observe(&SupportKey::Slot(a.clone())),
+        SlotClaim::Present(_)
+    ));
+    let receipt = attempt(&mut graph, 3).unwrap();
+    assert_eq!(receipt.snapshot, 4);
+    assert_eq!(graph.history().len(), receipts + 1);
+    assert_eq!(graph.observe(&SupportKey::Slot(a)), SlotClaim::Absent);
 }

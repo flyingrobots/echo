@@ -65,6 +65,9 @@ collection, mode and limits independently of those bytes. It must resolve
 the opaque anchor to the snapshot of this store and grant both the focus
 and its immediate owner. A different snapshot refuses with `Conflict`.
 This serializes even independent changes to this slot graph.
+Before scanning, the runtime requires a 32-byte evidence value and checks
+all eight declared limits against `ECHO_SLOT_CEILINGS`. Invalid declarations
+yield `Mismatch` even when the host would run with a tighter budget.
 
 The runtime orders byte keys by length and then bytes. Every scan observes
 the membership range, including an empty one. The receipt retains each
@@ -78,7 +81,10 @@ A scan charges one request, one range, an optional owner, two work units
 per inspection and one per selected copy. Removal preparation charges five
 more per removal plus one for an owned collection. The physical edge
 budget spans membership and child probes, including unrelated edges.
-Exhaustion yields `LocalFence` with no reading. Canonical work, scan, depth,
+The store stays exclusively borrowed through publication. Selected removals
+reuse the verified membership and child observations in the slot commit
+planner, so admission performs no second scan. Exhaustion yields `LocalFence`
+with no reading or mutation. Canonical work, scan, depth,
 request and result limits have separate refusals. Only one straight-line
 iteration fits the wire profile.
 

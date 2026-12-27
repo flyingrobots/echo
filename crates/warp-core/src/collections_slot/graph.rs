@@ -381,6 +381,11 @@ impl GraphState {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) fn link_unrelated_for_test(&mut self, owner: &SlotPlace, target: &SlotPlace) {
+        self.link("other", children_node(owner), slot_node(target));
+    }
+
     pub(super) fn count_children(
         &self,
         place: &SlotPlace,

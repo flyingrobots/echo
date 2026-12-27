@@ -4,7 +4,7 @@
 # Echo Collections Slot Codec
 
 `echo-collections-slot` is Echo's own decoder and validator for Ambyte's
-`ambyte.collections.artifact/v1` artifacts. It carries the `slot` feature
+`ambyte.collections.artifact/v1` artifacts. The `SlotArtifact` decoder carries the `slot` feature
 only. The contract is Ambyte's `docs/design/collections-wire-v1.md`, with
 rulings W1-W7, and its schema `docs/abi/ambyte-collections-artifact.cddl`.
 
@@ -69,3 +69,25 @@ READMEs). Publishing the capability in the provider package belongs to
 flyingrobots/echo#948.
 
 Run the tests with `cargo test -p echo-collections-slot`.
+
+## Bounded traversal judgment
+
+Both providers expose `collections_traversal::judge(source, snapshot, reading, candidate)`.
+The caller supplies the resolved operation, mode, focus, basis and limits from
+authenticated source, plus independent observations at that basis. The judgment
+reconstructs both canonical records under the
+[Ambyte traversal contract](https://github.com/ambyte-lang/ambyte/blob/374b58c787b953041fe07f7ae94e6b1f9025550d/docs/design/collections-wire-v1.md#bounded-traversal-profile).
+It checks the traversal manifest and feature pair separately from the slot offer.
+
+Supply the complete ordered membership and original key/value pairs. Supply
+evidence for each inspected slot, then the range, the immediate owner if
+present, and children of removed places in selection order. An empty range
+still needs range evidence. Missing owner, unavailable observation and
+incomplete coverage have distinct refusals. Equality compares payloads.
+When key 7 holds 8 and key 8 holds 9, removing matches for 8 targets key 7
+and retains support for key 8.
+
+Success means the bytes agree with those inputs. It grants no observation or
+execution authority. The component request route and published offer remain
+slot-only. Run `cargo test -p echo-edict-provider-verifier --test collections_traversal`
+to exercise the verifier against independently assembled records.

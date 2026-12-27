@@ -345,3 +345,10 @@ A request that carries an auxiliary semantic input labelled `collections-slot-pa
 | a root that targets another profile                                                                | `UnsupportedTargetProfile` | `target-profile-mismatch`                                                                              |
 
 Either input over 1 MiB is refused before its binding is checked, as a malformed package (`artifact`) or requirement (`requirement-shape`). A wrong input count, domain or digest binding is `InvalidSemanticArtifact` (`input-count`, `input-domain`, `input-binding`, `requirement-shape`), as is a Core that is not canonically digest-bound (`request-binding`); both binding refusals carry the second `artifact-binding` diagnostic described above; another target profile is `UnsupportedTargetProfile` (`profile-required`); a requested output is `UnsupportedOutputRole` (`no-outputs`). The verifier and the lowerer reach the same verdict on the same bytes. Tests: `tests/collections_slot_component.rs`.
+
+## Bounded traversal
+
+The Rust API exposes [the shared traversal judgment](../echo-collections-slot/README.md#bounded-traversal-judgment)
+as `collections_traversal::judge`. It checks a reading and candidate against
+independent source and snapshot inputs. This API does not extend the component
+request route or publish a traversal capability.

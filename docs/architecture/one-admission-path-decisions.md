@@ -830,11 +830,11 @@ Ruling C020 of 2026-12-03, for flyingrobots/echo#1239 and flyingrobots/echo#1240
 - **T3 Content (`echo.typing-certificate/v1`).**
     - `types`: interned runtime types. An entry refers to its children by index, and only to lower indices, so one pass proves the table acyclic and well formed.
     - `names`: each named Core type used, with its table index.
-    - `helpers`: each helper's parameter and result type indices.
+    - `helpers`: each helper's name and parameter and result type indices, in ascending helper name order.
     - `bodies`: for each helper and then each intent, one record per expression or predicate node, in the runtime's pre-order. A record holds the node's type index and its proof.
 - **T4 Proofs.** A node that needs no fact carries no proof. A checked node names the single fact, carried ceiling or branch predicate, by index, that proves it. Echo checks the node against that one fact only. It makes no retries and no search.
 - **T5 One judgment.** The typing and proof rules exist once. They move from `warp-core` into a shared crate without I/O. `warp-core` links it to check a certificate; the lowerer links it to record one while it judges. The lowerer's separate judgment is not used to produce certificates, because two implementations of the proof rules would turn every disagreement between them into an admission failure.
-- **T6 Linear check.** Checking costs O(Core items + certificate entries). Each certificate entry is read once, and each type is built once and shared by index. Echo prepares the executable program once, at installation, and keeps it with the installed operation. Evaluation types nothing, and any check that remains on the evaluation path is charged exactly under the cost standard.
+- **T6 Linear check.** The judgment checks entries in recording order and shares types by index. For H helpers, installation first checks the row count and then compares each name with the row at the same position. A valid table takes exactly H name comparisons. A reordered table fails at the first mismatch. This count excludes the cost of comparing strings and checking parameter and result types. It gives no bound on total installation time (refines flyingrobots/echo#1239, see flyingrobots/echo#1376). Echo prepares the executable program once, at installation, and keeps it with the installed operation. Evaluation types nothing, and any check that remains on the evaluation path is charged exactly under the cost standard.
 - **T7 Transition.** A package without a certificate keeps today's admission until the cut-over that flyingrobots/echo#1241 decides.
 - **Rejected:**
     - a larger or derived node budget, because it keeps the repeated, uncharged work (flyingrobots/echo#1238);

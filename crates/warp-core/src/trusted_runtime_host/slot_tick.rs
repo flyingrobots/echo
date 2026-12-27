@@ -38,8 +38,27 @@ pub(super) struct Slots {
     pending: Option<Pending>,
     scope: Option<(ResourceRef, RootOccurrence)>,
     graph: Option<SlotStore<GraphState>>,
-    results: BTreeMap<Hash, (Vec<u8>, Hash)>,
+    positions: BTreeMap<Hash, usize>,
+    history: Vec<SlotDecision>,
     frontier: Hash,
+}
+
+#[derive(Clone, Debug)]
+struct SlotDecision {
+    candidate: Hash,
+    transaction: Hash,
+    outcome: Vec<u8>,
+}
+
+/// One committed slot decision, including refusals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotReceiptEntry<'a> {
+    /// Digest of the decoded candidate.
+    pub candidate: Hash,
+    /// Identity of the scheduler transaction that recorded this outcome.
+    pub transaction: Hash,
+    /// Canonical collections outcome artifact.
+    pub outcome: &'a [u8],
 }
 
 fn encode(value: &V) -> ResultOf<Vec<u8>> {
@@ -189,7 +208,7 @@ impl Slots {
 
     fn plan(&self, p: &Pending, previous: Hash) -> ResultOf<Plan> {
         self.check(p)?;
-        if self.results.contains_key(&p.candidate.id) {
+        if self.positions.contains_key(&p.candidate.id) {
             return Err(Invalid);
         }
         let initial;
@@ -231,8 +250,12 @@ impl Slots {
                 .get_or_insert_with(Self::empty_graph)
                 .publish(&changes);
         }
-        self.results
-            .insert(p.candidate.id, (plan.artifact, plan.transaction));
+        self.positions.insert(p.candidate.id, self.history.len());
+        self.history.push(SlotDecision {
+            candidate: p.candidate.id,
+            transaction: plan.transaction,
+            outcome: plan.artifact,
+        });
     }
 
     pub(super) fn recover(report: &RecoveryScanReport) -> ResultOf<Self> {
@@ -312,7 +335,7 @@ impl TrustedRuntimeHost {
         if slots.pending.is_some() {
             return Err(Invalid.into());
         }
-        if !slots.results.contains_key(&pending.candidate.id) {
+        if !slots.positions.contains_key(&pending.candidate.id) {
             slots.pending = Some(pending);
         }
         Ok(())
@@ -338,10 +361,26 @@ impl TrustedRuntimeHost {
             .map(|graph| graph.observe(key))
     }
 
+    /// Iterate committed slot decisions in WAL order, empty before WAL activation.
+    pub fn slot_receipt_history(
+        &self,
+    ) -> impl ExactSizeIterator<Item = SlotReceiptEntry<'_>> + DoubleEndedIterator {
+        let history = self
+            .runtime_wal
+            .as_ref()
+            .map_or(&[][..], |wal| wal.slots.history.as_slice());
+        history.iter().map(|entry| SlotReceiptEntry {
+            candidate: entry.candidate,
+            transaction: entry.transaction,
+            outcome: &entry.outcome,
+        })
+    }
+
     /// Encoded decision and scheduler transaction identity for this candidate.
     #[must_use]
     pub fn slot_result(&self, id: &Hash) -> Option<(&[u8], Hash)> {
-        let (bytes, tx) = self.runtime_wal.as_ref()?.slots.results.get(id)?;
-        Some((bytes, *tx))
+        let slots = &self.runtime_wal.as_ref()?.slots;
+        let entry = slots.history.get(*slots.positions.get(id)?)?;
+        Some((&entry.outcome, entry.transaction))
     }
 }

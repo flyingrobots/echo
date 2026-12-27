@@ -38,6 +38,7 @@ pub const MAX_OWNER_DEPTH: usize = 64;
 
 pub mod binding;
 pub mod graph;
+pub mod traversal;
 
 #[cfg(test)]
 #[path = "collections_slot/graph_tests.rs"]
@@ -532,7 +533,9 @@ impl<S: SlotState> SlotStore<S> {
 
     pub(crate) fn prepare(&self, candidate: &SlotCandidate) -> (SlotOutcome, Option<SlotCommit>) {
         match self.judge(candidate) {
-            Ok((reads, effects, overlay)) => self.plan(candidate, reads, effects, overlay),
+            Ok((reads, effects, overlay)) => {
+                self.plan(candidate.id, candidate.basis, reads, effects, overlay)
+            }
             Err((failure, subject)) => (
                 SlotOutcome::Refused(SlotRefusal {
                     candidate: candidate.id,
@@ -729,7 +732,8 @@ impl<S: SlotState> SlotStore<S> {
     /// Plan a judged candidate's buffer and bump every fact it changed.
     fn plan(
         &self,
-        candidate: &SlotCandidate,
+        candidate: [u8; 32],
+        basis: u64,
         reads: Vec<(SlotPlace, SlotObservation)>,
         effects: Vec<(SlotPlace, SlotEffect)>,
         overlay: Overlay,
@@ -737,7 +741,7 @@ impl<S: SlotState> SlotStore<S> {
         let planned = if overlay.is_empty() {
             None
         } else {
-            // `judge` refused a change at `u64::MAX`, so this cannot wrap.
+            // Both admission paths refuse a change at `u64::MAX`.
             let snapshot = self.state.snapshot().saturating_add(1);
             let mut commit = SlotCommit {
                 snapshot,
@@ -762,8 +766,8 @@ impl<S: SlotState> SlotStore<S> {
         };
         (
             SlotOutcome::Admitted(SlotReceipt {
-                candidate: candidate.id,
-                basis: candidate.basis,
+                candidate,
+                basis,
                 snapshot: planned
                     .as_ref()
                     .map_or_else(|| self.state.snapshot(), |c| c.snapshot),

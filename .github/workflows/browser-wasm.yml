@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: browser-wasm-${{ github.head_ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   # A main push's run produces the artifact consumers cite; only superseded
   # pull request runs may be cancelled.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -112,8 +112,9 @@ jobs:
             *) echo "component-promotion-status failed with exit $status"; exit 1 ;;
           esac
           export PROMOTION_STATUS="$state"
-          export TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-          export WASM_BINDGEN="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, "", $0); print; exit }' Cargo.lock)"
+          export TOOLCHAIN WASM_BINDGEN
+          TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          WASM_BINDGEN="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, "", $0); print; exit }' Cargo.lock)"
           scripts/write-warp-wasm-browser-manifest.sh candidate1
           cat candidate1/manifest.json
       - name: Publish the artifact

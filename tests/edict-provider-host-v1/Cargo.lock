@@ -531,6 +531,7 @@ dependencies = [
  "amblicit-provider-host-wasmtime",
  "amblicit-provider-schema",
  "amblicit-syntax",
+ "echo-collections-slot",
  "echo-registry-api",
  "echo-wasm-abi",
  "serde_json",

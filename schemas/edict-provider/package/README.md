@@ -20,12 +20,23 @@ digest is the raw SHA-256 of those bytes. It sits outside `generated/` because
 that tree is an exact copy of the generated corpus, and the package layer, not
 the generator, adds the offer. Admission refuses any offer that differs from the
 current `SlotOffer::echo()` rendering, even when the manifest and package root
-are rebuilt around the drift (`CapabilityOfferDrift`). No component advertises
-using the offer yet (flyingrobots/echo#948).
+are rebuilt around the drift (`CapabilityOfferDrift`). The [public slot consumer](../../../tests/edict-provider-host-v1/tests/package_contract/slot.rs)
+compiles a guarded add against these exact offer bytes. The public host routes
+the compiler's candidate under `ambyte.collections.artifact/v1` and its derived
+requirement under `echo.collections-slot-requirement/v1`. The two schema roots
+accept slot candidates and slot requirements only. The checked lowerer and
+separate verifier judge the same auxiliary inputs and return no outputs.
+The verifier's required Target IR envelope carries the source identity and
+profile with no graph operations.
+
+Only Echo admission checks the observed slot and collection membership against
+the store. The witness removes the range claim to prove that incomplete
+support leaves the store unchanged. With complete support, the receipt binds
+the absent read and insertion to the compiler's candidate digest.
 
 The manifest never inventories itself. Its `provider.digest` names an
 Echo-owned, domain-framed canonical-CBOR closure over the manifest contract,
-routes, 34 schema bindings, and raw identities of all 28 non-manifest members.
+routes, 36 schema bindings, and raw identities of all 28 non-manifest members.
 The manifest file has a separate raw content identity.
 
 Regenerate the package only from the repository root:
@@ -51,10 +62,11 @@ runtime authority, invocation, execution, commitment, observation, or receipt.
 
 The separate isolated Edict host gate retains the revision pinned in
 `tests/edict-provider-host-v1/Cargo.toml`, binds this exact manifest, constructs
-all 32 schema bindings, validates every canonical primary and generated
+all 36 schema bindings, validates every canonical primary and generated
 resource, proves the field-level resource identity graph, prepares both exact
-components, and validates both request kinds without invoking guest code. Run
-it from the repository root with:
+components, and validates both request kinds. The slot witness also
+executes both packaged components and the atomic admission check. Run the
+host gate from the repository root.
 
 ```bash
 scripts/verify-edict-provider-host-v1.sh

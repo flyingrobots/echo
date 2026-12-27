@@ -49,7 +49,7 @@ const PROVIDER_MANIFEST_COORDINATE_V1: &str = "echo.edict-provider-manifest@1";
 const SEMANTIC_SOURCE_COORDINATE_V1: &str = "echo.semantic-schema@1";
 const GENERATOR_COORDINATE_V1: &str = "echo-wesley-gen.provider-artifact-generator@1";
 const EXPECTED_ARTIFACT_COUNT: usize = 12;
-const EXPECTED_SCHEMA_BINDING_COUNT: usize = 34;
+const EXPECTED_SCHEMA_BINDING_COUNT: usize = 36;
 const EXPECTED_MEMBER_COUNT: usize = 28;
 const EXPECTED_FILE_COUNT: usize = 29;
 const COLLECTIONS_OFFER_ROLE_V1: &str = "capability-offer.echo-collections";
@@ -2023,6 +2023,11 @@ fn artifact_specs() -> [ArtifactSpec; EXPECTED_ARTIFACT_COUNT] {
 
 fn schema_binding_specs() -> [(&'static str, &'static str); EXPECTED_SCHEMA_BINDING_COUNT] {
     [
+        ("ambyte.collections.artifact/v1", "echo-slot-candidate"),
+        (
+            "echo.collections-slot-requirement/v1",
+            "echo-slot-requirement",
+        ),
         (
             "echo.dpo-lawpack.adapter.echo-dpo@1",
             "echo-provider-lawpack-target-adapter",

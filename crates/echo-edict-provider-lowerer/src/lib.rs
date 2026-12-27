@@ -18,6 +18,8 @@ use echo_edict_canonical::{
 #[cfg(test)]
 extern crate self as echo_edict_provider_lowerer;
 mod artifact_binding;
+/// Fixed-basis membership judgment without publication or runtime authority.
+pub use echo_collections_slot::membership as collections_membership;
 pub mod collections_slot;
 /** Independent, non-publishing bounded traversal judgment. */
 pub use echo_collections_slot::traversal as collections_traversal;

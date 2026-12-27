@@ -158,7 +158,7 @@ fn decode_piece(segment_id: WalSegmentId, bytes: &[u8]) -> Result<WalPieceConten
 }
 
 /// The segment, the offset and the digest in a file name that recovery gives.
-fn place_in(file_name: &str) -> Option<(WalSegmentId, usize, blake3::Hash)> {
+pub(super) fn place_in(file_name: &str) -> Option<(WalSegmentId, usize, blake3::Hash)> {
     let place = file_name.strip_prefix("segment-")?.strip_suffix(".bin")?;
     let (segment, rest) = place.split_once("-at-")?;
     let (offset, digest) = rest.split_once('-')?;

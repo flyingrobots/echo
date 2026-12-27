@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 #[cfg(not(target_arch = "wasm32"))]
-use cap_fs_ext::MetadataExt;
+use cap_fs_ext::{DirExt, MetadataExt};
 #[cfg(not(target_arch = "wasm32"))]
 use cap_std::{
     ambient_authority,
@@ -27,6 +27,15 @@ pub(super) struct LogDirectory {
     dir: Dir,
     #[cfg(target_arch = "wasm32")]
     unsupported: std::convert::Infallible,
+}
+
+/// What an entry of a directory is itself. A link is not what it leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EntryKind {
+    File,
+    Directory,
+    /// A link, or something that is neither.
+    Other,
 }
 
 /// Answers `None` where the error says that there is no such entry.
@@ -56,8 +65,58 @@ impl LogDirectory {
         Ok(if_present(self.dir.metadata(path))?.is_some())
     }
 
-    pub(super) fn is_directory(&self, path: &Path) -> io::Result<bool> {
-        Ok(self.dir.metadata(path)?.is_dir())
+    /// What the entry at `path` is, if there is one. No link is followed.
+    pub(super) fn entry_kind(&self, path: &Path) -> io::Result<Option<EntryKind>> {
+        let found = if_present(self.dir.symlink_metadata(path))?;
+        Ok(found.map(|found| {
+            if found.is_dir() {
+                EntryKind::Directory
+            } else if found.is_file() {
+                EntryKind::File
+            } else {
+                EntryKind::Other
+            }
+        }))
+    }
+
+    /// Compare the identities of open directories. A probe failure never
+    /// grants permission to remove entries.
+    pub(super) fn is_one_file_system_with(&self, directory: &Path) -> io::Result<bool> {
+        let child = self.open_directory(directory)?;
+        Self::classify_mount(self.mount_id(), child.mount_id())
+    }
+
+    pub(super) fn classify_mount(
+        root: io::Result<u64>,
+        child: io::Result<u64>,
+    ) -> io::Result<bool> {
+        Ok(root? == child?)
+    }
+
+    // Linux bind mounts share a device number. The kernel reports the mount
+    // of each open descriptor separately, even for two views of one inode.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn mount_id(&self) -> io::Result<u64> {
+        use std::os::fd::AsRawFd;
+
+        let fd = self.dir.as_raw_fd();
+        let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}"))?;
+        Self::parse_mount_id(&info)
+    }
+
+    #[cfg(any(test, target_os = "linux", target_os = "android"))]
+    pub(super) fn parse_mount_id(info: &str) -> io::Result<u64> {
+        info.lines()
+            .find_map(|line| line.strip_prefix("mnt_id:"))
+            .and_then(|value| value.trim().parse().ok())
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "missing or invalid mount ID")
+            })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn mount_id(&self) -> io::Result<u64> {
+        Ok(self.dir.dir_metadata()?.dev())
     }
 
     pub(super) fn length(&self, path: &Path) -> io::Result<u64> {
@@ -111,12 +170,35 @@ impl LogDirectory {
         Ok((found.dev(), found.ino()) == (held.dev(), held.ino()))
     }
 
+    /// Whether the open `directory` still is the entry at `path`.
+    pub(super) fn leads_to_directory(&self, path: &Path, directory: &Self) -> io::Result<bool> {
+        let Some(found) = if_present(self.dir.symlink_metadata(path))? else {
+            return Ok(false);
+        };
+        let held = directory.dir.dir_metadata()?;
+        Ok((found.dev(), found.ino()) == (held.dev(), held.ino()))
+    }
+
+    /// Opens a directory in this one, and refuses a link to one. It stays open
+    /// under any other name, and after it was removed.
+    pub(super) fn open_directory(&self, path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            dir: self.dir.open_dir_nofollow(path)?,
+        })
+    }
+
+    /// Creates a directory, and refuses if there is one.
+    pub(super) fn create_new_directory(&self, path: &Path) -> io::Result<()> {
+        self.dir.create_dir(path)
+    }
+
     pub(super) fn create_directory(&self, path: &Path) -> io::Result<()> {
         self.dir.create_dir_all(path)
     }
 
-    pub(super) fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.dir.rename(from, &self.dir, to)
+    /// Renames `from` in this directory to `to` in `directory`.
+    pub(super) fn rename_to(&self, from: &Path, directory: &Self, to: &Path) -> io::Result<()> {
+        self.dir.rename(from, &directory.dir, to)
     }
 
     pub(super) fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -160,7 +242,10 @@ impl LogDirectory {
     pub(super) fn exists(&self, _path: &Path) -> io::Result<bool> {
         match self.unsupported {}
     }
-    pub(super) fn is_directory(&self, _path: &Path) -> io::Result<bool> {
+    pub(super) fn entry_kind(&self, _path: &Path) -> io::Result<Option<EntryKind>> {
+        match self.unsupported {}
+    }
+    pub(super) fn is_one_file_system_with(&self, _directory: &Path) -> io::Result<bool> {
         match self.unsupported {}
     }
     pub(super) fn remove_directory(&self, _path: &Path) -> io::Result<()> {
@@ -193,7 +278,16 @@ impl LogDirectory {
     pub(super) fn create_directory(&self, _path: &Path) -> io::Result<()> {
         match self.unsupported {}
     }
-    pub(super) fn rename(&self, _from: &Path, _to: &Path) -> io::Result<()> {
+    pub(super) fn leads_to_directory(&self, _path: &Path, _directory: &Self) -> io::Result<bool> {
+        match self.unsupported {}
+    }
+    pub(super) fn open_directory(&self, _path: &Path) -> io::Result<Self> {
+        match self.unsupported {}
+    }
+    pub(super) fn create_new_directory(&self, _path: &Path) -> io::Result<()> {
+        match self.unsupported {}
+    }
+    pub(super) fn rename_to(&self, _from: &Path, _directory: &Self, _to: &Path) -> io::Result<()> {
         match self.unsupported {}
     }
     pub(super) fn remove_file(&self, _path: &Path) -> io::Result<()> {
@@ -266,7 +360,7 @@ impl LockedImage {
         file.write_all(image)?;
         file.write_all(seal)?;
         file.sync_all()?;
-        self.dir.rename(tmp, Path::new(Self::IMAGE))?;
+        self.dir.rename_to(tmp, &self.dir, Path::new(Self::IMAGE))?;
         self.sync_directory()
     }
 

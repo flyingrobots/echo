@@ -1,20 +1,20 @@
 {
   "apiVersion": "echo.provider-component-promotion/v1",
   "g4": {
-    "runId": 52051580615,
-    "sourceCommit": "fa7b343eab7a420dec78c84789185e45d4483ee7",
+    "runId": 52057429002,
+    "sourceCommit": "b9d418013e581c9ab6d57409bc95526585c06cce",
     "lowererCandidateSha256": [
-      "ab8e7978064af0c9b1d8f6c4975f6e94ad8c60bdbc4db621ac6e8ee7dd13ceab",
-      "ab8e7978064af0c9b1d8f6c4975f6e94ad8c60bdbc4db621ac6e8ee7dd13ceab"
+      "5a0410eca2790c769ebf94808e346a69f507d6e49b1f6258287589df4683bd63",
+      "5a0410eca2790c769ebf94808e346a69f507d6e49b1f6258287589df4683bd63"
     ],
     "verifierCandidateSha256": [
       "b9d05c01a18d592484be358d24647cb51bf0c0266c2c0e4f78b7fc64e43613b7",
       "b9d05c01a18d592484be358d24647cb51bf0c0266c2c0e4f78b7fc64e43613b7"
     ]
   },
-  "inputs": "5492d94a62dc3bf68e902ba64a5f6c9aff98e195f9b60f185e2e2af3aa85d9e4",
-  "lowererSha256": "ab8e7978064af0c9b1d8f6c4975f6e94ad8c60bdbc4db621ac6e8ee7dd13ceab",
+  "inputs": "959d7cf652959e8b75f695e883b43fe7429a131b485dd25c833760e138209561",
+  "lowererSha256": "5a0410eca2790c769ebf94808e346a69f507d6e49b1f6258287589df4683bd63",
   "verifierSha256": "b9d05c01a18d592484be358d24647cb51bf0c0266c2c0e4f78b7fc64e43613b7",
-  "packageArtifactSha256": "06d0a19cdb137ed961430b60d54baf88e3a3d36228912629caa9296237d8167e",
-  "manifestRawSha256": "c01b69d22a3561417d37b452c20c1e142551e8b14e2a7fcfeea21b0b05b358e6"
+  "packageArtifactSha256": "ed3959ddf6ceba66e25a45c7410c54eb1bda921befdffe2805fc0254d5572fd4",
+  "manifestRawSha256": "6ebeccca27c8c9b5950ad0ed8aec716f62e26aeb57302e0bf9e84895022be088"
 }

@@ -38,6 +38,7 @@ pub const MAX_OWNER_DEPTH: usize = 64;
 
 pub mod binding;
 pub mod graph;
+pub mod traversal;
 
 #[cfg(test)]
 #[path = "collections_slot/graph_tests.rs"]

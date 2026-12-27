@@ -22,6 +22,25 @@ storage in that step; the in-memory store has no storage to sync.
 
 [Echo WAL v2](../architecture/wal-v2-rfc.md) proposes a durable record of how far committed history reached. Its design is accepted, its format is not frozen and nothing of it is implemented. This page describes the log as it is.
 
+## Minimum retention for WAL material
+
+For every recoverable frontier, retain a validated starting basis and the
+complete ordered committed suffix needed to reach it. Preserve the identities
+and evidence that link submissions, decisions, patches and receipts to their
+worldlines. Keep referenced bytes available for every replay or audit the
+host promises. A digest alone cannot restore missing bytes.
+
+Recovery must distinguish an accepted submission still awaiting a decision
+from a committed decision. Never apply a decided submission again. Exclude
+an uncommitted tail from the recovered frontier. A gap in required committed
+material obstructs recovery through that gap. A checkpoint that restores
+state alone cannot answer an audit of earlier decisions.
+
+These guarantees cover local recovery and inspection within the retained
+range. They grant no transport authority, payload disclosure or reliance
+outside that range. A `RetentionContractId` identifies a contract. Its hash
+alone does not establish that the host kept the required material.
+
 ## What We Found
 
 The current runtime WAL evidence says twelve concrete things.

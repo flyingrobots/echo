@@ -39,6 +39,20 @@ Rules provide matcher, executor, footprint function, stable rule id, and conflic
 
 `commit_with_receipt` returns `Snapshot`, `TickReceipt`, and `WarpTickPatchV1`. These are retained witnesses. Observation layers may read them, but do not redefine the commit.
 
+### Minimum retention for a tick receipt
+
+Keep the transaction identity, ordered decisions, blocker references and
+digest together. Preserve submission attribution and the commit binding
+when present. An auditor can inspect the recorded decisions and check the
+digest. Before relying on a decision for a specific commit, verify the
+binding against that commit. A receipt without that binding cannot establish
+the association by itself.
+
+Replaying the state change also needs the basis and patch. The receipt
+alone grants no access to input bytes and no authority to transport or
+admit a change. See [WAL retention](../topics/WAL.md#minimum-retention-for-wal-material)
+for recovery across restarts.
+
 ## Decision 5: Public ids are stable byte identities
 
 Core ids are 32-byte values. Instance-scoped keys combine a warp id with a local node or edge id. Canonical ordering treats ids as raw byte strings.

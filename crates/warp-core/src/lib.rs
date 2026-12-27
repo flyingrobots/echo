@@ -567,12 +567,13 @@ pub use trusted_runtime_host::{
     EchoBoundedReadObservationLookupV1, EchoBoundedReadObservationOutcomeKindV1,
     EchoOperationContextErrorV1, EvidenceCatalogPosture, GrantedAtomRead, GrantedAtomReadError,
     GrantedDiscoveryError, GrantedNodeDiscovery, GrantedNodePresence, HostSessionError,
-    HostSessionId, HostSessionState, LateGrantRefusal, RuntimeWalActivationGap, SlotReceiptEntry,
-    TrustedRuntimeApp, TrustedRuntimeHost, TrustedRuntimeHostError, TrustedRuntimeHostParts,
-    TrustedRuntimeHostRunReport, TrustedRuntimeWal, TrustedRuntimeWalConfig,
-    TrustedRuntimeWalError, TrustedRuntimeWalRecovery, TrustedRuntimeWalStoreKind, UnfinishedWork,
-    WitnessedCausalAnchorAdmission, DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1,
-    MAX_GRANTED_ATOM_READ_BYTES, MAX_LIVE_HOST_SESSIONS,
+    HostSessionId, HostSessionState, LateGrantRefusal, RuntimeWalActivationGap, SchedulerPass,
+    SlotReceiptEntry, TrustedRuntimeApp, TrustedRuntimeHost, TrustedRuntimeHostError,
+    TrustedRuntimeHostParts, TrustedRuntimeHostRunReport, TrustedRuntimeWal,
+    TrustedRuntimeWalConfig, TrustedRuntimeWalError, TrustedRuntimeWalRecovery,
+    TrustedRuntimeWalStoreKind, UnfinishedWork, WitnessedCausalAnchorAdmission,
+    DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1, MAX_GRANTED_ATOM_READ_BYTES,
+    MAX_LIVE_HOST_SESSIONS,
 };
 pub use tx::TxId;
 pub use warp_state::{WarpInstance, WarpState};

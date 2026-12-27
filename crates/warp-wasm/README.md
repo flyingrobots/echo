@@ -12,7 +12,7 @@ See the repository root `README.md` for the full overview.
 - Wraps `echo-wasm-abi` and `echo-registry-api` in `wasm-bindgen` bindings so
   Echo’s deterministic wire protocol can be used from JavaScript/TypeScript in
   web-based tools and playgrounds.
-- Exposes the current intent-shaped and optic-shaped surface (`ABI_VERSION` 12
+- Exposes the current intent-shaped and optic-shaped surface (`ABI_VERSION` 13
   in `echo-wasm-abi`). `observe_optic(...)` carries the product read shape and
   returns a bounded reading or typed obstruction, but the current engine does
   not verify its caller-supplied capability/law identifiers and obstructs
@@ -48,11 +48,11 @@ page holds no text authority, it proposes and Echo commits through `tick_once`):
 
 - `edit_open(text) -> handle` and `edit_close(handle)`.
 - `edit_read(handle, offset, limit) -> {ok: true, view: {basis, text, offset,
-  truncated, totalLen}} | {ok: false, refusal}`. `basis` is `{digest, worldlineTick}`, the observed head. The window ends on a character boundary.
+truncated, totalLen}} | {ok: false, refusal}`. `basis` is `{digest, worldlineTick}`, the observed head. The window ends on a character boundary.
 - `edit_propose(handle, basis, start, end, replacement) -> {ok: true,
-  committed: {receipt, basisBefore, basisAfter, start, end, inserted}} |
-  {ok: false, refusal: {kind, message}}`. `receipt` is `{posture, commitId,
-  stateRootBefore, stateRootAfter, worldlineTickAfter}`. The edit is the fixed
+committed: {receipt, basisBefore, basisAfter, start, end, inserted}} |
+{ok: false, refusal: {kind, message}}`. `receipt` is `{posture, commitId,
+stateRootBefore, stateRootAfter, worldlineTickAfter}`. The edit is the fixed
   anchored-atom compare-and-set Jim's native host commits (whole text is one
   atom), not the Ambyte provider path. A stale `basis` is refused (`kind: "stale_basis"`, see below); other kinds are `unknown_basis`,
   `bad_range`, `too_large`, `echo`. The text is unchanged on refusal.

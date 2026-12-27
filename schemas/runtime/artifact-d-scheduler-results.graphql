@@ -100,7 +100,7 @@ type SchedulerStatus {
     """
     runId: RunId
     """
-    Null before the runtime completes its first scheduler cycle.
+    Global tick at the end of the latest scheduler cycle. A cycle that records neither a commit nor an attempt leaves it where it was. A strand settlement moves the tick too, but this field shows that only after the next intent. Null until something is recorded.
     """
     latestCycleGlobalTick: GlobalTick
     """
@@ -108,7 +108,7 @@ type SchedulerStatus {
     """
     latestCommitGlobalTick: GlobalTick
     """
-    Null until the runtime first transitions into quiescence.
+    Global tick when the runtime last became quiescent. Null until something is recorded.
     """
     lastQuiescentGlobalTick: GlobalTick
     """

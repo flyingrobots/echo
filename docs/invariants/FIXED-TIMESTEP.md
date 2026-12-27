@@ -98,16 +98,16 @@ HostTime field may still be useful telemetry. The boundary is that
 HostTime is never consumed as deterministic history unless it first
 becomes an admitted canonical decision record.
 
-| Surface / field                                                        | Class       | Rationale                                                                  |
-| ---------------------------------------------------------------------- | ----------- | -------------------------------------------------------------------------- |
-| `WorldlineTick`                                                        | HistoryTime | Per-worldline logical append coordinate; explicitly not wall-clock time.   |
-| `GlobalTick`                                                           | HistoryTime | Runtime-cycle logical correlation coordinate; no wall-clock semantics.     |
-| `SchedulerStatus.latestCycleGlobalTick`                                | HistoryTime | Reports the latest runtime scheduler cycle coordinate.                     |
-| `SchedulerStatus.latestCommitGlobalTick`                               | HistoryTime | Reports the scheduler cycle coordinate that produced the latest commit.    |
-| `SchedulerStatus.lastQuiescentGlobalTick`                              | HistoryTime | Reports the scheduler cycle coordinate at quiescence.                      |
-| Hook, CI, and verification timing fields such as `elapsed_ms` or dates | HostTime    | Tooling telemetry and audit logs; outside the deterministic history plane. |
+| Surface / field                                                        | Class       | Rationale                                                                                 |
+| ---------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------- |
+| `WorldlineTick`                                                        | HistoryTime | Per-worldline logical append coordinate; explicitly not wall-clock time.                  |
+| `GlobalTick`                                                           | HistoryTime | Counts recorded cycles, settlement decisions and direct commits; no wall-clock semantics. |
+| `SchedulerStatus.latestCycleGlobalTick`                                | HistoryTime | Reports the tick after the latest cycle; an idle cycle leaves it unchanged.               |
+| `SchedulerStatus.latestCommitGlobalTick`                               | HistoryTime | Reports the scheduler cycle coordinate that produced the latest commit.                   |
+| `SchedulerStatus.lastQuiescentGlobalTick`                              | HistoryTime | Reports the tick when the runtime last became quiescent.                                  |
+| Hook, CI, and verification timing fields such as `elapsed_ms` or dates | HostTime    | Tooling telemetry and audit logs; outside the deterministic history plane.                |
 
-_Decided by the owner on 2026-12-23 and not implemented: `GlobalTick` will count only passes that recorded something ([flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206)), and it leaves Echo with WAL v2 ([flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831), [flyingrobots/echo#1835](https://github.com/flyingrobots/echo/issues/1835)). Until then the rows above describe the code. See [Scheduler time and causal time, section 13](../architecture/scheduler-and-causal-time.md#13-the-owners-decisions)._
+_Decided by the owner on 2026-12-23: `GlobalTick` counts only passes that recorded something ([flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206)), which is in force. A pass that records nothing leaves no trace in HistoryTime. The trusted host counts all of its passes for operators as `SchedulerPass`, which is neither HistoryTime nor HostTime: it is telemetry, and nothing that is hashed or stored reads it. The tick leaves Echo with WAL v2 ([flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831), [flyingrobots/echo#1835](https://github.com/flyingrobots/echo/issues/1835)). Until then the rows above hold. See [Scheduler time and causal time, section 13](../architecture/scheduler-and-causal-time.md#13-the-owners-decisions)._
 
 ## Timer and deadline doctrine
 

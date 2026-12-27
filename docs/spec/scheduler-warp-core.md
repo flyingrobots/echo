@@ -94,13 +94,19 @@ head-inbox lifecycle as other work. The runtime resolves the exact installed
 package and admission policy, but neither submission nor admission evaluates
 application semantics.
 
-_Decided by the owner on 2026-12-23 and not implemented: the global tick will not advance on a pass that records nothing ([flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206)), and with WAL v2 every round serves both categories, Actions first, with bounded work for each ([flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831)). That replaces the choice by parity below, which is what the code does until then. See [Scheduler time and causal time, section 13](../architecture/scheduler-and-causal-time.md#13-the-owners-decisions)._
+_Decided by the owner on 2026-12-23. In force: the global tick does not advance on a pass that records neither a commit nor an attempt ([flyingrobots/echo#1206](https://github.com/flyingrobots/echo/issues/1206)). Not implemented yet: with WAL v2 every round serves both categories, Actions first, with bounded work for each ([flyingrobots/echo#1831](https://github.com/flyingrobots/echo/issues/1831)). That replaces the choice by parity below, which is what the code does until then. See [Scheduler time and causal time, section 13](../architecture/scheduler-and-causal-time.md#13-the-owners-decisions)._
 
 The scheduler partitions executable and legacy/native ingress deterministically
 so the two evaluator categories never share one candidate batch. When both are
-pending, exact parent global-Tick parity alternates the selected category for
-every head on each scheduler pass; when only one is pending, it proceeds
-immediately. Inside either category, ingress order is canonical. Private bounded
+pending, exact parent global-Tick parity selects the category for every head.
+The global Tick advances once on each pass that records a commit or an attempt
+(and, outside a pass, once for each settlement decision and each direct commit),
+so the choice alternates over those passes, and a pass that records nothing does
+not change it. If the whole pass has recorded nothing and the Actions of a head were
+all void, that head takes a second turn with the other category in the same
+pass. Second turns end with the first one that records, so they add no record to
+a pass that has one. When only one category is pending, it proceeds immediately.
+Inside either category, ingress order is canonical. Private bounded
 evaluation yields either a complete prepared candidate or a typed no-mutation
 obstruction. The scheduler reserves successful candidate footprints, constructs
 one composite consequence, and emits one Tick receipt entry per Action.

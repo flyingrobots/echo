@@ -10,7 +10,7 @@
 //!
 //! # ABI Version
 //!
-//! The current ABI version is [`ABI_VERSION`] (12). All response types are
+//! The current ABI version is [`ABI_VERSION`] (13). All response types are
 //! CBOR-encoded using the canonical rules defined in `docs/spec/js-cbor-mapping.md`.
 //! Breaking changes to response shapes or error codes require a bump to the
 //! ABI version.
@@ -39,8 +39,9 @@ use serde::{
 /// Current ABI version for the kernel port contract.
 ///
 /// Increment when response types, error codes, or method signatures change
-/// in a backward-incompatible way.
-pub const ABI_VERSION: u32 = 12;
+/// in a backward-incompatible way, or when a field keeps its shape and means
+/// something else. Version 13 changed what a [`GlobalTick`] counts.
+pub const ABI_VERSION: u32 = 13;
 
 fn deserialize_opaque_id<'de, D>(deserializer: D) -> Result<[u8; 32], D::Error>
 where
@@ -177,7 +178,10 @@ logical_counter!(
 );
 
 logical_counter!(
-    /// Runtime-cycle correlation stamp. No wall-clock semantics.
+    /// Counts what the runtime recorded: each cycle with a commit or an attempt
+    /// moves it by one, and so do each decision of a strand settlement and each
+    /// commit made outside a cycle. A cycle that finds no work does not move
+    /// it. No wall-clock semantics.
     GlobalTick
 );
 
@@ -477,12 +481,14 @@ pub enum HeadDisposition {
 /// - `latest_commit_global_tick <= latest_cycle_global_tick` whenever both are
 ///   present.
 /// - `last_quiescent_global_tick` is monotonic for the lifetime of one
-///   initialized kernel. It records the most recent transition into
-///   quiescence and does not regress when work later becomes runnable again.
-/// - `latest_cycle_global_tick = None` means the kernel has not completed a
-///   runtime cycle yet. `last_run_completion = None` means no run has
-///   completed since initialization or the most recent accepted `Start` has
-///   not finished yet.
+///   initialized kernel. It names the latest recorded cycle at the most
+///   recent transition into quiescence, is `None` if there was none, and does
+///   not regress when work later becomes runnable again.
+/// - `latest_cycle_global_tick = None` means no runtime cycle has recorded a
+///   commit or an attempt yet, however many completed. Cycles that found no
+///   work do not show in this status. `last_run_completion = None` means no
+///   run has completed since initialization or the most recent accepted
+///   `Start` has not finished yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulerStatus {
     /// Current scheduler lifecycle state.
@@ -493,11 +499,14 @@ pub struct SchedulerStatus {
     pub work_state: WorkState,
     /// Current run generation token, if a run is active or recently completed.
     pub run_id: Option<RunId>,
-    /// Latest completed runtime cycle, even if no commit occurred.
+    /// Global tick at the end of the latest runtime cycle. A cycle that records
+    /// neither a commit nor an attempt leaves it where it was. A strand
+    /// settlement moves the tick too, but this field shows that only after
+    /// the next intent.
     pub latest_cycle_global_tick: Option<GlobalTick>,
     /// Latest runtime cycle that produced a commit.
     pub latest_commit_global_tick: Option<GlobalTick>,
-    /// Most recent cycle that transitioned the runtime into quiescence.
+    /// Global tick when the runtime last became quiescent.
     pub last_quiescent_global_tick: Option<GlobalTick>,
     /// Completion reason for the most recent run, if one has completed.
     pub last_run_completion: Option<RunCompletion>,
@@ -1413,7 +1422,8 @@ pub struct ResolvedObservationCoordinate {
     /// `None` indicates that the resolved coordinate is the empty `U0`
     /// frontier rather than a committed append.
     pub commit_global_tick: Option<GlobalTick>,
-    /// Observation freshness watermark after resolving this artifact.
+    /// Observation freshness watermark after resolving this artifact: the
+    /// global tick at that moment. Cycles that record nothing do not move it.
     pub observed_after_global_tick: Option<GlobalTick>,
     /// Canonical state root at the resolved coordinate.
     ///

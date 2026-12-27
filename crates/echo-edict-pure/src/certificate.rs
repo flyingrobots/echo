@@ -118,6 +118,9 @@ type SharedFields = std::sync::Arc<[(String, RuntimeType)]>;
 /// the certificate's entry at the same place.
 #[derive(Default)]
 pub struct Recorder {
+    /// Name comparisons made by this checker alone.
+    #[cfg(test)]
+    pub(crate) helper_comparisons: std::cell::Cell<usize>,
     types: Vec<Value>,
     interned: BTreeMap<Vec<u8>, u64>,
     /// Record field lists already interned, by allocation: a part shared by
@@ -418,11 +421,24 @@ impl Recorder {
         Some(body.rounds.iter().map(|(bound, _)| *bound).collect())
     }
 
-    /// The certified signature of helper `name` (check mode only).
+    /// The signature at the expected position in helper name order (check mode only).
     #[must_use]
-    pub fn certified_helper(&self, name: &str) -> Option<(Vec<&RuntimeType>, &RuntimeType)> {
+    pub fn certified_helper(
+        &self,
+        position: usize,
+        name: &str,
+    ) -> Option<(Vec<&RuntimeType>, &RuntimeType)> {
         let check = self.check.as_ref()?;
-        let (_, params, result) = check.helpers.iter().find(|(helper, ..)| helper == name)?;
+        let (helper, params, result) = check.helpers.get(position)?;
+        let matches_name = |actual: &str| {
+            #[cfg(test)]
+            self.helper_comparisons
+                .set(self.helper_comparisons.get() + 1);
+            actual == name
+        };
+        if !matches_name(helper) {
+            return None;
+        }
         let ty = |at: &u64| check.types.get(usize::try_from(*at).ok()?);
         Some((
             params.iter().map(ty).collect::<Option<Vec<_>>>()?,

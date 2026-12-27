@@ -8,7 +8,7 @@
 //! commits.
 
 use super::super::effect_outcome::{
-    EchoOperationEffectArmV1, EchoOperationEffectChargeV1, EchoOperationEffectResultV1,
+    EchoOperationEffectArmV1, EchoOperationEffectChargeV2, EchoOperationEffectResultV1,
 };
 use super::effects::{EffectSettlementV1, EvaluatedEffectV1, OperationAllowanceV1};
 use super::selection::SelectionDecisionV1;
@@ -100,7 +100,7 @@ pub(super) fn settle_effect(
                         footprint_digest: footprint_digest(&footprint),
                         observation_digest: super::super::effect_observation_digest_v1(&output),
                     },
-                    units,
+                    Some(units),
                     Some(patch),
                 ),
                 EffectSettlementV1::DeferredCapacity => return Ok(None),
@@ -108,7 +108,7 @@ pub(super) fn settle_effect(
                     EchoOperationEffectArmV1::RefusedOutsideKeys {
                         detail: action_record::truncated_detail(&uncovered.to_string()).to_owned(),
                     },
-                    units,
+                    Some(units),
                     None,
                 ),
                 EffectSettlementV1::BudgetExceeded => (
@@ -116,7 +116,7 @@ pub(super) fn settle_effect(
                         operations: patch.ops().len() as u64,
                         limit: operation_limit as u64,
                     },
-                    units,
+                    Some(units),
                     None,
                 ),
                 EffectSettlementV1::Failed => {
@@ -147,7 +147,7 @@ pub(super) fn settle_effect(
                 invocation_id,
                 admission,
                 arm,
-                charge: EchoOperationEffectChargeV1 { tariff, units },
+                charge: EchoOperationEffectChargeV2 { tariff, units },
                 coordinate: None,
             }),
             patch,

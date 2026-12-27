@@ -321,7 +321,7 @@ fn a_corrupted_effect_record_is_refused_by_recovery() {
     let corruptions: [fn(&mut crate::EchoOperationEffectResultV1); 4] = [
         // A host refusal the log attests cannot stand in for a commit.
         |result| result.arm = EchoOperationEffectArmV1::PackageChanged,
-        |result| result.charge.units += 1,
+        |result| result.charge.units = result.charge.units.map(|n| n + 1),
         |result| {
             if let EchoOperationEffectArmV1::Committed {
                 observation_digest, ..
@@ -473,7 +473,7 @@ fn a_refusal_rewritten_to_package_changed_is_refused() {
                 panic!("an effect outcome");
             };
             result.arm = EchoOperationEffectArmV1::PackageChanged;
-            result.charge.units = 0;
+            result.charge.units = Some(0);
         }
     }
     assert!(forged
@@ -514,7 +514,7 @@ fn an_abort_violator_rewritten_to_package_changed_is_refused() {
             } = &mut member.arm
             {
                 result.arm = EchoOperationEffectArmV1::PackageChanged;
-                result.charge.units = 0;
+                result.charge.units = Some(0);
             }
         }
     }
@@ -678,13 +678,13 @@ fn disk_record_digest(kind: u8, payload: &[u8]) -> Hash {
     hasher.finalize().into()
 }
 
-/// Where the committed effect's tag 11 record starts in `bytes`: its
-/// `EOACT004` outcome record whose tag is 11.
+/// Where the committed effect's tag 12 record starts in `bytes`: its
+/// `EOACT004` outcome record whose tag is 12.
 fn effect_record_at(bytes: &[u8]) -> usize {
     let found = bytes
         .windows(8)
         .enumerate()
-        .filter(|(at, window)| *window == b"EOACT004" && bytes.get(at + 72) == Some(&11))
+        .filter(|(at, window)| *window == b"EOACT004" && bytes.get(at + 72) == Some(&12))
         .map(|(at, _)| at)
         .collect::<Vec<_>>();
     assert_eq!(found.len(), 1, "one effect outcome record on disk");
@@ -770,7 +770,7 @@ fn an_on_disk_forged_effect_record_is_refused() {
     let path = segment(dir.path());
     let original = std::fs::read(&path).expect("the segment reads");
     let effect = effect_record_at(&original);
-    // `EOACT004`, submission, ingress, tag 11, invocation: then the policy.
+    // `EOACT004`, submission, ingress, tag 12, invocation: then the policy.
     let policy_byte = effect + 8 + 32 + 32 + 1 + 32;
     let (_, kind, payload) = disk_records(&original)
         .into_iter()

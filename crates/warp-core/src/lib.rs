@@ -299,7 +299,7 @@ pub use echo_operation::{
     EchoOperationBoundedReadCeilingsV1, EchoOperationBoundedReadHostPolicyV1,
     EchoOperationBoundedReadPreparationV1, EchoOperationBoundedReadProgramV1,
     EchoOperationBoundedReadResultV1, EchoOperationBudgetV1, EchoOperationCommitErrorV1,
-    EchoOperationCoverageEntryV1, EchoOperationEffectArmV1, EchoOperationEffectChargeV1,
+    EchoOperationCoverageEntryV1, EchoOperationEffectArmV1, EchoOperationEffectChargeV2,
     EchoOperationEffectDerivationKindV1, EchoOperationEffectDerivationRefusalV1,
     EchoOperationEffectEvaluationRefusalV1, EchoOperationEffectEvaluationStageV1,
     EchoOperationEffectFailedObservationV1, EchoOperationEffectHostPolicyV1,

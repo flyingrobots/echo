@@ -101,7 +101,7 @@ fn one_tick_follows_the_observation_and_recovers_the_same_outcome() {
     assert_eq!(outcome.charge().tariff(), TARIFF);
     assert_eq!(
         outcome.charge().units(),
-        expected_units,
+        Some(expected_units),
         "the receipt must charge all five frames"
     );
     assert!(

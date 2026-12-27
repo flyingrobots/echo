@@ -217,7 +217,7 @@ fn row_language_failure_is_terminal_and_publishes_nothing() {
                 staged_count: 3,
             }),
         }),
-        units: 9,
+        units: Some(9),
         output: vec![0xf1],
     };
     let batch = vec![
@@ -252,7 +252,7 @@ fn row_derivation_refusal_is_terminal_for_the_effect_alone() {
             kind: Kind::SchemaViolation,
             detail: "the staged target was deleted".to_owned(),
         }),
-        units: 11,
+        units: Some(11),
         output: Vec::new(),
     };
     let batch = vec![

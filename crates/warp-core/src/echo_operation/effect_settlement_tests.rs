@@ -123,7 +123,7 @@ fn faulted() -> EffectTickResultV1 {
             kind: Kind::FootprintMismatch,
             detail: "injected fault: derived operations differ from their write set".to_owned(),
         }),
-        units: 41,
+        units: Some(41),
         output: vec![0xa1],
     }
 }
@@ -209,7 +209,7 @@ fn atom_of(state: &WorldlineState, target: NodeKey) -> Option<Vec<u8>> {
 }
 
 /// C021 rule 8, faulted: E1's derivation reports `FootprintMismatch`, so
-/// the unit settles nothing. E1 is terminal `Violated` (tag 11 sub-tag 7),
+/// the unit settles nothing. E1 is terminal `Violated` (tag 12 sub-tag 7),
 /// E2 is a key deferral (tag 0 cause 4), E3 is pending with its completed
 /// output (tag 130), F1 and F2 would have committed (129/1), and no
 /// `RejectedFootprintConflict` is recorded for F1.
@@ -372,7 +372,7 @@ fn a_changed_package_refuses_only_its_effect() {
     let mut state = state_with(&[nodes.shared, nodes.fixed_only]);
     let changed = EffectTickResultV1::Refused {
         arm: EchoOperationEffectArmV1::PackageChanged,
-        units: 0,
+        units: Some(0),
         output: Vec::new(),
     };
     let batch = vec![
@@ -411,7 +411,7 @@ fn refused() -> EffectTickResultV1 {
                 staged_count: 0,
             }),
         }),
-        units: 7,
+        units: Some(7),
         output: Vec::new(),
     }
 }

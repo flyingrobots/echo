@@ -212,7 +212,7 @@ fn refused_charge_with(hex_text: &str, edges: u8, details: &[&str]) -> u64 {
     assert_eq!(outcome.charge().tariff(), TARIFF);
     assert_eq!(
         outcome.charge().units(),
-        expected,
+        Some(expected),
         "the receipt carries the frame's exact charge"
     );
     let Some(EchoOperationActionCoordinateV1::Commit(coordinate)) = outcome.coordinate() else {

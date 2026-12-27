@@ -2,13 +2,13 @@
 // © James Ross Ω FLYING•ROBOTS <https://github.com/flyingrobots>
 
 //! This module owns the `EOACT004` bytes of an effect Action's terminal arm
-//! (tag 11) and of an evaluated effect held pending by an abort (tag 130),
+//! (tag 12) and of an evaluated effect held pending by an abort (tag 130),
 //! for flyingrobots/echo#1258.
 //!
-//! Tag 11 body: the invocation `H32`, the admission evidence (the policy
+//! Tag 12 body: the invocation `H32`, the admission evidence (the policy
 //! `H32`, the maximum budget as three `u64` (steps, read bytes, write
 //! bytes) and the admission `H32`, laid out as in FE), a sub-tag, the sub-tag's fields, then
-//! the charge (`tariff` as a string, `units` as `u64`: the `ambyte-tariff/3`
+//! the charge (`tariff` as a string, 0 and exact `u64` units or 1 alone for overflow of the `ambyte-tariff/3`
 //! charge, flyingrobots/echo#1263). Sub-tags: 1 committed (patch digest, footprint
 //! digest); 2 refused outside the keys (detail); 3 evaluation refused
 //! (stage `u8`, detail, then a presence byte: 0, or 1 followed by the kept
@@ -18,13 +18,13 @@
 //! violated (kind `u8`, detail); 8 refused stale (the claimed evaluation
 //! basis identity `H32`). Sub-tag 1 appears only under a Commit
 //! coordinate, sub-tag 7 only in an abort record. Tag 130 body: the
-//! invocation `H32`, the admission evidence as in tag 11, and the completed
+//! invocation `H32`, the admission evidence as in tag 12, and the completed
 //! evaluation's output bytes.
 
 use super::super::effect_outcome::EchoOperationEffectAdmissionV1;
 use super::super::effect_outcome::{
     derivation_kind_code, derivation_kind_of_code, EchoOperationEffectArmV1 as Arm,
-    EchoOperationEffectChargeV1, EchoOperationEffectDerivationRefusalV1,
+    EchoOperationEffectChargeV2, EchoOperationEffectDerivationRefusalV1,
     EchoOperationEffectEvaluationRefusalV1, EchoOperationEffectEvaluationStageV1,
     EchoOperationEffectFailedObservationV1, EchoOperationEffectResultV1,
 };
@@ -53,7 +53,7 @@ fn read_admission(reader: &mut Reader<'_>) -> Result<EchoOperationEffectAdmissio
 }
 
 /// The terminal effect tag.
-pub(crate) const EFFECT_TAG: u8 = 11;
+pub(crate) const EFFECT_TAG: u8 = 12;
 /// The pending tag of an evaluated effect under an abort.
 pub(crate) const ABORTED_EFFECT_TAG: u8 = 130;
 
@@ -86,7 +86,7 @@ fn check_observation(refusal: &EchoOperationEffectEvaluationRefusalV1) -> Result
     }
 }
 
-/// Writes tag 11 and its body, without a coordinate.
+/// Writes tag 12 and its body, without a coordinate.
 pub(crate) fn push_effect_arm(
     out: &mut Vec<u8>,
     result: &EchoOperationEffectResultV1,
@@ -155,11 +155,17 @@ pub(crate) fn push_effect_arm(
         }
     }
     push_string_u64(out, &result.charge.tariff);
-    out.extend_from_slice(&result.charge.units.to_le_bytes());
+    if let Some(units) = result.charge.units {
+        out.push(0);
+        out.extend_from_slice(&units.to_le_bytes());
+    } else {
+        check_overflow(&result.arm)?;
+        out.push(1);
+    }
     Ok(())
 }
 
-/// Reads a tag 11 body at `site`, without a coordinate.
+/// Reads a tag 12 body at `site`, without a coordinate.
 pub(super) fn read_effect_arm(
     site: Site,
     reader: &mut Reader<'_>,
@@ -184,7 +190,7 @@ pub(super) fn check_effect_site(arm: &Arm, site: Site) -> Result<(), RecordError
     }
 }
 
-/// Reads a tag 11 body, without a coordinate or a site check.
+/// Reads a tag 12 body, without a coordinate or a site check.
 pub(super) fn read_effect_body(
     reader: &mut Reader<'_>,
 ) -> Result<EchoOperationEffectResultV1, RecordError> {
@@ -249,12 +255,19 @@ pub(super) fn read_effect_body(
         _ => return Err(RecordError("unknown effect sub-tag")),
     };
     let tariff = reader.bounded_string_u64()?;
-    let units = reader.u64()?;
+    let units = match reader.u8()? {
+        0 => Some(reader.u64()?),
+        1 => {
+            check_overflow(&arm)?;
+            None
+        }
+        _ => return Err(RecordError("unknown effect charge tag")),
+    };
     Ok(EchoOperationEffectResultV1 {
         invocation_id,
         admission,
         arm,
-        charge: EchoOperationEffectChargeV1 { tariff, units },
+        charge: EchoOperationEffectChargeV2 { tariff, units },
         coordinate: None,
     })
 }
@@ -281,6 +294,16 @@ pub(super) fn read_aborted_effect(
         read_admission(reader)?,
         reader.bytes_u64()?.to_vec(),
     ))
+}
+
+// A sequence may overflow while accumulating a refused stage's charge.
+fn check_overflow(arm: &Arm) -> Result<(), RecordError> {
+    match arm {
+        Arm::EvaluationRefused(_) | Arm::DerivationRefused(_) | Arm::Violated(_) => Ok(()),
+        _ => Err(RecordError(
+            "overflow requires a refused evaluation or derivation",
+        )),
+    }
 }
 
 #[cfg(test)]

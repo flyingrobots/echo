@@ -13,7 +13,7 @@ pub(super) enum Purpose {
     Observation,
     Effect,
 }
-fn refuse(reason: &str, units: u64, output: Vec<u8>) -> EffectTickResultV1 {
+fn refuse(reason: &str, units: Option<u64>, output: Vec<u8>) -> EffectTickResultV1 {
     EffectTickResultV1::Refused {
         arm: evaluation_refusal_arm(
             EchoOperationEffectEvaluationStageV1::Completion,
@@ -44,7 +44,11 @@ impl Evaluation<'_> {
                 return Ok(EffectTickResultV1::package_changed());
             };
             let Ok(keys) = profile.declaration().select(&input) else {
-                return Ok(refuse("invalid stage input", candidate.units, Vec::new()));
+                return Ok(refuse(
+                    "invalid stage input",
+                    Some(candidate.units),
+                    Vec::new(),
+                ));
             };
             self.basis.application_basis = effect_input_basis(&input);
             let purpose = if index < 3 {
@@ -69,25 +73,25 @@ impl Evaluation<'_> {
                     output,
                 } => {
                     let Some(total) = candidate.units.checked_add(units) else {
-                        return Ok(refuse("tariff overflow", u64::MAX, completed(output)));
+                        return Ok(refuse("tariff overflow", None, completed(output)));
                     };
                     candidate.units = total;
                     if keys.check_coverage(&footprint).is_err() {
                         return Ok(refuse(
                             "stage exceeded its declaration",
-                            total,
+                            Some(total),
                             completed(output),
                         ));
                     }
                     if !candidate.append(patch, footprint) {
-                        return Ok(refuse("overlapping writes", total, completed(output)));
+                        return Ok(refuse("overlapping writes", Some(total), completed(output)));
                     }
                     input = output;
                 }
                 EffectTickResultV1::Refused { arm, units, output } => {
                     return Ok(EffectTickResultV1::Refused {
                         arm,
-                        units: units.saturating_add(candidate.units),
+                        units: units.and_then(|n| n.checked_add(candidate.units)),
                         output: completed(output),
                     })
                 }
@@ -131,7 +135,7 @@ impl Candidate {
             self.ops,
         );
         if count != patch.ops().len() {
-            return refuse("duplicate operations", self.units, output);
+            return refuse("duplicate operations", Some(self.units), output);
         }
         EffectTickResultV1::Derived {
             patch,

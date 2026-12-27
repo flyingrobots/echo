@@ -19,23 +19,23 @@ use super::{
 /// An effect's charge in tariff units (the cost standard of 2026-11-29:
 /// `C_Echo = C_specified`): the frame's `ambyte-tariff/3` charge
 /// (flyingrobots/echo#1263). An overflowed charge refuses the effect as over
-/// budget with the saturated reading `u64::MAX`.
+/// budget and carries no numeric units.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EchoOperationEffectChargeV1 {
+pub struct EchoOperationEffectChargeV2 {
     pub(crate) tariff: String,
-    pub(crate) units: u64,
+    pub(crate) units: Option<u64>,
 }
 
-impl EchoOperationEffectChargeV1 {
+impl EchoOperationEffectChargeV2 {
     /// The tariff the units are counted in.
     #[must_use]
     pub fn tariff(&self) -> &str {
         &self.tariff
     }
 
-    /// The charge in units of the tariff.
+    /// Exact tariff units, or `None` when the charge overflowed.
     #[must_use]
-    pub const fn units(&self) -> u64 {
+    pub const fn units(&self) -> Option<u64> {
         self.units
     }
 }
@@ -352,7 +352,7 @@ pub struct EchoOperationEffectResultV1 {
     pub(crate) invocation_id: Hash,
     pub(crate) admission: EchoOperationEffectAdmissionV1,
     pub(crate) arm: EchoOperationEffectArmV1,
-    pub(crate) charge: EchoOperationEffectChargeV1,
+    pub(crate) charge: EchoOperationEffectChargeV2,
     pub(crate) coordinate: Option<EchoOperationActionCoordinateV1>,
 }
 
@@ -377,7 +377,7 @@ impl EchoOperationEffectResultV1 {
 
     /// The charge.
     #[must_use]
-    pub const fn charge(&self) -> &EchoOperationEffectChargeV1 {
+    pub const fn charge(&self) -> &EchoOperationEffectChargeV2 {
         &self.charge
     }
 

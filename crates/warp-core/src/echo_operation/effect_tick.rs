@@ -59,7 +59,7 @@ pub(crate) enum EffectTickResultV1 {
     /// refusal, a violation, or a changed package.
     Refused {
         arm: EchoOperationEffectArmV1,
-        units: u64,
+        units: Option<u64>,
         output: Vec<u8>,
     },
 }
@@ -82,7 +82,7 @@ impl EffectTickResultV1 {
     pub(crate) const fn package_changed() -> Self {
         Self::Refused {
             arm: EchoOperationEffectArmV1::PackageChanged,
-            units: 0,
+            units: Some(0),
             output: Vec::new(),
         }
     }
@@ -94,7 +94,7 @@ impl EffectTickResultV1 {
             arm: EchoOperationEffectArmV1::RefusedStale {
                 evaluation_basis_id,
             },
-            units: 0,
+            units: Some(0),
             output: Vec::new(),
         }
     }
@@ -183,8 +183,7 @@ const fn injected_oversized_patch(_invocation: Hash) -> bool {
 /// A receipt's units are the frame's `ambyte-tariff/3` charge of the
 /// authored evaluation (derivation is host work, not an authored event).
 /// A charge that overflowed `u64` is above every ceiling: this refusal
-/// refuses the effect as over budget, with the saturated reading `u64::MAX`
-/// as its units, never a smaller made-up charge.
+/// records overflow without inventing a numeric charge.
 #[cfg(feature = "trusted_runtime")]
 pub(crate) fn overflowed_tariff_refusal(
     observation: EchoOperationEffectFailedObservationV1,
@@ -192,7 +191,7 @@ pub(crate) fn overflowed_tariff_refusal(
     evaluation_refused(
         EchoOperationEffectEvaluationStageV1::Evaluation,
         &crate::edict_effects::EffectFrameError::BudgetExceeded,
-        u64::MAX,
+        None,
         Some(observation),
     )
 }
@@ -218,7 +217,7 @@ fn kept_observation(
 fn evaluation_refused(
     stage: EchoOperationEffectEvaluationStageV1,
     error: &impl core::fmt::Debug,
-    units: u64,
+    units: Option<u64>,
     observation: Option<EchoOperationEffectFailedObservationV1>,
 ) -> EffectTickResultV1 {
     EffectTickResultV1::Refused {
@@ -277,7 +276,7 @@ pub(crate) fn evaluate_tick_effect_v1(
     if let Some(arm) = injected_effect_arm(admitted.invocation_id.as_hash()) {
         return Ok(EffectTickResultV1::Refused {
             arm,
-            units: 0,
+            units: Some(0),
             output: Vec::new(),
         });
     }
@@ -351,7 +350,7 @@ impl Evaluation<'_> {
         .and_then(|frame| frame.with_footprint_law(program.footprint_law().clone()));
         let mut frame = match frame {
             Ok(frame) => frame,
-            Err(error) => return Ok(evaluation_refused(Stage::Setup, &error, 0, None)),
+            Err(error) => return Ok(evaluation_refused(Stage::Setup, &error, Some(0), None)),
         };
         let evaluated = if injected_host_allocation_failure(admitted.invocation_id.as_hash()) {
             Err(crate::edict_effects::EffectFrameError::Read(
@@ -369,7 +368,7 @@ impl Evaluation<'_> {
             let observation = kept_observation(&frame, frame.failed_staging());
             return Ok(match frame.tariff_charge() {
                 Some(units) => {
-                    evaluation_refused(Stage::Evaluation, &error, units, Some(observation))
+                    evaluation_refused(Stage::Evaluation, &error, Some(units), Some(observation))
                 }
                 None => overflowed_tariff_refusal(observation),
             });
@@ -386,7 +385,7 @@ impl Evaluation<'_> {
             return Ok(evaluation_refused(
                 Stage::Evaluation,
                 &"observation stages must be read-only",
-                units,
+                Some(units),
                 Some(kept_observation(&frame, frame.buffered_mutations())),
             ));
         }
@@ -399,7 +398,14 @@ impl Evaluation<'_> {
             Err(crate::edict_effects::EffectCompletionError::ReadImage(
                 crate::edict_effects::EffectReadImageError::HostAllocationFailed,
             )) => return Err(host_fault()),
-            Err(error) => return Ok(evaluation_refused(Stage::Completion, &error, units, None)),
+            Err(error) => {
+                return Ok(evaluation_refused(
+                    Stage::Completion,
+                    &error,
+                    Some(units),
+                    None,
+                ))
+            }
         };
         let output = completed.output().to_vec();
         let invocation = admitted.invocation_id.as_hash();
@@ -423,7 +429,7 @@ impl Evaluation<'_> {
                 } else {
                     EchoOperationEffectArmV1::DerivationRefused(refusal)
                 },
-                units,
+                units: Some(units),
                 output: output.clone(),
             }
         };

@@ -23,7 +23,7 @@
 
 use super::super::action_record::{self, FixedEvidenceV1, PendingArmV1};
 use super::super::admitted_evaluator::OutcomeClass;
-use super::super::effect_outcome::EchoOperationEffectChargeV1;
+use super::super::effect_outcome::EchoOperationEffectChargeV2;
 use super::*;
 
 /// Whether the unit aborts: it holds a bounded read (decided from the
@@ -143,7 +143,7 @@ fn effect_under_abort(effect: EchoOperationEffectPreparationV1) -> EchoOperation
                 invocation_id,
                 admission,
                 arm,
-                charge: EchoOperationEffectChargeV1 { tariff, units },
+                charge: EchoOperationEffectChargeV2 { tariff, units },
                 coordinate: None,
             }))
         }

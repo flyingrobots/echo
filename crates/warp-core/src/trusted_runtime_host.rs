@@ -28,6 +28,7 @@ mod observation_cache;
 mod observed_context;
 mod retained_strands;
 mod slot_tick;
+pub use slot_tick::SlotReceiptEntry;
 mod unfinished_work;
 
 pub use granted_read::{

@@ -322,6 +322,31 @@ pub fn required_support(requests: &[SlotRequest]) -> BTreeSet<SupportKey> {
 }
 
 impl SlotRequest {
+    // Reads have no write effect. The caller selects a snapshot or a private
+    // overlay and probes children only when removing a present slot.
+    fn checked_effect(
+        &self,
+        current: Option<&[u8]>,
+        has_children: impl FnOnce() -> bool,
+    ) -> Result<Option<SlotEffect>, Refusal> {
+        let refuse = |failure| (failure, SlotSubject::Place(self.place().clone()));
+        let effect = match (self, current) {
+            (Self::Get(_), _) => return Ok(None),
+            (Self::Add(..), Some(_)) => return Err(refuse(SlotFailure::AlreadyPresent)),
+            (Self::Add(..), None) => SlotEffect::Inserted,
+            (Self::Replace(..) | Self::Remove(_), None) => {
+                return Err(refuse(SlotFailure::NotFound))
+            }
+            (Self::Replace(_, value), Some(old)) if value == old => SlotEffect::Unchanged,
+            (Self::Replace(..), Some(_)) => SlotEffect::Replaced,
+            (Self::Remove(_), Some(_)) if has_children() => {
+                return Err(refuse(SlotFailure::NotEmpty))
+            }
+            (Self::Remove(_), Some(_)) => SlotEffect::Removed,
+        };
+        Ok(Some(effect))
+    }
+
     /// The place the request names.
     #[must_use]
     pub const fn place(&self) -> &SlotPlace {
@@ -710,31 +735,20 @@ impl<S: SlotState> SlotStore<S> {
             if owner_missing.is_some() {
                 return refuse(SlotFailure::OwnerMissing);
             }
-            let present = self.current(&overlay, place);
-            let present = present.as_ref();
-            let (effect, buffered) = match (request, present) {
-                (SlotRequest::Add(..), Some(_)) => return refuse(SlotFailure::AlreadyPresent),
-                (SlotRequest::Add(_, value), None) => (SlotEffect::Inserted, Some(value.clone())),
-                (SlotRequest::Replace(..) | SlotRequest::Remove(_), None) => {
-                    return refuse(SlotFailure::NotFound)
+            let current = self.current(&overlay, place);
+            if let Some(effect) =
+                request.checked_effect(current.as_deref(), || self.has_children(&overlay, place))?
+            {
+                effects.push((place.clone(), effect));
+                if effect != SlotEffect::Unchanged {
+                    let buffered = match request {
+                        SlotRequest::Add(_, value) | SlotRequest::Replace(_, value) => {
+                            Some(copy_payload(value))
+                        }
+                        SlotRequest::Remove(_) | SlotRequest::Get(_) => None,
+                    };
+                    overlay.insert(place.clone(), buffered);
                 }
-                (SlotRequest::Replace(_, value), Some(old)) if value == old => {
-                    (SlotEffect::Unchanged, Some(value.clone()))
-                }
-                (SlotRequest::Replace(_, value), Some(_)) => {
-                    (SlotEffect::Replaced, Some(value.clone()))
-                }
-                (SlotRequest::Remove(_), Some(_)) if self.has_children(&overlay, place) => {
-                    return refuse(SlotFailure::NotEmpty)
-                }
-                (SlotRequest::Remove(_) | SlotRequest::Get(_), Some(_)) => {
-                    (SlotEffect::Removed, None)
-                }
-                (SlotRequest::Get(_), None) => (SlotEffect::Unchanged, None),
-            };
-            effects.push((place.clone(), effect));
-            if effect != SlotEffect::Unchanged {
-                overlay.insert(place.clone(), buffered);
             }
         }
         Ok((reads, effects, overlay))
@@ -819,4 +833,15 @@ impl SlotStore<MemoryState> {
 
 fn count<T>(items: impl Iterator<Item = T>) -> u64 {
     u64::try_from(items.count()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static BUFFERED_BYTES: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+}
+
+fn copy_payload(value: &[u8]) -> Vec<u8> {
+    #[cfg(test)]
+    BUFFERED_BYTES.set(BUFFERED_BYTES.get().saturating_add(value.len()));
+    value.to_vec()
 }

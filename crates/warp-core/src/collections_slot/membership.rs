@@ -106,16 +106,20 @@ impl<S: SlotState> SlotStore<S> {
             }
         }
         self.check_support(candidate)?;
+        // A missing owner obstructs both reads and writes. Choose its
+        // canonical place independently of authored request order.
+        if let Some(owner) = candidate
+            .requests
+            .iter()
+            .filter_map(|request| request.place().collection.owner())
+            .filter(|owner| self.state.value(owner).is_none())
+            .min_by_key(|owner| (collection_key(&owner.collection), &owner.key))
+        {
+            return Err((SlotFailure::Unavailable, SlotSubject::Place(owner.clone())).into());
+        }
         let mut reads = Vec::new();
         for request in &candidate.requests {
             let place = request.place();
-            if let Some(owner) = place.collection.owner() {
-                if self.state.value(owner).is_none() {
-                    return Err(
-                        (SlotFailure::Unavailable, SlotSubject::Place(owner.clone())).into(),
-                    );
-                }
-            }
             if !capacities.contains_key(&place.collection) {
                 return Err((SlotFailure::Unavailable, SlotSubject::Place(place.clone())).into());
             }
@@ -128,15 +132,17 @@ impl<S: SlotState> SlotStore<S> {
                 ));
             }
         }
-        let mut effects = Vec::new();
+        let mut effects = Vec::with_capacity(mutations.len());
         let mut removed = BTreeSet::new();
         let mut counts = BTreeMap::new();
-        // A singleton execution shares slot domain rules but always begins
-        // with an empty overlay. No preceding mutation can satisfy a check.
         for request in mutations {
             let place = request.place();
-            let (_, writes, _) = self.execute(std::slice::from_ref(request))?;
-            effects.extend(writes);
+            let current = self.state.value(place);
+            if let Some(effect) = request.checked_effect(current.as_deref(), || {
+                !self.state.children(place).is_empty()
+            })? {
+                effects.push((place.clone(), effect));
+            }
             if matches!(request, SlotRequest::Replace(..)) {
                 continue;
             }

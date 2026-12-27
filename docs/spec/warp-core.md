@@ -65,10 +65,16 @@ binds authority, namespace and root independently of the proposal. The
 collection path and storage key identify a place. Payload bytes never supply
 keys or owned edges.
 
-Reads retain authored order and see the original payload. Each canonical
-place permits one mutation. A same-value replacement still appears in the
-plan as `Unchanged`. Every owner must already exist. Removing an owner with
-children at the basis fails even when the proposal removes all its children.
+Reads retain authored order and see the original payload. After support
+validation, multiple missing owners yield one unavailable result naming
+the least owner by canonical collection path, field and key. The validator
+checks each mutation against the snapshot and records its effect without
+copying the proposed payload into a write buffer.
+
+Each canonical place permits one mutation. A same-value replacement still
+appears in the plan as `Unchanged`. Every owner must already exist.
+Removing an owner with children at the basis fails even when the proposal
+removes all its children.
 Adding a child while removing its owner also fails. Support checks detect
 a racing owner removal or child insertion.
 

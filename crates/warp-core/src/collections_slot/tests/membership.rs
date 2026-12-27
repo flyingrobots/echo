@@ -240,3 +240,47 @@ fn a_payload_cannot_represent_an_owner_as_childless() {
     );
     assert_eq!(store.state().value(&line("a", "x")), Some(value("hello")));
 }
+
+#[test]
+fn missing_owner_subject_is_independent_of_request_order() {
+    let store = SlotStore::new();
+    for first in [Add(line("a", "x"), value("one")), Get(line("a", "x"))] {
+        let second = Add(line("b", "y"), value("two"));
+        for requests in [vec![first.clone(), second.clone()], vec![second, first]] {
+            assert_eq!(
+                validate(&store, requests, 1),
+                Err(MembershipError::Slot(
+                    SlotFailure::Unavailable,
+                    SlotSubject::Place(doc("a")),
+                ))
+            );
+        }
+    }
+}
+
+#[test]
+fn large_membership_mutations_only_plan_effects() {
+    const PAYLOAD_SIZE: usize = 64 * 1024;
+    let store = seeded();
+    let snapshot = store.snapshot();
+    let add = Add(doc("b"), vec![1; PAYLOAD_SIZE]);
+    let replace = Replace(doc("a"), vec![2; PAYLOAD_SIZE]);
+    // Calibrate the overlay copy counter against normal slot preparation.
+    let candidate = honest(&store, vec![add.clone(), replace.clone()], 8);
+    BUFFERED_BYTES.set(0);
+    let (outcome, _) = store.prepare(&candidate);
+    receipt(&outcome);
+    assert_eq!(BUFFERED_BYTES.replace(0), 2 * PAYLOAD_SIZE);
+
+    assert_eq!(
+        validate(&store, vec![add, replace], 2).unwrap(),
+        vec![
+            (doc("a"), SlotEffect::Replaced),
+            (doc("b"), SlotEffect::Inserted),
+        ]
+    );
+    assert_eq!(BUFFERED_BYTES.get(), 0);
+    assert_eq!(store.snapshot(), snapshot);
+    assert_eq!(store.state().value(&doc("a")), Some(value("doc")));
+    assert_eq!(store.state().value(&doc("b")), None);
+}

@@ -316,6 +316,51 @@ flowchart TD
 The diagram shows the loop in the procedure below; it omits the ordinary
 review and CI gates every pull request also passes.
 
+## Publication claim and activation blocker
+
+The [claim protocol](../../scripts/publication-claim/lib.rs) exercises
+[RFC section 8.1](../architecture/promotion-waiting-room-rfc.md#81-exclusive-publication-claim)
+in an isolated bare Git repository. It has no live publisher. Keep activation
+blocked until a protected integration service owns the clock, tracks all
+publication PRs, verifies settlement and makes the claim mandatory at the
+actual merge for every publisher, including maintainers. See also
+[flyingrobots/echo#1660](https://github.com/flyingrobots/echo/issues/1660).
+
+### Maintainer procedure for the gated protocol
+
+1. Take the repository claim with `acquire` before selecting work. Choose
+   `Urgent` for direct publication or `Batch` for queue work. Both compete
+   for the same claim. Keep the returned attempt for this transaction.
+2. Use `select` to freeze the candidate. After checks, the protected service
+   must call `publish` with the live attempt and independently checked identity.
+   A different candidate, changed target, competing open PR or expired
+   attempt blocks the transition.
+3. Verify the resulting target, queue ancestry and output baseline before
+   `settle`. Before publication, use `abandon` only after closing outstanding
+   publication PRs and confirming the target stayed unchanged.
+4. After a crash, reconcile the target and open PRs with the claim. If they
+   disagree, stop. After expiry, `recover` issues a fresh attempt in the
+   existing phase. A published attempt resumes at settlement and cannot
+   publish a second time.
+
+### Reproduce the claim races
+
+Run in a private scratch environment with Git and Rust 1.96. The tests use
+disposable bare repositories under `TMPDIR`.
+
+```sh
+rustc --edition=2021 --test scripts/publication-claim/lib.rs -o "$TMPDIR/claim-tests"
+"$TMPDIR/claim-tests" --nocapture
+```
+
+The claim ref stores the phase, attempt, deadline, original target, selected
+candidate, route and prior claim identity. Each transition compares the claim,
+target and open-PR inventory together using a Git ref transaction. Only the
+test fixtures initialize these refs. The target and inventory are synthetic.
+The tests cover competing writers and executor loss between transitions.
+They cannot establish GitHub enforcement, server crash atomicity, current
+PR inventory or an independently verified settlement.
+
 ## Automatic routing
 
 Pull requests are routed by the files they change, so a contributor does not

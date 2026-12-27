@@ -15,9 +15,8 @@ export function discover(
   );
   for (const [path, oid] of paths) {
     if (
-      path.includes("/fixtures/") &&
       !copies.has(path) &&
-      /^(crates|tests|xtask)\//.test(path)
+      (path.includes("/fixtures/") || path.endsWith(".hex"))
     ) {
       members.push({
         kind: "gap",

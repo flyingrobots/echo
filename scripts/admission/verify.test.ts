@@ -169,3 +169,16 @@ test("each Git package retains the locked source and revision", () => {
     ],
   );
 });
+
+test("captured hex witnesses outside fixture directories surface once", () => {
+  for (const path of [
+    "crates/warp-core/src/collections_slot/traversal/candidate.hex",
+    "lawpacks/example/witness/operation.hex",
+    "tests/host/fixtures/reading.hex",
+  ]) {
+    assert.deepEqual(
+      discover(new Map([[path, identity]]), () => "", []),
+      [{ kind: "gap", source: path, identity: "git:" + identity }],
+    );
+  }
+});

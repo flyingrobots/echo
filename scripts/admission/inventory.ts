@@ -24,7 +24,7 @@ export const inventory: Input[] = [
     source: "audited Git tree except inventory",
     path: ".",
     identity:
-      "54c9e544f83a785ff36235bcdf72090d7dfd4d0f39deab23bd2d61e35bc1ffb5",
+      "81652649d13ee93d055e628454df1ca20f750e6e6b8880f05366d0475dc8a595",
   },
   {
     kind: "snapshot",

@@ -9916,9 +9916,16 @@ fn acquire_writer_epoch_lock(
 /// be written, and not be recovered after a torn write.
 fn ensure_log_is_one_file_system(log: &LogDirectory) -> Result<(), WalStoreError> {
     for directory in [WAL_SEGMENTS_DIR, WAL_REMOVED_DIR, WAL_LEASE_SCRATCH_DIR] {
-        // An entry that cannot be looked at is refused where it is used, and
-        // not here: a log without a tail does not need `removed`.
-        if matches!(log.is_one_file_system_with(Path::new(directory)), Ok(false)) {
+        let path = Path::new(directory);
+        let failed = |error| {
+            WalStoreError::Io(format!(
+                "cannot establish the mount of WAL directory `{directory}`: {error}"
+            ))
+        };
+        if log.entry_kind(path).map_err(failed)?.is_none() {
+            continue;
+        }
+        if !log.is_one_file_system_with(path).map_err(failed)? {
             return Err(WalStoreError::Io(format!(
                 "`{directory}` in the WAL directory is a mount of its own; a writer renames files between it and the rest, so the whole WAL directory has to be on one mount"
             )));
@@ -10005,6 +10012,16 @@ mod writer_lease_tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn indeterminate_mount_preflight_preserves_the_log() {
+        let root = scratch_root();
+        let log = LogDirectory::open(&root).expect("open").expect("present");
+        std::os::unix::fs::symlink(WAL_REMOVED_DIR, root.join(WAL_REMOVED_DIR)).expect("loop");
+        assert!(ensure_log_is_one_file_system(&log).is_err());
+        fs::remove_dir_all(root).expect("fixture");
+    }
+
     #[test]
     fn a_mounted_legacy_rewrite_is_never_emptied() {
         let root = scratch_root();
@@ -10013,12 +10030,52 @@ mod writer_lease_tests {
         log.create_new_directory(path).expect("legacy scratch");
         let file = path.join(WAL_REMOVED_DIR);
         fs::write(root.join(&file), b"segment").expect("removed segment");
-        let result = inspect_scratch_directory(&log, path, true, |_, _| Ok(false), || ());
+        let result = inspect_scratch_directory(
+            &log,
+            path,
+            true,
+            |_, _| LogDirectory::classify_mount(Ok(1), Ok(2)),
+            || (),
+        );
         assert!(result
             .expect_err("mount")
             .to_string()
             .contains("separate mount"));
         assert_eq!(log.read(&file).expect("preserved"), b"segment");
+        for kind in [
+            std::io::ErrorKind::InvalidFilename,
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::Other,
+        ] {
+            let result = inspect_scratch_directory(
+                &log,
+                path,
+                true,
+                |_, _| LogDirectory::classify_mount(Ok(1), Err(kind.into())),
+                || (),
+            );
+            assert_eq!(
+                log.read(&file)
+                    .expect("indeterminate mount must preserve removed"),
+                b"segment"
+            );
+            assert!(result.is_err(), "{kind:?}");
+        }
+        for info in ["pos:\t0\n", "mnt_id:\tunknown\n"] {
+            let result = inspect_scratch_directory(
+                &log,
+                path,
+                true,
+                |_, _| LogDirectory::classify_mount(LogDirectory::parse_mount_id(info), Ok(1)),
+                || (),
+            );
+            assert!(result.is_err());
+            assert_eq!(log.read(&file).expect("preserved"), b"segment");
+        }
+        assert_eq!(
+            LogDirectory::parse_mount_id("pos:\t0\nmnt_id:\t42\nino:\t7\n").expect("mount"),
+            42
+        );
         earlier_scratch(&log, true).expect("same mount");
         assert!(!log.exists(path).expect("cleaned"));
         fs::remove_dir_all(root).expect("fixture");

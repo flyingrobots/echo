@@ -113,7 +113,13 @@ fn a_stalled_metadata_write_cannot_overwrite_a_third_holders_scratch() {
 /// the third.
 #[test]
 fn a_stalled_recovery_does_not_change_the_scratch_file_of_a_later_one() {
-    let root = temp_wal_dir("stalled");
+    for restore in [None, Some(4), Some(5)] {
+        resume_during_third_recovery(restore);
+    }
+}
+
+fn resume_during_third_recovery(restore: Option<usize>) {
+    let root = temp_wal_dir(&format!("stalled-{restore:?}"));
     unfinished(&root, FIRST);
     let (stalled, first_stalled) = mpsc::channel();
     let (go_on, first_goes_on) = mpsc::channel::<()>();
@@ -135,20 +141,51 @@ fn a_stalled_recovery_does_not_change_the_scratch_file_of_a_later_one() {
         must_ok(first_stalled.recv());
         move_lock_away(&root);
         save_beside(&root, FIRST, true);
+        let saved = must_ok(recover_filesystem_store(&root)).transactions;
+        assert_eq!(saved.len(), 2);
         let mut first = Some(first);
         let third = must_ok(FilesystemWriterLease::acquire(&root));
+        // Step four writes the prepared segment. Step five has checked the
+        // lease, so the third recovery can finish its rename even if the
+        // original lock returns at that point.
+        let mut step = 0;
         let report = third.recover_writable_with_steps_for_test(&mut |lease_checked| {
-            if lease_checked {
+            step += 1;
+            if step == restore.unwrap_or(5) {
+                assert_eq!(lease_checked, step == 5);
                 if let Some(first) = first.take() {
+                    let scratch = root
+                        .join("writer-scratch")
+                        .join("segment-00000000000000000001.ecwal");
+                    let prepared = must_ok(fs::read(&scratch));
+                    if restore.is_some() {
+                        put_lock_back(&root);
+                    }
                     must_ok(go_on.send(()));
-                    assert!(must_ok(first.join()).is_err());
+                    assert!(matches!(
+                        must_ok(first.join()),
+                        Err(WalRecoveryError::Store(
+                            WalStoreError::WriterEpochLeaseUnavailable
+                        ))
+                    ));
+                    assert_eq!(must_ok(fs::read(scratch)), prepared);
                 }
             }
         });
         assert!(first.is_none());
-        assert_eq!(must_ok(report).transactions.len(), 2);
+        if restore == Some(4) {
+            assert!(matches!(
+                report,
+                Err(WalRecoveryError::Store(
+                    WalStoreError::WriterEpochLeaseUnavailable
+                ))
+            ));
+        } else {
+            assert_eq!(must_ok(report).transactions, saved);
+        }
+        drop(third);
+        assert_eq!(must_ok(recover_filesystem_store(&root)).transactions, saved);
     });
-    assert_eq!(saves(&root), 2);
 }
 
 /// The first recovery has a scratch file of its own, and its lock file is back

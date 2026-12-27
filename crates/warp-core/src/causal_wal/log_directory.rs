@@ -79,24 +79,44 @@ impl LogDirectory {
         }))
     }
 
-    /// Whether a file can be renamed between this directory and `directory` in
-    /// it. That is not so if `directory` is a mount of its own. Changes
-    /// nothing.
+    /// Compare the identities of open directories. A probe failure never
+    /// grants permission to remove entries.
     pub(super) fn is_one_file_system_with(&self, directory: &Path) -> io::Result<bool> {
-        let Some(found) = if_present(self.dir.metadata(directory))? else {
-            return Ok(true);
-        };
-        if found.dev() != self.dir.dir_metadata()?.dev() {
-            return Ok(false);
-        }
-        // Two mounts of one file system have one device number. Linux tells
-        // them apart in a rename, before it looks for the entry. No entry has
-        // a name of this length, so there is nothing to rename.
-        let no_entry = "x".repeat(300);
-        let renamed = self
-            .dir
-            .rename(&no_entry, &self.dir, directory.join(&no_entry));
-        Ok(!renamed.is_err_and(|error| error.kind() == io::ErrorKind::CrossesDevices))
+        let child = self.open_directory(directory)?;
+        Self::classify_mount(self.mount_id(), child.mount_id())
+    }
+
+    pub(super) fn classify_mount(
+        root: io::Result<u64>,
+        child: io::Result<u64>,
+    ) -> io::Result<bool> {
+        Ok(root? == child?)
+    }
+
+    // Linux bind mounts share a device number. The kernel reports the mount
+    // of each open descriptor separately, even for two views of one inode.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn mount_id(&self) -> io::Result<u64> {
+        use std::os::fd::AsRawFd;
+
+        let fd = self.dir.as_raw_fd();
+        let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}"))?;
+        Self::parse_mount_id(&info)
+    }
+
+    #[cfg(any(test, target_os = "linux", target_os = "android"))]
+    pub(super) fn parse_mount_id(info: &str) -> io::Result<u64> {
+        info.lines()
+            .find_map(|line| line.strip_prefix("mnt_id:"))
+            .and_then(|value| value.trim().parse().ok())
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "missing or invalid mount ID")
+            })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn mount_id(&self) -> io::Result<u64> {
+        Ok(self.dir.dir_metadata()?.dev())
     }
 
     pub(super) fn length(&self, path: &Path) -> io::Result<u64> {

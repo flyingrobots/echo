@@ -499,16 +499,44 @@ inspection on 2026-12-26 found the following effective branch rules.
 | `main` | 9174777 | Off | Absent |
 | `promotion-queue` | 28783412 | Off | Absent |
 
-To repeat the inspection, run `gh api repos/flyingrobots/echo/rules/branches/main`
-and repeat with `promotion-queue` in place of `main`. Inspect
-`parameters.strict_required_status_checks_policy`
-on the `required_status_checks` rule and look for a `merge_queue` rule. At revision `60bc1f2e3`, no workflow
-under `.github/workflows` subscribes to `merge_group`.
+Echo is public and owned by a GitHub user. [GitHub merge queues](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/merging-a-pull-request-with-a-merge-queue)
+require organization ownership. A workflow trigger cannot enable that service.
 
-Suppose checks pass on a candidate built from base B and head H. If a
-concurrent merge advances B while H stays fixed, these rules do not require
-a fresh result for the new combination. If H changes, even a fresh check on
-the new head alone cannot prove which integrated tree will land.
+### Reproduce the read-only preflight
+
+Run from the repository root with Rust 1.96 and authenticated GitHub CLI.
+The diagnostic uses GET requests for ownership and effective rules. It
+never submits a merge or changes a branch.
+
+```sh
+dir=$(mktemp -d)
+rustc --edition=2021 --test scripts/candidate-preflight/main.rs -o "$dir/tests"
+"$dir/tests"
+rustc --edition=2021 scripts/candidate-preflight/main.rs -o "$dir/preflight"
+"$dir/preflight"
+```
+
+Exit 1 means the diagnostic could not establish ownership or required check
+configuration for at least one target. Exit 2 means the evidence was readable
+and activation remains blocked. Neither outcome permits publication. Even a
+future queue rule would require a separate demonstration on the protected
+service.
+
+### Why strict checks and a head pin fall short
+
+[Strict checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
+require the head branch to be up to date. The [merge API](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
+can reject a replacement head through `sha`. It has no expected base or
+checked tree parameter. [Required check selection](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#conflicts-between-head-commit-and-test-merge-commit)
+can fall back to head checks when the test merge has no status. A passing
+context alone therefore cannot establish which tree was checked.
+
+The regression models a history B → I → H. With H pinned, a divergent
+base requires an update. If the base instead moves from B to I, H still
+contains it. The modeled tree stays equal, but strictness and the head pin
+alone do not invalidate the old base authorization. This is a predicate
+test. It does not demonstrate a permitted fast-forward on either live
+branch or a GitHub merge of a different tree.
 
 Before activation, demonstrate on **each** target that the protected merge
 accepts the checked candidate or its proven identical tree. Repeat with a

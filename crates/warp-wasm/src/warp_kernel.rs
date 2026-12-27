@@ -9,6 +9,8 @@
 
 use std::fmt;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod file_import;
 mod suffix;
 
 use echo_wasm_abi::kernel_port::{
@@ -962,8 +964,12 @@ impl WarpKernel {
     }
 }
 
-impl KernelPort for WarpKernel {
-    fn dispatch_intent(&mut self, intent_bytes: &[u8]) -> Result<DispatchResponse, AbiError> {
+impl WarpKernel {
+    fn dispatch_with_occurrence(
+        &mut self,
+        intent_bytes: &[u8],
+        occurrence: Option<warp_core::IngressOccurrence>,
+    ) -> Result<DispatchResponse, AbiError> {
         let (op_id, _vars) = unpack_intent_v1(intent_bytes).map_err(|e| AbiError {
             code: error_codes::INVALID_INTENT,
             message: format!(
@@ -992,11 +998,18 @@ impl KernelPort for WarpKernel {
         let worldline_id = import.as_ref().map_or(self.default_worldline, |request| {
             Self::to_core_worldline_id(&request.target_worldline_id)
         });
-        let envelope = IngressEnvelope::local_intent(
-            IngressTarget::DefaultWriter { worldline_id },
-            make_intent_kind("echo.intent/eint-v1"),
-            intent_bytes.to_vec(),
-        );
+        let target = IngressTarget::DefaultWriter { worldline_id };
+        let kind = make_intent_kind("echo.intent/eint-v1");
+        let envelope = match occurrence {
+            Some(read) => IngressEnvelope::occurred_intent(
+                target,
+                kind,
+                intent_bytes.to_vec(),
+                Vec::new(),
+                read,
+            ),
+            None => IngressEnvelope::local_intent(target, kind, intent_bytes.to_vec()),
+        };
         if let Some(request) = import {
             if let Some(prior) = self.retained_import(&request, &envelope)? {
                 return Ok(prior);
@@ -1040,6 +1053,12 @@ impl KernelPort for WarpKernel {
                 message: e.to_string(),
             }),
         }
+    }
+}
+
+impl KernelPort for WarpKernel {
+    fn dispatch_intent(&mut self, intent_bytes: &[u8]) -> Result<DispatchResponse, AbiError> {
+        self.dispatch_with_occurrence(intent_bytes, None)
     }
 
     fn current_optic_coordinate(
@@ -1175,6 +1194,8 @@ impl TrustedKernelControlPort for WarpKernel {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
+    #[cfg(not(target_arch = "wasm32"))]
+    mod file_import;
     mod import_history;
 
     use super::*;

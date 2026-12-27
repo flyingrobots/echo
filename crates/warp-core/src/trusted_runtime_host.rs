@@ -1580,6 +1580,18 @@ impl TrustedRuntimeHost {
         {
             self.echo_operation_bounded_read_grant = None;
         }
+        // An aborted unit can leave an edit ticketed at the same parent.
+        // Withdraw its ticket so the next Tick admits the pending submission
+        // under the new policy. C009 reads retain their admitted grant.
+        if self.echo_operation_action_admission_policy != Some(policy) {
+            self.admitted_echo_operation_actions.retain(|id, admitted| {
+                if admitted.is_edict_effect() {
+                    self.runtime.withdraw_pending_ticketed_ingress(id);
+                    return false;
+                }
+                true
+            });
+        }
         self.echo_operation_action_admission_policy = Some(policy);
         // A wait holds only under the policy Step A passed under.
         self.echo_operation_actions_awaiting_bounded_read_grant
@@ -1603,10 +1615,7 @@ impl TrustedRuntimeHost {
             return Err(EchoBoundedReadAdmissionPairMismatchV1);
         }
         self.echo_operation_bounded_read_grant = Some(grant);
-        self.echo_operation_action_admission_policy = Some(policy);
-        self.echo_operation_actions_awaiting_bounded_read_grant
-            .clear();
-        self.requeue_obstructed_echo_operation_actions_v1();
+        self.install_echo_operation_action_admission_policy_v1(policy);
         Ok(())
     }
 
@@ -1857,6 +1866,49 @@ impl TrustedRuntimeHost {
     ) -> Result<AdmittedEchoOperationInvocation, EchoOperationInvocationAdmissionError> {
         self.effect_package_route()
             .admit_invocation(policy, canonical_invocation_bytes)
+    }
+
+    /// Rechecks a host-admitted Edict effect and runs one scheduler Tick.
+    ///
+    /// Returns `None` before ingress if the admission belongs to another host,
+    /// is not an edit, or no longer matches the installed policy, operation
+    /// and exact parent. No replacement head is disclosed.
+    ///
+    /// A submission ID acknowledges dispatch. Check
+    /// [`Self::echo_operation_action_outcome_v1`] for a committed effect.
+    /// The Tick may also service other pending work.
+    ///
+    /// # Errors
+    ///
+    /// Returns encoding, submission or Tick errors. After submission a Tick
+    /// error may leave a durable intent pending.
+    pub fn dispatch_admitted_effect_v1(
+        &mut self,
+        admitted: AdmittedEchoOperationInvocation,
+    ) -> Result<Option<Hash>, TrustedRuntimeHostError> {
+        let Some(policy) = self.echo_operation_action_admission_policy else {
+            return Ok(None);
+        };
+        if !admitted.is_edict_effect()
+            || !admitted.is_owned_by(&self.echo_operation_evaluation_authority)
+        {
+            return Ok(None);
+        }
+        let bytes = admitted.invocation().to_canonical_bytes()?;
+        let Ok(current) = self.admit_echo_operation_invocation(&policy, &bytes) else {
+            return Ok(None);
+        };
+        if current.admission_id() != admitted.admission_id() {
+            return Ok(None);
+        }
+        let key = current.evaluation_basis().writer_head();
+        let envelope = crate::echo_operation::echo_operation_action_envelope_v1(
+            crate::IngressTarget::ExactHead { key },
+            bytes,
+        )?;
+        let submission = self.app().submit_intent_with_runtime_wal_ack(envelope)?;
+        self.tick_once()?;
+        Ok(Some(submission.submission_id))
     }
 
     /// Transitional host-only seam for evaluating one admitted operation

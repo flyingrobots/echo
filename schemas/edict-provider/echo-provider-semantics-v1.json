@@ -741,6 +741,18 @@
       "schemaRole": "schema.echo-provider-artifacts"
     },
     {
+      "role": "collections-slot.package",
+      "kind": "auxiliary",
+      "domain": "ambyte.collections.artifact/v1",
+      "schemaRole": "schema.echo-provider-artifacts"
+    },
+    {
+      "role": "collections-slot.requirement",
+      "kind": "auxiliary",
+      "domain": "echo.collections-slot-requirement/v1",
+      "schemaRole": "schema.echo-provider-artifacts"
+    },
+    {
       "role": "core.echo-provider",
       "kind": "core",
       "domain": "edict.core.module/v1",
@@ -858,6 +870,18 @@
     }
   ],
   "schemaBindings": [
+    {
+      "domain": "ambyte.collections.artifact/v1",
+      "schemaRole": "schema.echo-provider-artifacts",
+      "format": "selfContainedCddlV1",
+      "rootRule": "echo-slot-candidate"
+    },
+    {
+      "domain": "echo.collections-slot-requirement/v1",
+      "schemaRole": "schema.echo-provider-artifacts",
+      "format": "selfContainedCddlV1",
+      "rootRule": "echo-slot-requirement"
+    },
     {
       "domain": "echo.dpo-lawpack.adapter.echo-dpo@1",
       "schemaRole": "schema.echo-provider-artifacts",

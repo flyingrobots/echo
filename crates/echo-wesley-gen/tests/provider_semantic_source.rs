@@ -551,6 +551,16 @@ fn checked_echo_provider_semantic_source_validates() {
                 "edict.authority-facts/v1",
             ),
             (
+                "collections-slot.package",
+                InvocationInputKind::Auxiliary,
+                "ambyte.collections.artifact/v1",
+            ),
+            (
+                "collections-slot.requirement",
+                InvocationInputKind::Auxiliary,
+                "echo.collections-slot-requirement/v1",
+            ),
+            (
                 "core.echo-provider",
                 InvocationInputKind::Core,
                 "edict.core.module/v1",
@@ -624,6 +634,11 @@ fn checked_echo_provider_semantic_source_validates() {
             .map(|binding| (binding.domain.as_str(), binding.root_rule.as_str()))
             .collect::<Vec<_>>(),
         vec![
+            ("ambyte.collections.artifact/v1", "echo-slot-candidate"),
+            (
+                "echo.collections-slot-requirement/v1",
+                "echo-slot-requirement",
+            ),
             (
                 "echo.dpo-lawpack.adapter.echo-dpo@1",
                 "echo-provider-lawpack-target-adapter",
@@ -2010,7 +2025,7 @@ fn invocation_inputs_and_outputs_require_declared_schema_roles_and_domains() {
             source["invocationInputs"]
                 .as_array_mut()
                 .expect("invocation inputs")
-                .remove(3);
+                .retain(|input| input["role"] != "core.echo-provider");
         },
         (
             ProviderSemanticSourceErrorKind::InvocationInputClosureMismatch,
@@ -2020,7 +2035,13 @@ fn invocation_inputs_and_outputs_require_declared_schema_roles_and_domains() {
     );
     assert_failure_tuple(
         |source| {
-            source["invocationInputs"][3]["domain"] = Value::String("edict.wrong/v1".to_owned());
+            let core = source["invocationInputs"]
+                .as_array_mut()
+                .expect("inputs")
+                .iter_mut()
+                .find(|input| input["role"] == "core.echo-provider")
+                .expect("core input");
+            core["domain"] = Value::String("edict.wrong/v1".to_owned());
         },
         (
             ProviderSemanticSourceErrorKind::InputDomainMismatch,
@@ -2085,8 +2106,9 @@ fn invocation_inputs_and_outputs_require_declared_schema_roles_and_domains() {
 }
 
 #[test]
-fn current_semantic_source_refuses_the_historical_six_auxiliary_input_inventory() {
-    parse_provider_semantic_source_v1(SOURCE).expect("current seven-input control validates");
+fn current_semantic_source_refuses_a_missing_source_closure_input_and_binding() {
+    parse_provider_semantic_source_v1(SOURCE)
+        .expect("current nine-auxiliary-input control validates");
     assert_failure_tuple(
         |source| {
             let inputs = source["invocationInputs"]

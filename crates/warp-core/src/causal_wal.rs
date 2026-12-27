@@ -509,6 +509,8 @@ pub enum WalRecordKind {
     /// commit (`ActionAttemptRecorded`, ruling C016 N1): the only frame of its
     /// `SchedulerTick` transaction.
     ActionAttemptRecorded,
+    /// One scheduler-owned slot decision and its bound candidate.
+    SlotOutcomeRecorded,
     /// Echo recorded a static admission refusal (`EOACT004` tag 10, ruling
     /// C016 N2 rule 8): the only frame of its `SubmissionIntake`
     /// transaction.
@@ -554,6 +556,7 @@ impl WalRecordKind {
             Self::ExternalActionSettlementRecorded => "ExternalActionSettlementRecorded",
             Self::ExecutableOperationContextRetained => "ExecutableOperationContextRetained",
             Self::ActionAttemptRecorded => "ActionAttemptRecorded",
+            Self::SlotOutcomeRecorded => "SlotOutcomeRecorded",
             Self::ActionAdmissionRefusalRecorded => "ActionAdmissionRefusalRecorded",
         }
     }
@@ -573,6 +576,7 @@ impl WalRecordKind {
             | Self::ReceiptCorrelationRecorded
             | Self::ExecutableOperationActionOutcomeRecorded
             | Self::ActionAttemptRecorded
+            | Self::SlotOutcomeRecorded
             | Self::ReadingEnvelopeRetained
             | Self::RetainedMaterialRefRecorded
             | Self::MaterializationIntentRecorded
@@ -650,6 +654,7 @@ impl WalRecordKind {
             Self::ExecutableOperationContextRetained => 32,
             Self::ActionAttemptRecorded => 33,
             Self::ActionAdmissionRefusalRecorded => 34,
+            Self::SlotOutcomeRecorded => 35,
         }
     }
 
@@ -689,6 +694,7 @@ impl WalRecordKind {
             32 => Ok(Self::ExecutableOperationContextRetained),
             33 => Ok(Self::ActionAttemptRecorded),
             34 => Ok(Self::ActionAdmissionRefusalRecorded),
+            35 => Ok(Self::SlotOutcomeRecorded),
             _ => Err(WalDecodeError::UnknownEnumCode {
                 enum_name: "WalRecordKind",
                 code,
@@ -824,6 +830,8 @@ pub enum AffectedFrontierKind {
     ExternalActionIndex,
     /// Recorded no-commit settlement units (ruling C016 N1).
     ActionAttemptIndex,
+    /// Ordered slot decisions, including refusals.
+    SlotOutcomes,
 }
 
 impl AffectedFrontierKind {
@@ -843,6 +851,7 @@ impl AffectedFrontierKind {
             Self::ExecutableOperationReceiptIndex => 10,
             Self::ExternalActionIndex => 11,
             Self::ActionAttemptIndex => 12,
+            Self::SlotOutcomes => 13,
         }
     }
 
@@ -11852,6 +11861,7 @@ fn frontier_kind_allowed_for_transaction(
                 | AffectedFrontierKind::ReceiptIndex
                 | AffectedFrontierKind::ReadingIndex
                 | AffectedFrontierKind::ActionAttemptIndex
+                | AffectedFrontierKind::SlotOutcomes
         ),
         WalTransactionKind::RuntimePosture => {
             matches!(frontier_kind, AffectedFrontierKind::RuntimeControl)

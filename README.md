@@ -219,6 +219,11 @@ mutation seams that register native handlers, keep the joint
 `native_rule_bootstrap` and `trusted_runtime` gate on the item itself
 (`scripts/check-trusted-runtime-gate.sh`).
 
+Under `trusted_runtime`, a WAL-backed host can stage a collections slot
+candidate with `stage_slot_candidate`. The next `tick_once` records its
+decision. Read the encoded outcome with `slot_result` using the candidate
+digest. See [slot recovery](docs/topics/WAL.md#slot-decisions).
+
 The following sequence is the existing Wesley bootstrap fixture:
 
 ```mermaid

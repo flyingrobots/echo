@@ -24,8 +24,9 @@
 //!    authored request order. A read whose owner is missing is `unavailable`
 //!    on the owner place, never `absent` (ruling W1).
 //!
-//! Binding decoded artifacts and driving admission through the tick and WAL
-//! is echo#1449. This module holds the semantics over a committed-state port
+//! [`binding::SlotBinding`] binds decoded artifacts. Under `trusted_runtime`,
+//! the host stages the graph changes and publishes them after WAL commit.
+//! The kernel operates over a committed-state port
 //! ([`SlotState`]): [`MemoryState`] is the reference, and [`graph::GraphState`]
 //! keeps the state in an Echo graph (echo#1677).
 
@@ -333,7 +334,7 @@ impl SlotRequest {
 
 impl SupportKey {
     /// The collection whose authority observing this fact needs.
-    fn authority_subject(&self) -> &SlotCollection {
+    pub(crate) fn authority_subject(&self) -> &SlotCollection {
         match self {
             Self::Slot(place) | Self::Owner(place) | Self::Children(place) => &place.collection,
             Self::Range(collection) => collection,
@@ -516,20 +517,33 @@ impl<S: SlotState> SlotStore<S> {
 
     /// Admit or refuse `candidate`, recording the outcome in history.
     pub fn admit(&mut self, candidate: &SlotCandidate) -> SlotOutcome {
-        let outcome = match self.judge(candidate) {
-            Ok((reads, effects, overlay)) => {
-                SlotOutcome::Admitted(self.apply(candidate, reads, effects, overlay))
-            }
-            Err((failure, subject)) => SlotOutcome::Refused(SlotRefusal {
-                candidate: candidate.id,
-                basis: candidate.basis,
-                current_snapshot: self.state.snapshot(),
-                failure,
-                subject,
-            }),
-        };
+        let (outcome, commit) = self.prepare(candidate);
+        if let Some(commit) = commit {
+            self.state.commit(&commit);
+        }
         self.history.push(outcome.clone());
         outcome
+    }
+
+    #[cfg(feature = "trusted_runtime")]
+    pub(crate) fn publish(&mut self, commit: &SlotCommit) {
+        self.state.commit(commit);
+    }
+
+    pub(crate) fn prepare(&self, candidate: &SlotCandidate) -> (SlotOutcome, Option<SlotCommit>) {
+        match self.judge(candidate) {
+            Ok((reads, effects, overlay)) => self.plan(candidate, reads, effects, overlay),
+            Err((failure, subject)) => (
+                SlotOutcome::Refused(SlotRefusal {
+                    candidate: candidate.id,
+                    basis: candidate.basis,
+                    current_snapshot: self.state.snapshot(),
+                    failure,
+                    subject,
+                }),
+                None,
+            ),
+        }
     }
 
     /// Every check, in precedence order, without changing committed state.
@@ -712,15 +726,17 @@ impl<S: SlotState> SlotStore<S> {
         Ok((reads, effects, overlay))
     }
 
-    /// Apply a judged candidate's buffer and bump every fact it changed.
-    fn apply(
-        &mut self,
+    /// Plan a judged candidate's buffer and bump every fact it changed.
+    fn plan(
+        &self,
         candidate: &SlotCandidate,
         reads: Vec<(SlotPlace, SlotObservation)>,
         effects: Vec<(SlotPlace, SlotEffect)>,
         overlay: Overlay,
-    ) -> SlotReceipt {
-        if !overlay.is_empty() {
+    ) -> (SlotOutcome, Option<SlotCommit>) {
+        let planned = if overlay.is_empty() {
+            None
+        } else {
             // `judge` refused a change at `u64::MAX`, so this cannot wrap.
             let snapshot = self.state.snapshot().saturating_add(1);
             let mut commit = SlotCommit {
@@ -742,15 +758,20 @@ impl<S: SlotState> SlotStore<S> {
                     }
                 }
             }
-            self.state.commit(&commit);
-        }
-        SlotReceipt {
-            candidate: candidate.id,
-            basis: candidate.basis,
-            snapshot: self.state.snapshot(),
-            reads,
-            effects,
-        }
+            Some(commit)
+        };
+        (
+            SlotOutcome::Admitted(SlotReceipt {
+                candidate: candidate.id,
+                basis: candidate.basis,
+                snapshot: planned
+                    .as_ref()
+                    .map_or_else(|| self.state.snapshot(), |c| c.snapshot),
+                reads,
+                effects,
+            }),
+            planned,
+        )
     }
 }
 

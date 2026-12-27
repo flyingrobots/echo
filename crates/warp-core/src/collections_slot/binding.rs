@@ -72,7 +72,7 @@ pub enum SlotBindingError {
 pub struct SlotBinding {
     namespace: ResourceRef,
     root: RootOccurrence,
-    authority: BTreeSet<SlotCollection>,
+    pub(super) authority: BTreeSet<SlotCollection>,
 }
 
 fn encode(value: &Value) -> Result<Vec<u8>, SlotBindingError> {

@@ -68,7 +68,7 @@ const VERIFIER_ROLE: &str = "verifier.echo-dpo";
 const VERIFIER_REPORT_DOMAIN: &str = "echo.verifier-report/v1";
 const VERIFIER_REPORT_ROLE: &str = "verifier-report.echo-dpo";
 const PACKAGE_OBSERVATION_MARKER: &str = "ECHO_EDICT_PACKAGE_OBSERVATION=";
-const EXPECTED_SCHEMA_BINDING_COUNT: usize = 34;
+const EXPECTED_SCHEMA_BINDING_COUNT: usize = 36;
 
 const MANIFEST_BYTES: &[u8] =
     include_bytes!("../../../schemas/edict-provider/package/v1/provider-manifest.echo.json");
@@ -2361,3 +2361,6 @@ fn find_field_mut<'a>(
         _ => None,
     }
 }
+
+#[path = "package_contract/slot.rs"]
+mod slot;

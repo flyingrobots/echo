@@ -122,19 +122,18 @@ semantic/settings/contract inputs already bound by Wesley and every generated
 output, preventing a circular generator identity. This is source/dependency-lock
 identity, not an executable-build or supply-chain attestation.
 
-`provider_package` purely assembles the 22 generated files and two explicit
-provider components into one 24-member, non-self-referential package closure,
+`provider_package` purely assembles the 25 generated files, collections offer and two
+provider components into one 28-member, non-self-referential package closure,
 then derives the separate `edict.provider-manifest/v1` JSON file. The Echo-owned
 package root is a domain-framed canonical-CBOR value over the exact manifest
-routes, 32 schema bindings (ten current invocation domains, the
-generated artifact profile, 14 generated-resource domains, and seven generic
-executable-operation closure domains), and raw SHA-256 of every non-manifest
-member.
+routes, 36 schema bindings and raw SHA-256 of every non-manifest member.
+The [slot consumer](../../schemas/edict-provider/package/README.md) uses two
+auxiliary inputs, a candidate and its derived requirement.
 Canonical-CBOR artifact routes retain their Edict domain-framed identities;
 CDDL, Wesley evidence JSON, components, and every physical member retain raw
 exact-byte identities. Digest admission requires exact deterministic manifest
 JSON, one shared semantic-source/generator reference proven against the packaged
-Wesley provenance and review, the exact sorted 25-file inventory, and an
+Wesley provenance and review, the exact sorted 29-file inventory, and an
 external caller pin. The resulting proof authenticates package occurrence only.
 Ambyte schema-registry construction and component contract preflight remain
 separate required crossings before guest execution. `provider_package` can then
@@ -161,19 +160,19 @@ observations, and the separate generated bounded-read path remain subsequent
 Echo crossings.
 
 `echo-edict-provider-package` is the explicit publication boundary for that
-distribution. Before any filesystem action it proves that the package's 22
+distribution. Before any filesystem action it proves that the package's 25
 `generated/` members are the current checked provider corpus introduced by #652,
-then writes the two
+then writes the offer, two
 checked components and derived manifest through the same no-follow,
 unexpected-entry-refusing filesystem boundary used by the artifact corpus. The
-checked 25-file result lives under `schemas/edict-provider/package/v1/`.
+checked 29-file result lives under `schemas/edict-provider/package/v1/`.
 `--check` reports sorted missing, changed, or unexpected package members and
 never repairs or creates them. The shared boundary validates a strictly sorted,
 unique expected inventory before resolving the root, caps that inventory at 256
 files and 64 MiB, caps an actual scan at 1,024 entries, and never opens or reads
 an unexpected regular file.
 
-`echo-edict-provider-assets` maintains the exact 39-file package-local carrier
+`echo-edict-provider-assets` maintains the package-local carrier
 tree under `assets/v1/`. The physical carrier names are packaging locations,
 not replacement source identities: generator provenance continues to name the
 original repository-relative authored paths. Read-only mode requires every
@@ -200,13 +199,11 @@ verifier resource trees to the ordinary package-carrier operation. Without
 `--write` it synchronizes both. `--check-package-list` composes with the same
 invocation, so no accepted flag is silently skipped.
 
-The isolated `tests/edict-provider-host-v1` gate pins Ambyte revision
-`2269d81f257f7794b44270cf3f7ca330966a0784` and consumes the exact checked
-package. It constructs the native 32-binding schema registry, validates all 19
-canonical package members under their owning roots, binds every lawpack and
-target-profile resource field to exact packaged bytes, prepares both frozen-WIT
-components, and validates both request kinds without invoking guest code. That
-is pre-execution package readiness, not Echo installation or runtime authority.
+The isolated [Edict host gate](../../tests/edict-provider-host-v1/Cargo.toml)
+pins Ambyte revision `d5f0243864837a69e7ceadd79ad6a1de9e418aec` and consumes the
+exact checked package. It constructs the 36-binding registry, validates the
+canonical artifacts, and prepares both frozen-WIT components. The public
+slot witness invokes both components before submitting the candidate to Echo.
 
 The dedicated `echo-edict-provider-artifacts` binary is the explicit filesystem
 boundary. The caller-supplied `--out` path is resolved once under ambient
@@ -260,7 +257,7 @@ cargo +1.96.0 run --locked -p echo-wesley-gen \
 Run this only inside the same guarded worker, with a new destination in its
 guarded data root. It uses the current contract pack and semantic declaration,
 checks the complete package before writing, and defaults to the checked component
-carriers. The one current manifest has 32 schema bindings, including distinct
+carriers. The one current manifest has 36 schema bindings, including distinct
 raw-source and source-closure artifact domains. There are no publication-version
 flags or a legacy 31-binding admission path.
 
@@ -321,6 +318,13 @@ cargo +1.96.0 run --locked -p echo-wesley-gen \
 ## Notes
 
 - Supports ENUM and OBJECT kinds from Wesley IR.
+- Enum tags start at zero and follow the value order in the Wesley IR.
+  Append new values to keep existing tags stable. Reordering values changes
+  their wire meaning. The default Echo codec writes a little-endian `u32`.
+  With `--minicbor`, the same tags encode as CBOR unsigned integers. Only
+  that mode needs the `minicbor` crate with its `derive` feature. See the
+  [checkpoint fixture](tests/fixtures/checkpoint.graphql) and
+  [consumer](tests/fixtures/checkpoint_consumer.rs).
 - Preserves per-operation directive metadata as `OpDef::directives_json`; Echo
   admission tooling owns any interpretation of `wes_footprint`.
 - Emits footprint certificate constants for operations with `@wes_footprint`;

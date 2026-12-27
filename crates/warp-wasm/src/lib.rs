@@ -618,6 +618,12 @@ fn bytes_to_uint8array(bytes: &[u8]) -> Uint8Array {
 #[cfg(feature = "engine")]
 mod warp_kernel;
 
+#[cfg(all(feature = "engine", not(target_arch = "wasm32")))]
+pub use warp_kernel::{
+    file_import::{FileImportAdapter, FileImportProposal},
+    KernelInitError, WarpKernel,
+};
+
 #[cfg(feature = "engine")]
 fn build_kernel_head<F>(make_kernel: F) -> Result<(warp_kernel::WarpKernel, HeadInfo), AbiError>
 where

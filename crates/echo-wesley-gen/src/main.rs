@@ -268,12 +268,6 @@ fn generate_rust(ir: &WesleyIR, args: &Args) -> Result<String> {
         use echo_wasm_abi::codec::{Decode as _, Encode as _};
     });
 
-    if args.minicbor {
-        tokens.extend(quote! {
-            use minicbor::{Encode, Decode};
-        });
-    }
-
     // Metadata constants
     let schema_sha = ir.schema_sha256.as_deref().unwrap_or("");
     let codec_id = DEFAULT_CODEC_ID;
@@ -296,30 +290,30 @@ fn generate_rust(ir: &WesleyIR, args: &Args) -> Result<String> {
 
         let mut derives = quote! { Debug, Clone, PartialEq, Serialize, Deserialize };
         if args.minicbor {
-            derives.extend(quote! { , Encode, Decode });
+            // Importing these traits makes calls to nested Echo codecs ambiguous.
+            derives.extend(quote! { , minicbor::Encode, minicbor::Decode });
         }
 
         match type_def.kind {
             TypeKind::Enum => {
-                let variants: Vec<_> = type_def.values.iter().map(|v| safe_ident(v)).collect();
+                let index_only = args.minicbor.then(|| quote! { #[cbor(index_only)] });
+                let mut variants = Vec::with_capacity(type_def.values.len());
+                let mut variant_arms = Vec::with_capacity(type_def.values.len());
+                for (index, value) in type_def.values.iter().enumerate() {
+                    let variant = safe_ident(value);
+                    // Keep minicbor and the LE codec on the same declaration-order tag.
+                    let tag = u32::try_from(index)?;
+                    let number = args.minicbor.then(|| quote! { #[n(#tag)] });
+                    variants.push(quote! { #number #variant });
+                    variant_arms.push(quote! { #tag => Ok(Self::#variant) });
+                }
                 tokens.extend(quote! {
                     #[derive(#derives, Copy, Eq)]
-                    #[cbor(index_only)]
+                    #index_only
                     pub enum #name {
                         #(#variants),*
                     }
                 });
-                // Emit LE binary Encode/Decode for Enum types.
-                let variant_arms = type_def.values.iter().enumerate().map(|(i, _v)| {
-                    let variant = safe_ident(&type_def.values[i]);
-                    // Safety: realistic enums have far fewer than u32::MAX variants.
-                    #[allow(clippy::cast_possible_truncation)]
-                    let discriminant = i as u32;
-                    quote! { #discriminant => Ok(Self::#variant) }
-                });
-                // Safety: realistic enums have far fewer than u32::MAX variants.
-                #[allow(clippy::cast_possible_truncation)]
-                let num_variants = type_def.values.len() as u32;
                 tokens.extend(quote! {
                     impl echo_wasm_abi::codec::Encode for #name {
                         fn encode(&self, w: &mut echo_wasm_abi::codec::Writer) -> Result<(), echo_wasm_abi::codec::CodecError> {
@@ -337,8 +331,6 @@ fn generate_rust(ir: &WesleyIR, args: &Args) -> Result<String> {
                         }
                     }
                 });
-                // Reject discriminant values >= num_variants to ensure exhaustive match.
-                let _ = num_variants;
             }
             TypeKind::InputObject => {
                 let fields = type_def.fields.iter().enumerate().map(|(i, f)| {

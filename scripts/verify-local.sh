@@ -2030,6 +2030,8 @@ run_full_lane_edict_provider_host() {
 }
 
 run_full_lane_edict_provider_wasm_clippy() {
+  # Match CI for guest code only. lane_cargo reads this function-local pin.
+  local PINNED=1.90.0
   echo "[verify-local][clippy-edict-provider-wasm] strict selected wasm32 provider adapters"
   rustup target add wasm32-unknown-unknown --toolchain "$PINNED"
   if array_contains "echo-edict-provider-lowerer" ${FULL_SCOPE_SELECTED_CRATES[@]+"${FULL_SCOPE_SELECTED_CRATES[@]}"}; then

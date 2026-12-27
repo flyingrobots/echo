@@ -230,9 +230,9 @@ const fn transaction_starting_with(kind: WalRecordKind) -> Option<WalTransaction
     Some(match kind {
         WalRecordKind::SubmissionAcceptedRecorded
         | WalRecordKind::ActionAdmissionRefusalRecorded => WalTransactionKind::SubmissionIntake,
-        WalRecordKind::TickReceiptRecorded | WalRecordKind::ActionAttemptRecorded => {
-            WalTransactionKind::SchedulerTick
-        }
+        WalRecordKind::TickReceiptRecorded
+        | WalRecordKind::SlotOutcomeRecorded
+        | WalRecordKind::ActionAttemptRecorded => WalTransactionKind::SchedulerTick,
         WalRecordKind::ExecutableOperationContextRetained => WalTransactionKind::RuntimePosture,
         WalRecordKind::ExecutableOperationPackageInstalled => {
             WalTransactionKind::ExecutableOperationInstallation

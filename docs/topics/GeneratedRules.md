@@ -1805,7 +1805,9 @@ a new head.
 On success the host submits the exact-head Action and runs one scheduler Tick
 under the same exclusive borrow. The returned submission ID identifies the
 Action. Check `echo_operation_action_outcome_v1` for the committed effect and
-its commit coordinate. A busy scheduler can leave work pending. A fresh host
+its commit coordinate. A busy scheduler can leave work pending. If the
+Action policy changes, the scheduler must admit a pending edit again under
+the new policy before execution, even when its parent is unchanged. A fresh host
 can recover a completed decision from the WAL after authority changes.
 Bounded reads keep their existing admitted-grant semantics.
 

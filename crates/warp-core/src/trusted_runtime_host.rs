@@ -1580,6 +1580,18 @@ impl TrustedRuntimeHost {
         {
             self.echo_operation_bounded_read_grant = None;
         }
+        // An aborted unit can leave an edit ticketed at the same parent.
+        // Withdraw its ticket so the next Tick admits the pending submission
+        // under the new policy. C009 reads retain their admitted grant.
+        if self.echo_operation_action_admission_policy != Some(policy) {
+            self.admitted_echo_operation_actions.retain(|id, admitted| {
+                if admitted.is_edict_effect() {
+                    self.runtime.withdraw_pending_ticketed_ingress(id);
+                    return false;
+                }
+                true
+            });
+        }
         self.echo_operation_action_admission_policy = Some(policy);
         // A wait holds only under the policy Step A passed under.
         self.echo_operation_actions_awaiting_bounded_read_grant
@@ -1603,10 +1615,7 @@ impl TrustedRuntimeHost {
             return Err(EchoBoundedReadAdmissionPairMismatchV1);
         }
         self.echo_operation_bounded_read_grant = Some(grant);
-        self.echo_operation_action_admission_policy = Some(policy);
-        self.echo_operation_actions_awaiting_bounded_read_grant
-            .clear();
-        self.requeue_obstructed_echo_operation_actions_v1();
+        self.install_echo_operation_action_admission_policy_v1(policy);
         Ok(())
     }
 

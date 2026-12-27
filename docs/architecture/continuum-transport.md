@@ -146,6 +146,17 @@ applied digest binds the file site, content digest, metadata digest and
 canonical import intent. The path and file bytes stay with the host. Two
 reads of identical content at one site have distinct keys.
 
+The [native integration test](../../crates/warp-wasm/tests/file_import.rs)
+shows how a trusted host establishes both histories. Commit a base on
+`WarpKernel::import_source()` through normal dispatch and a trusted tick.
+Read its `import_tip` and pass that exact reference, a fresh receiver ID,
+a fresh strand ID and an explicit retention posture to `fork_import_receiver`.
+The runtime copies the witnessed prefix and installs one default writer
+on the receiver. Use the receiver’s own tip as the target basis. Commit
+the source change through another tick and build the suffix from the
+retained source references. Forking neither stages an import nor grants
+scheduler control to application dispatch.
+
 Retain the proposal and call `WarpKernel::dispatch_file_import` with that
 same proposal for every retry. It uses the same receiver verification,
 ingress and scheduling as a plain import. The [file import

@@ -11,7 +11,11 @@ use echo_wasm_abi::{
     kernel_port::{error_codes, AbiError, DispatchResponse, ImportSuffixRequest},
     pack_import_suffix_intent_v1,
 };
-use warp_core::IngressOccurrence;
+use warp_core::{
+    make_head_id, ForkStrandReceipt, ForkStrandRequest, HistoryError, InboxPolicy,
+    IngressOccurrence, PlaybackMode, ProvenanceRef, RetentionPosture, StrandId, WorldlineId,
+    WriterHead, WriterHeadKey,
+};
 
 /// Numbers physical reads in one host-issued epoch. Keep one adapter per
 /// epoch and allocate a fresh epoch after restart. The host owns file I/O,
@@ -114,5 +118,73 @@ impl WarpKernel {
         proposal: &FileImportProposal,
     ) -> Result<DispatchResponse, AbiError> {
         self.dispatch_with_occurrence(&proposal.intent, Some(proposal.occurrence))
+    }
+}
+
+impl WarpKernel {
+    /// Default lane receiving ordinary application intents.
+    #[must_use]
+    pub fn import_source(&self) -> WorldlineId {
+        self.default_worldline
+    }
+
+    /// Read the last retained commit reference, or None before the first commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns a history error for an unknown lane.
+    pub fn import_tip(&self, lane: WorldlineId) -> Result<Option<ProvenanceRef>, HistoryError> {
+        self.provenance.tip_ref(lane)
+    }
+
+    /// Fork a receiving strand at the exact committed default tip. The trusted
+    /// native host supplies fresh identities and the retention posture. The
+    /// receiver gets one default writer. No intent is dispatched or tick run.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a mismatched source tip or a failed atomic runtime fork.
+    pub fn fork_import_receiver(
+        &mut self,
+        base: ProvenanceRef,
+        receiver: WorldlineId,
+        strand: StrandId,
+        posture: RetentionPosture,
+    ) -> Result<ForkStrandReceipt, AbiError> {
+        if !matches!(self.import_tip(self.default_worldline), Ok(Some(tip)) if tip == base) {
+            return Err(AbiError {
+                code: error_codes::INVALID_CONTROL,
+                message: "fork requires the current default source tip".into(),
+            });
+        }
+        let writer = WriterHead::with_routing(
+            WriterHeadKey {
+                worldline_id: receiver,
+                head_id: make_head_id("default"),
+            },
+            PlaybackMode::Play,
+            InboxPolicy::AcceptAll,
+            None,
+            true,
+        );
+        let receipt = self
+            .runtime
+            .fork_strand(
+                &mut self.provenance,
+                ForkStrandRequest {
+                    strand_id: strand,
+                    source_lane_id: self.default_worldline,
+                    fork_tick: base.worldline_tick,
+                    child_worldline_id: receiver,
+                    writer_heads: vec![writer],
+                    retention_posture: posture,
+                },
+            )
+            .map_err(|error| AbiError {
+                code: error_codes::ENGINE_ERROR,
+                message: error.to_string(),
+            })?;
+        self.refresh_scheduler_status();
+        Ok(receipt)
     }
 }

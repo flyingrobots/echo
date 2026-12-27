@@ -61,21 +61,12 @@ fn failed_tick_append_preserves_the_recovered_effect_maximum() {
 #[test]
 fn a_pre_recomputation_link_recovers_exactly_once() {
     let dir = wal_dir("prior-link");
-    let segments = dir.path().join("segments");
-    std::fs::create_dir(&segments).unwrap();
-    std::fs::File::create_new(dir.path().join("writer-epoch.lock")).unwrap();
-    std::fs::write(
-        dir.path().join("writer-epochs.ecwal"),
+    dir.seed_single_segment(
         include_bytes!("../../../../tests/fixtures/c022-2801f9d9/writer-epochs.ecwal"),
-    )
-    .unwrap();
-    std::fs::write(
-        segments.join("segment-00000000000000000001.ecwal"),
         include_bytes!(
             "../../../../tests/fixtures/c022-2801f9d9/segment-00000000000000000001.ecwal"
         ),
-    )
-    .unwrap();
+    );
     let (mut host, head) = reopen(dir.path());
     let submission: Hash = [
         45, 94, 216, 83, 86, 151, 250, 62, 69, 122, 120, 245, 120, 41, 20, 138, 207, 133, 182, 70,

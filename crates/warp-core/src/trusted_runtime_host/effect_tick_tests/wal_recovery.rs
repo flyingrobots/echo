@@ -20,6 +20,14 @@ impl WalDir {
     pub(super) fn path(&self) -> &std::path::Path {
         &self.0
     }
+
+    fn seed_single_segment(&self, epochs: &[u8], segment: &[u8]) {
+        let segments = self.path().join("segments");
+        std::fs::create_dir(&segments).unwrap();
+        std::fs::File::create_new(self.path().join("writer-epoch.lock")).unwrap();
+        std::fs::write(self.path().join("writer-epochs.ecwal"), epochs).unwrap();
+        std::fs::write(segments.join("segment-00000000000000000001.ecwal"), segment).unwrap();
+    }
 }
 
 impl Drop for WalDir {

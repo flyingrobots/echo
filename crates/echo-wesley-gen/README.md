@@ -318,6 +318,13 @@ cargo +1.96.0 run --locked -p echo-wesley-gen \
 ## Notes
 
 - Supports ENUM and OBJECT kinds from Wesley IR.
+- Enum tags start at zero and follow the value order in the Wesley IR.
+  Append new values to keep existing tags stable. Reordering values changes
+  their wire meaning. The default Echo codec writes a little-endian `u32`.
+  With `--minicbor`, the same tags encode as CBOR unsigned integers. Only
+  that mode needs the `minicbor` crate with its `derive` feature. See the
+  [checkpoint fixture](tests/fixtures/checkpoint.graphql) and
+  [consumer](tests/fixtures/checkpoint_consumer.rs).
 - Preserves per-operation directive metadata as `OpDef::directives_json`; Echo
   admission tooling owns any interpretation of `wes_footprint`.
 - Emits footprint certificate constants for operations with `@wes_footprint`;

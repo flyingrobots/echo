@@ -368,8 +368,12 @@ transaction, the candidate digest and the resulting snapshot. A refusal
 names the operation and failure code and leaves the graph unchanged.
 Both decisions advance the slot outcome frontier.
 
-Read `slot_result` by candidate digest. Retrying a decided candidate leaves
-the first decision intact. After a storage error reopen the log before
+Read `slot_result` by candidate digest or iterate `slot_receipt_history` in
+commit order. Each entry pairs the candidate digest and scheduler transaction
+ID with the canonical outcome bytes. Recovery rebuilds this view from the
+validated WAL prefix. Slot passes produce no worldline tick receipts.
+Retrying a decided candidate leaves the first decision intact and adds no
+history entry. After a storage error reopen the log before
 retrying. Recovery reconstructs the graph from committed decisions in order,
 rechecks the admission against the recorded grant and compares the encoded
 outcome, transaction identity and frontier before applying the changes.

@@ -83,6 +83,21 @@ fn owner_add() -> V {
     value
 }
 
+fn check_history(host: &TrustedRuntimeHost, candidates: &[V]) {
+    let commits = must_some(host.runtime_wal(), "WAL").commits();
+    let history = host.slot_receipt_history();
+    assert_eq!(history.len(), candidates.len());
+    assert_eq!(commits.len(), candidates.len());
+    for ((entry, candidate), commit) in history.zip(candidates).zip(commits) {
+        assert_eq!(entry.candidate, *decode(candidate).digest());
+        assert_eq!(entry.transaction, commit.transaction_id.as_hash());
+        assert_eq!(
+            host.slot_result(&entry.candidate),
+            Some((entry.outcome, entry.transaction))
+        );
+    }
+}
+
 pub(super) fn check_recovery(path: &std::path::Path, committed: bool) {
     let artifact = decode(&echo_candidate(1));
     let grant = binding(&artifact);
@@ -95,8 +110,11 @@ pub(super) fn check_recovery(path: &std::path::Path, committed: bool) {
     let mut host = open(path);
     assert_eq!(host.slot_snapshot(), if committed { 2 } else { 1 });
     assert_eq!(host.slot_result(&bound.id).is_some(), committed);
+    let expected = [owner_add(), echo_candidate(1), echo_candidate(3)];
+    check_history(&host, &expected[..if committed { 2 } else { 1 }]);
     must_ok(host.stage_slot_candidate(&grant, &bytes));
     must_ok(host.tick_once());
+    check_history(&host, &expected[..2]);
     assert_eq!(host.slot_snapshot(), 2);
     assert_eq!(
         host.slot_observe(&key),
@@ -127,8 +145,10 @@ pub(super) fn check_recovery(path: &std::path::Path, committed: bool) {
     let refused = echo_candidate(3);
     must_ok(host.stage_slot_candidate(&grant, &must_ok(encode_canonical_cbor_v1(&refused))));
     must_ok(host.tick_once());
+    check_history(&host, &expected);
     drop(host);
     let host = open(path);
+    check_history(&host, &expected);
     let (receipt, _) = must_some(host.slot_result(decode(&refused).digest()), "slot outcome");
     let decoded = must_ok(SlotArtifact::decode(receipt, receipt.len()));
     let Body::Outcome(outcome) = decoded.body() else {

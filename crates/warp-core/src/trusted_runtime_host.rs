@@ -18,6 +18,7 @@ use thiserror::Error;
 pub(crate) mod direct_seam;
 #[cfg(test)]
 mod effect_tick_tests;
+mod false_basis;
 mod granted_read;
 #[cfg(test)]
 mod granted_read_tests;
@@ -31,6 +32,7 @@ mod slot_tick;
 pub use slot_tick::SlotReceiptEntry;
 mod unfinished_work;
 
+pub use false_basis::FalseBasisCommit;
 pub use granted_read::{
     GrantedAtomRead, GrantedAtomReadError, GrantedDiscoveryError, GrantedNodeDiscovery,
     GrantedNodePresence, MAX_GRANTED_ATOM_READ_BYTES,
@@ -82,8 +84,8 @@ use crate::{
         action_batch_composition_digest_from_receipts_v1, action_batch_patch_from_preparations_v1,
         action_preparation_identity_matches_v1, admit_action_invocation_v1,
         admit_operation_package, decode_invocation_route_v1,
-        echo_operation_action_invocation_bytes_v1, inspect_action_invocation_v1,
-        installed_from_admitted, not_committed_basis_changed,
+        echo_operation_action_invocation_bytes_v1, held_application_basis_if_false_v1,
+        inspect_action_invocation_v1, installed_from_admitted, not_committed_basis_changed,
         not_committed_evaluation_authority_mismatch, not_committed_installation_unavailable,
         operation_descent_stack, prepare_operation_v1, reconstruct_action_evaluation_v1,
         reconstruct_action_preparation_v1, recover_action_outcome_v1,
@@ -1315,6 +1317,8 @@ pub struct TrustedRuntimeHost {
     /// the identity of the policy under which Step A passed. A wait holds
     /// only under that policy.
     echo_operation_actions_awaiting_bounded_read_grant: BTreeMap<Hash, Hash>,
+    /// What [`TrustedRuntimeHost::commits_on_false_basis`] reports.
+    commits_on_false_basis: Vec<FalseBasisCommit>,
     /// The next attempt sequence: host-held, outside `RuntimeCheckpoint`, and
     /// never restored by undoing a pass (ruling C016 N1 rule 5).
     next_action_attempt_sequence: u64,
@@ -1359,6 +1363,8 @@ pub struct TrustedRuntimeHostParts {
     /// the identity of the policy under which Step A passed. A wait holds
     /// only under that policy.
     echo_operation_actions_awaiting_bounded_read_grant: BTreeMap<Hash, Hash>,
+    /// What [`TrustedRuntimeHost::commits_on_false_basis`] reports.
+    commits_on_false_basis: Vec<FalseBasisCommit>,
     /// The next attempt sequence: host-held, outside `RuntimeCheckpoint`, and
     /// never restored by undoing a pass (ruling C016 N1 rule 5).
     next_action_attempt_sequence: u64,
@@ -1444,6 +1450,7 @@ impl TrustedRuntimeHost {
             admitted_echo_operation_actions: BTreeMap::new(),
             echo_operation_action_admission_obstructions: BTreeMap::new(),
             echo_operation_actions_awaiting_bounded_read_grant: BTreeMap::new(),
+            commits_on_false_basis: Vec::new(),
             next_action_attempt_sequence: 0,
         })
     }
@@ -1466,6 +1473,7 @@ impl TrustedRuntimeHost {
             admitted_echo_operation_actions,
             echo_operation_action_admission_obstructions,
             echo_operation_actions_awaiting_bounded_read_grant,
+            commits_on_false_basis,
             next_action_attempt_sequence,
         } = parts;
         Self {
@@ -1483,6 +1491,7 @@ impl TrustedRuntimeHost {
             admitted_echo_operation_actions,
             echo_operation_action_admission_obstructions,
             echo_operation_actions_awaiting_bounded_read_grant,
+            commits_on_false_basis,
             next_action_attempt_sequence,
         }
     }
@@ -1507,6 +1516,7 @@ impl TrustedRuntimeHost {
                 .echo_operation_action_admission_obstructions,
             echo_operation_actions_awaiting_bounded_read_grant: self
                 .echo_operation_actions_awaiting_bounded_read_grant,
+            commits_on_false_basis: self.commits_on_false_basis,
             next_action_attempt_sequence: self.next_action_attempt_sequence,
         }
     }
@@ -2006,15 +2016,16 @@ impl TrustedRuntimeHost {
             &mut recovery,
         )?;
         let recovered_refusals = std::mem::take(&mut recovery.admission_refusals);
-        let (recovered_observations, recovered_attempts) = ensure_runtime_authority_is_durable(
-            &forked_runtime,
-            &forked_provenance,
-            &self.engine,
-            &recovery,
-            self.echo_operation_bounded_read_observations
-                .get_mut()
-                .ceiling(),
-        )?;
+        let (recovered_observations, commits_on_false_basis, recovered_attempts) =
+            ensure_runtime_authority_is_durable(
+                &forked_runtime,
+                &forked_provenance,
+                &self.engine,
+                &recovery,
+                self.echo_operation_bounded_read_observations
+                    .get_mut()
+                    .ceiling(),
+            )?;
         self.engine
             .preflight_recovered_echo_operation_packages(&recovery.installed_echo_operations)?;
 
@@ -2074,6 +2085,7 @@ impl TrustedRuntimeHost {
         self.echo_operation_action_outcomes = recovered_outcomes;
         self.echo_operation_bounded_read_observations =
             std::cell::RefCell::new(recovered_observations);
+        self.commits_on_false_basis = commits_on_false_basis;
         self.next_action_attempt_sequence = recovered_attempts.next_sequence;
         self.runtime = restored_runtime;
         self.provenance = restored_provenance;
@@ -3272,7 +3284,14 @@ fn ensure_runtime_authority_is_durable(
     engine: &Engine,
     recovery: &TrustedRuntimeWalRecovery,
     observation_ceiling: u64,
-) -> Result<(ObservationStore, RecoveredActionAttemptOutcomesV1), TrustedRuntimeWalError> {
+) -> Result<
+    (
+        ObservationStore,
+        Vec<FalseBasisCommit>,
+        RecoveredActionAttemptOutcomesV1,
+    ),
+    TrustedRuntimeWalError,
+> {
     let recovered_operations = recovery
         .installed_echo_operations
         .iter()
@@ -3297,13 +3316,16 @@ fn ensure_runtime_authority_is_durable(
     // Attempt replay streams its re-derived observations into the same
     // bounded store as receipt-bearing replay; the store stays local until
     // every check below has passed.
-    let mut observations = validate_recovered_echo_operation_parent_states(
+    let ParentStateValidationWork {
+        mut observations,
+        commits_on_false_basis,
+        ..
+    } = validate_recovered_echo_operation_parent_states(
         runtime,
         &recovered_provenance,
         recovery,
         observation_ceiling,
-    )?
-    .observations;
+    )?;
     let attempts = validate_recovered_action_attempts(
         runtime,
         &recovered_provenance,
@@ -3503,7 +3525,7 @@ fn ensure_runtime_authority_is_durable(
         });
     }
 
-    Ok((observations, attempts))
+    Ok((observations, commits_on_false_basis, attempts))
 }
 
 /// Represents the live cache posture of the derived evidence catalog.
@@ -6119,6 +6141,8 @@ struct ParentStateValidationWork {
     /// replaying its Tick from the reconstructed parent (C016 N4): facts for
     /// every read, full bytes for the most recent within the ceiling.
     observations: ObservationStore,
+    /// The commits whose stated application basis their parent did not hold.
+    commits_on_false_basis: Vec<FalseBasisCommit>,
     replay_count: usize,
     replayed_patches: usize,
     #[cfg(any(test, feature = "host_test"))]
@@ -6546,13 +6570,38 @@ fn validate_recovered_echo_operation_parent_states(
                             detail: "Action basis selection was interrupted",
                         });
                     }
+                    let states_the_truth = basis_selection.unwrap_or(false);
+                    // The writer once let a fixed operation commit on the
+                    // exact parent without a look at its application basis
+                    // (flyingrobots/echo#1859). Such a commit is reported,
+                    // and checked in everything else, here and below.
+                    let held = if states_the_truth || basis != deciding_basis {
+                        None
+                    } else {
+                        held_application_basis_if_false_v1(installed, invocation_bytes, basis_state)
+                    };
                     if basis_state.state_root() != basis.state_root()
-                        || !basis_selection.unwrap_or(false)
+                        || !(states_the_truth || held.is_some())
                         || !evaluation_basis_matches_recovered_coordinate(basis, &entries)
                     {
                         return Err(TrustedRuntimeWalError::EchoOperationExecutionMismatch {
                             detail: "Action basis disagrees with reconstructed causal state",
                         });
+                    }
+                    if let Some(held) = held {
+                        let commit = FalseBasisCommit::of(
+                            *submission_id,
+                            outcome,
+                            installed,
+                            invocation,
+                            held,
+                        )
+                        .ok_or(
+                            TrustedRuntimeWalError::EchoOperationExecutionMismatch {
+                                detail: "a commit on a false application basis has no decision",
+                            },
+                        )?;
+                        work.commits_on_false_basis.push(commit);
                     }
                 }
                 let basis_changed = matches!(
@@ -6862,6 +6911,8 @@ fn validate_recovered_echo_operation_parent_states(
                                     positions: &recovery.echo_operation_action_positions,
                                 }
                                 .at(submission_id, correlation.head_key.worldline_id),
+                                obstruction.kind()
+                                    == crate::EchoOperationObstructionKindV1::PreconditionMismatch,
                             )
                             .ok_or(
                                 TrustedRuntimeWalError::EchoOperationExecutionMismatch {
@@ -8726,7 +8777,7 @@ struct ReplayMemberV1<'a> {
 /// (flyingrobots/echo#1289). In the writer's order: each member is admitted
 /// again (against the admission evidence its arm keeps, or, for an arm that
 /// keeps none, under its delegated budget); a fixed operation or bounded
-/// read is prepared at the parent by `prepare_operation_v1`, and a void
+/// read is prepared at the parent by `prepare_recorded_operation_v1`, and a void
 /// member is carried forward; then the effect pass (`effect_pass_v1`)
 /// compares each effect's basis with the parent, runs `plan_v1` over the
 /// whole unit in ingress order and evaluates exactly the selected effects;
@@ -8881,14 +8932,15 @@ fn replay_attempt_unit_v1<'i>(
             }
             _ => {
                 let authority = admitted.admitted_evaluation_authority().clone();
-                crate::echo_operation::prepare_operation_v1(
-                    Some(member.installed),
+                crate::echo_operation::prepare_recorded_operation_v1(
+                    member.installed,
                     admitted,
                     member.deciding_basis,
                     parent_state,
                     policy_id,
                     &authority,
                     member.origin_corroborated,
+                    recorded.arm.is_a_precondition_mismatch(),
                 )
             }
         };

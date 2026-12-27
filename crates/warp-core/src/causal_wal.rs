@@ -9081,6 +9081,12 @@ struct SegmentTruncationPlan {
 }
 
 impl SegmentTruncationPlan {
+    // The log accepts more spellings than the next lease may safely remove.
+    // Keep the original path for the rename and normalize only the scratch key.
+    fn scratch_key(&self) -> Result<std::ffi::OsString, WalStoreError> {
+        Ok(segment_file_name(parse_segment_id(&self.path)?).into())
+    }
+
     fn new(path: PathBuf, scan: &SegmentScan, bytes: &[u8], keep_through: Option<Lsn>) -> Self {
         let keeps = |lsn: Lsn| keep_through.is_some_and(|through| lsn <= through);
         let frames = scan.frames.iter().map(|frame| keeps(frame.header.lsn));
@@ -9190,12 +9196,12 @@ fn truncate_filesystem_segments(
         if plan.removed.is_empty() {
             continue;
         }
-        let scratch = scratch_name(&plan.path);
-        lease.write_scratch(scratch, &plan.kept)?;
+        let scratch = plan.scratch_key()?;
+        lease.write_scratch(&scratch, &plan.kept)?;
         on_step(TruncationStep::ScratchWritten)?;
         lease.ensure_exclusive()?;
         on_step(TruncationStep::LeaseChecked)?;
-        lease.publish_scratch(scratch, &plan.path)?;
+        lease.publish_scratch(&scratch, &plan.path)?;
         on_step(TruncationStep::SegmentReplaced)?;
         sync_containing_directory(log, &plan.path)?;
         on_step(TruncationStep::DirectorySynced)?;
@@ -9205,12 +9211,12 @@ fn truncate_filesystem_segments(
         // Not a plain removal, which would take whatever is there by then.
         // The segment moves into the scratch directory, and that is gone if
         // somebody took a lease after the check.
-        let scratch = scratch_name(&plan.path);
+        let scratch = plan.scratch_key()?;
         lease.ensure_exclusive()?;
         on_step(TruncationStep::LeaseChecked)?;
-        lease.take_away(scratch, &plan.path)?;
+        lease.take_away(&scratch, &plan.path)?;
         on_step(TruncationStep::SegmentRemoved)?;
-        lease.scratch.remove_file(Path::new(scratch))?;
+        lease.scratch.remove_file(Path::new(&scratch))?;
         sync_containing_directory(log, &plan.path)?;
         on_step(TruncationStep::DirectorySynced)?;
     }

@@ -3,7 +3,7 @@
 //! A holder whose lease was taken over cannot replace what a later holder
 //! wrote (flyingrobots/echo#1853).
 //!
-//! Each test moves the lock file of a live log, which nobody may do. It is the
+//! The takeover tests move the lock file of a live log, which nobody may do. It is the
 //! only way to two holders at once.
 
 use std::sync::mpsc;
@@ -105,6 +105,54 @@ fn a_stalled_metadata_write_cannot_overwrite_a_third_holders_scratch() {
             assert_eq!(saves(&root), 2);
         }
     }
+}
+
+#[test]
+fn interrupted_rewrite_of_a_padded_segment_allows_the_next_lease() {
+    use crate::causal_wal::{
+        canonical_segment_path, truncate_filesystem_segments_failing_at_for_test,
+    };
+
+    let root = temp_wal_dir("padded");
+    unfinished(&root, FIRST);
+    let canonical = canonical_segment_path(&root, FIRST);
+    let padded = canonical.with_file_name("segment-01.ecwal");
+    must_ok(fs::rename(&canonical, &padded));
+    let original = must_ok(fs::read(&padded));
+    let saved = must_ok(recover_filesystem_store(&root)).transactions;
+    assert_eq!(saved.len(), 1);
+
+    // The first three steps preserve the tail. Stop at ScratchWritten, before publication.
+    let (steps, result) = truncate_filesystem_segments_failing_at_for_test(&root, Some(lsn(1)), 4);
+    assert_eq!(steps, 4);
+    assert!(
+        matches!(result, Err(WalStoreError::Io(message)) if message == "injected truncation fault")
+    );
+    assert_eq!(must_ok(fs::read(&padded)), original);
+    let scratch = root.join("writer-scratch");
+    let payload = || {
+        must_ok(fs::read_dir(&scratch))
+            .map(|entry| must_ok(entry).path())
+            .filter(|path| path.extension() == Some(std::ffi::OsStr::new("ecwal")))
+            .collect::<Vec<_>>()
+    };
+    let prepared = payload();
+    assert_eq!(prepared.len(), 1);
+    let kept = must_ok(fs::read(&prepared[0]));
+    assert!(kept.len() < original.len());
+
+    let next = FilesystemWriterLease::acquire(&root);
+    assert!(
+        next.is_ok(),
+        "next lease refused: {:?}",
+        next.as_ref().err()
+    );
+    let mut lease = must_ok(next);
+    assert!(payload().is_empty());
+    assert_eq!(must_ok(lease.recover_writable()).transactions, saved);
+    assert_eq!(must_ok(fs::read(&padded)), kept);
+    assert!(!must_ok(canonical.try_exists()));
+    assert_eq!(must_ok(recover_filesystem_store(&root)).transactions, saved);
 }
 
 /// The review of flyingrobots/echo#1849 found this one. A recovery stalls

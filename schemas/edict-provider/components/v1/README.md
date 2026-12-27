@@ -110,7 +110,7 @@ The source WIT is the exact 7,392-byte Ambyte contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
 The checked component is 1,457,709 bytes with SHA-256
-`2a436329d1facad9f3a9c7940e3b9e945d898835b7e16b5a4069010f97a5493e`.
+`82cf89e53d2b66505cf48f1717fcea2be51a32e9977b090980064395c2c77382`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -123,7 +123,7 @@ capability imports.
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
 `wit-component` version recorded above. Its checked component is 1,378,555 bytes
 with SHA-256
-`fe861b1e52b5992f2290df354009000d87b7d8fc51805cb04985fbd1cc25a55a`.
+`b56030dbf47dbbaec8c176a65c5531bfa96180d3869a130cc29504d452b025c0`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -153,8 +153,8 @@ comparison its shorter operand. The lowerer also links `echo-edict-pure`
 Target IR intent under the `effect-bound-v1` provider schema with the 256 MiB and 2^29-step
 effect ceilings (flyingrobots/echo#1275, #1277), and preparation and the check use the `CERTIFIED_WORK` budget (flyingrobots/echo#1243), and the lowerer refuses an `effectBound` that disagrees with the `ambyte-tariff/3` bound computed in `echo-edict-pure` (flyingrobots/echo#1298, #1299, #1296), and the check reports the spend of reading declared type names (flyingrobots/echo#1239), and `certified_bound` delegates to `checked_bound`, which installation calls (flyingrobots/echo#1262), and the bound prices guard failure payloads and certificate recording types each declared name once (flyingrobots/echo#1307, #1305), and the lowerer refuses a configuration whose `maxAllocatedBytes` is below the judged static allocation bound (flyingrobots/echo#1313), and both admit, type and charge effect arm payloads (flyingrobots/echo#1312), and the verifier refuses a package whose `max_allocated_bytes` is below the judged static allocation bound (flyingrobots/echo#1319), and both refuse an effect arm payload that does not match its obstruction's `payloadSchema` (flyingrobots/echo#1327), and both parse a structural type form their decoders recognize as that form, refuse type text that is neither a recognized structural form nor a `named-ref` (never looking it up as a named type), and the bounded-read lowerer refuses a named `Int` record (flyingrobots/echo#1101), and the lowerer requires a read step's `obstructionFailures` to be the read kind's failure set in ascending bytewise order with no duplicates, as the verifier already did (flyingrobots/echo#1129). Both also run the collections slot judgment at their request boundary (flyingrobots/echo#1455).
 
-The two independent builds in [G4 run 52112110653](https://github.com/flyingrobots/echo/actions/runs/52112110653)
-used source commit `c153b2220c0bbc2d936ec533af15c5422d1ab5a0`.
+The two independent builds in [G4 run 52118746692](https://github.com/flyingrobots/echo/actions/runs/52118746692)
+used source commit `cb82fe19aaa5bdaef015e7a7c5203e5b70f7db4c`.
 Both pairs compared byte for byte locally before promotion. The traversal
 judgment is available to Rust callers. This build adds no traversal offer.
 

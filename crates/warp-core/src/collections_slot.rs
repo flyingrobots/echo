@@ -38,6 +38,7 @@ pub const MAX_OWNER_DEPTH: usize = 64;
 
 pub mod binding;
 pub mod graph;
+pub mod membership;
 pub mod traversal;
 
 #[cfg(test)]
@@ -562,6 +563,25 @@ impl<S: SlotState> SlotStore<S> {
         ),
         Refusal,
     > {
+        Self::check_depth(candidate)?;
+        let mut exclusive = BTreeSet::new();
+        for request in &candidate.requests {
+            if !matches!(request, SlotRequest::Get(_)) && !exclusive.insert(request.place()) {
+                return Err((
+                    SlotFailure::DuplicateMutation,
+                    SlotSubject::Place(request.place().clone()),
+                ));
+            }
+        }
+        self.check_support(candidate)?;
+        let judged = self.execute(&candidate.requests)?;
+        if !judged.2.is_empty() && self.state.snapshot() == u64::MAX {
+            return Err((SlotFailure::ModelBound, SlotSubject::Operation));
+        }
+        Ok(judged)
+    }
+
+    fn check_depth(candidate: &SlotCandidate) -> Result<(), Refusal> {
         if let Some(request) = candidate
             .requests
             .iter()
@@ -572,15 +592,10 @@ impl<S: SlotState> SlotStore<S> {
                 SlotSubject::Place(request.place().clone()),
             ));
         }
-        let mut exclusive = BTreeSet::new();
-        for request in &candidate.requests {
-            if !matches!(request, SlotRequest::Get(_)) && !exclusive.insert(request.place()) {
-                return Err((
-                    SlotFailure::DuplicateMutation,
-                    SlotSubject::Place(request.place().clone()),
-                ));
-            }
-        }
+        Ok(())
+    }
+
+    fn check_support(&self, candidate: &SlotCandidate) -> Result<(), Refusal> {
         let required = required_support(&candidate.requests);
         if let Some(key) = required
             .iter()
@@ -610,11 +625,7 @@ impl<S: SlotState> SlotStore<S> {
         {
             return Err((SlotFailure::Conflict, SlotSubject::Support(key.clone())));
         }
-        let judged = self.execute(&candidate.requests)?;
-        if !judged.2.is_empty() && self.state.snapshot() == u64::MAX {
-            return Err((SlotFailure::ModelBound, SlotSubject::Operation));
-        }
-        Ok(judged)
+        Ok(())
     }
 
     /// The claims, one per required key, none extra and none partial.

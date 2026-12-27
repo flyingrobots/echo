@@ -131,6 +131,28 @@ with the original intent ID, submission ID and generation. The intent ID
 still names the same staged result. The retry queues no work. A different
 envelope cannot reuse that result, even at the same target basis.
 
+**Filesystem observations.** A native host using the `engine` feature of
+`warp-wasm` allocates a unique epoch for each [file import
+adapter](../../crates/warp-wasm/src/warp_kernel/file_import.rs), including
+after a restart. It calls `FileImportAdapter::propose` once for each stable
+read, with a `HostFileSnapshot` and the witnessed import request for that
+observation. The host owns the file access, checks that the read was stable
+and retains the evidence. A snapshot alone cannot establish the history
+of an external writer.
+
+The adapter checks the identity, length and fingerprint against the supplied
+material. It derives an occurrence key from the epoch and read number. The
+applied digest binds the file site, content digest, metadata digest and
+canonical import intent. The path and file bytes stay with the host. Two
+reads of identical content at one site have distinct keys.
+
+Retain the proposal and call `WarpKernel::dispatch_file_import` with that
+same proposal for every retry. It uses the same receiver verification,
+ingress and scheduling as a plain import. The [file import
+tests](../../crates/warp-wasm/src/warp_kernel/tests/file_import.rs) show
+that retry returns the original submission before and after staging.
+A new read at the old basis cannot borrow that result.
+
 The runtime must:
 
 1. Verify the source shell and bundle identities.

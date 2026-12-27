@@ -1718,9 +1718,10 @@ pub fn effect_sites(
 /// the same walk ([`judge_effect_intent`]); runtime installation calls this
 /// (flyingrobots/echo#1325).
 ///
-/// For Jim's effect-bound ReplaceRange it is 139,937,630 bytes. A branch
-/// arm's statement result costs nothing, since the runtime drops it
-/// (ruling on flyingrobots/echo#1326).
+/// The effect-bound ReplaceRange fixture (flyingrobots/echo#1277, Jedit
+/// `cb32456`, Amblicit `11dcb097` with dump hook `01b0f4b6`) has a bound of
+/// 139,937,630 bytes. A branch arm's statement result costs nothing,
+/// since the runtime drops it (ruling on flyingrobots/echo#1326).
 ///
 /// # Errors
 /// `()` when the intent is outside the judged profile or exceeds its declared

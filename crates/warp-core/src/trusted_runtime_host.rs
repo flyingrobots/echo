@@ -27,6 +27,7 @@ mod host_sessions;
 mod observation_cache;
 mod observed_context;
 mod retained_strands;
+mod slot_tick;
 mod unfinished_work;
 
 pub use granted_read::{
@@ -226,6 +227,9 @@ impl From<EffectPackageHostError> for TrustedRuntimeHostError {
 /// Error returned by the trusted runtime WAL adapter.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TrustedRuntimeWalError {
+    /// The slot request, authority or recovered decision was inconsistent.
+    #[error("invalid or inconsistent slot transaction")]
+    InvalidSlotTransaction,
     /// Retained operation contexts could not be validated.
     #[error("trusted runtime WAL context error: {0}")]
     OperationContext(#[from] EchoOperationContextErrorV1),
@@ -802,6 +806,9 @@ fn recover_action_attempts(
             continue;
         }
         if transaction.commit.transaction_kind != WalTransactionKind::SchedulerTick {
+            continue;
+        }
+        if slot_tick::is_slot(transaction) {
             continue;
         }
         if let Some(record) = action_attempt_from_transaction(transaction)? {
@@ -2814,11 +2821,18 @@ impl TrustedRuntimeHost {
     }
 
     /// Runs one scheduler-owned pass.
+    /// A pending slot candidate takes this pass exclusively. Its decision is
+    /// available through [`Self::slot_result`] and produces no worldline steps.
     ///
     /// # Errors
     ///
     /// Returns a runtime error if the scheduler pass fails.
     pub fn tick_once(&mut self) -> Result<Vec<StepRecord>, TrustedRuntimeHostError> {
+        if let Some(wal) = self.runtime_wal.as_mut() {
+            if wal.commit_pending_slot()? {
+                return Ok(Vec::new());
+            }
+        }
         // Rollback uses markers and journals: the admitted-Action map is bounded
         // by pending work, and nothing here copies committed history.
         let admitted_actions_before = self.admitted_echo_operation_actions.clone();
@@ -3534,6 +3548,7 @@ struct InMemoryTickMark {
 /// Minimal trusted-runtime WAL adapter for ACK-boundary integration tests.
 #[derive(Debug)]
 pub struct TrustedRuntimeWal {
+    slots: slot_tick::Slots,
     // Derived from a validated committed prefix; None after any uncertain append.
     operation_context_index: Option<(Hash, observed_context::Contexts)>,
     store: TrustedRuntimeWalStore,
@@ -3629,6 +3644,7 @@ impl TrustedRuntimeWal {
         let writer_epoch = writer_epoch.epoch_id;
         let durability_mode = store.durability_mode();
         Ok(Self {
+            slots: slot_tick::Slots::recover(&recovery_report)?,
             operation_context_index: Some((
                 recovered_cursor.previous_committed_transaction_digest,
                 contexts,
@@ -3894,6 +3910,7 @@ impl TrustedRuntimeWal {
     fn in_memory_rollback_snapshot(&self) -> Option<Self> {
         Some(Self {
             store: TrustedRuntimeWalStore::InMemory(self.store.cloned_in_memory_store()?),
+            slots: self.slots.clone(),
             operation_context_index: self.operation_context_index.clone(),
             evidence_catalog: self.evidence_catalog.clone(),
             evidence_catalog_posture: self.evidence_catalog_posture.clone(),
@@ -3977,6 +3994,7 @@ impl TrustedRuntimeWal {
             return Err(WalStoreError::Io("injected read failure".to_owned()).into());
         }
         let report = self.read_log()?;
+        slot_tick::Slots::recover(&report)?;
         let bounded_read_grants =
             observed_context::Contexts::from_recovery(&report)?.bounded_read_grants();
         let echo_operation_action_positions = recover_echo_operation_action_positions(&report)?;
@@ -5405,6 +5423,7 @@ impl TrustedRuntimeWalCursor {
                     cursor.submission_frontier_digest =
                         submission_frontier_digest(cursor.submission_frontier_digest, record);
                 }
+                WalTransactionKind::SchedulerTick if slot_tick::is_slot(transaction) => {}
                 WalTransactionKind::SchedulerTick if is_action_attempt_transaction(transaction) => {
                     let payload = &transaction.frames[0].payload.canonical_bytes;
                     let after = action_attempt_frontier_digest(
@@ -7326,6 +7345,7 @@ fn recover_runtime_state_delta_material(
         }
         if transaction.commit.transaction_kind != WalTransactionKind::SchedulerTick
             || is_action_attempt_transaction(transaction)
+            || slot_tick::is_slot(transaction)
         {
             continue;
         }
@@ -9294,6 +9314,9 @@ fn recover_echo_operation_action_positions(
     let mut positions = BTreeMap::new();
     for (position, transaction) in report.transactions.iter().enumerate() {
         if transaction.commit.transaction_kind != WalTransactionKind::SchedulerTick {
+            continue;
+        }
+        if slot_tick::is_slot(transaction) {
             continue;
         }
         if let Some(record) = action_attempt_from_transaction(transaction)? {

@@ -303,3 +303,147 @@ fn a_reading_is_not_a_candidate() {
         SlotBindingError::NotACandidate
     );
 }
+
+#[cfg(all(feature = "trusted_runtime", feature = "host_test"))]
+mod durable {
+    use super::*;
+    use echo_collections_slot::OutcomeStatus;
+    use warp_core::{
+        causal_wal::{FilesystemWalFaultPlan, FilesystemWalFaultTarget as Fault},
+        make_node_id, make_type_id, EngineBuilder, GraphStore, NodeRecord, TrustedRuntimeHost,
+        TrustedRuntimeWalConfig, WorldlineRuntime,
+    };
+
+    fn open(path: &std::path::Path) -> TrustedRuntimeHost {
+        let root = make_node_id("root");
+        let mut graph = GraphStore::default();
+        graph.insert_node(
+            root,
+            NodeRecord {
+                ty: make_type_id("world"),
+            },
+        );
+        let engine = EngineBuilder::new(graph, root).workers(1).build();
+        let mut host = TrustedRuntimeHost::new(WorldlineRuntime::new(), engine).unwrap();
+        host.enable_runtime_wal(TrustedRuntimeWalConfig::filesystem(path))
+            .unwrap();
+        host
+    }
+
+    fn owner_add() -> V {
+        let mut value = echo_candidate(0);
+        let body = field(&mut value, "body");
+        let facts = items(field(body, "support"));
+        let owner = facts.pop().unwrap();
+        let place = get(&owner, "subject").clone();
+        *field(&mut facts[0], "subject") = place.clone();
+        *field(&mut facts[1], "subject") = get(&place, "collection").clone();
+        for name in ["requests", "mutations"] {
+            let add = &mut items(field(body, name))[0];
+            *field(add, "place") = place.clone();
+            *field(add, "value") = owner_value();
+        }
+        value
+    }
+
+    #[test]
+    fn tick_restarts_at_commit_boundary() {
+        let artifact = decode(&echo_candidate(1));
+        let grant = binding(&artifact);
+        let bound = grant.candidate(&artifact).unwrap();
+        let SlotRequest::Add(place, value) = &bound.requests[0] else {
+            panic!()
+        };
+        let key = SupportKey::Slot(place.clone());
+        let bytes = encode_canonical_cbor_v1(&echo_candidate(1)).unwrap();
+        if let Some(path) = std::env::var_os("ECHO_SLOT_RECOVERY_CHILD") {
+            let mut host = open(path.as_ref());
+            let committed = std::env::var_os("ECHO_SLOT_COMMITTED").is_some();
+            assert_eq!(host.slot_snapshot(), if committed { 2 } else { 1 });
+            assert_eq!(host.slot_result(&bound.id).is_some(), committed);
+            host.stage_slot_candidate(&grant, &bytes).unwrap();
+            host.tick_once().unwrap();
+            assert_eq!(host.slot_snapshot(), 2);
+            assert_eq!(
+                host.slot_observe(&key),
+                Some(SlotClaim::Present(value.clone()))
+            );
+            let (receipt, commit) = host.slot_result(&bound.id).unwrap();
+            assert_eq!(
+                host.runtime_wal()
+                    .unwrap()
+                    .commits()
+                    .last()
+                    .unwrap()
+                    .transaction_id
+                    .as_hash(),
+                commit
+            );
+            let decoded = SlotArtifact::decode(receipt, receipt.len()).unwrap();
+            let Body::Outcome(outcome) = decoded.body() else {
+                panic!()
+            };
+            let OutcomeStatus::Admitted(typed) = &outcome.status else {
+                panic!()
+            };
+            assert_eq!(get(&typed.value, "transaction"), &V::Bytes(commit.to_vec()));
+            assert_eq!(host.runtime_wal().unwrap().scheduler_tick_count(), 2);
+            let refused = echo_candidate(3);
+            host.stage_slot_candidate(&grant, &encode_canonical_cbor_v1(&refused).unwrap())
+                .unwrap();
+            host.tick_once().unwrap();
+            drop(host);
+            let host = open(path.as_ref());
+            let (receipt, _) = host.slot_result(decode(&refused).digest()).unwrap();
+            let decoded = SlotArtifact::decode(receipt, receipt.len()).unwrap();
+            let Body::Outcome(outcome) = decoded.body() else {
+                panic!()
+            };
+            assert!(matches!(outcome.status, OutcomeStatus::Refused(_)));
+            assert_eq!(host.slot_snapshot(), 2);
+            assert_eq!(
+                host.slot_observe(&key),
+                Some(SlotClaim::Present(value.clone()))
+            );
+            return;
+        }
+        for (fault, committed) in [
+            (Fault::AppendFrame, false),
+            (Fault::FlushCommit, false),
+            (Fault::CommitMarkerSync, true),
+            (Fault::CommitMarkerSynced, true),
+            (Fault::PublishManifest, true),
+        ] {
+            let path =
+                std::env::temp_dir().join(format!("echo-slot-{}-{fault:?}", std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            let mut host = open(&path);
+            host.stage_slot_candidate(&grant, &encode_canonical_cbor_v1(&owner_add()).unwrap())
+                .unwrap();
+            host.tick_once().unwrap();
+            host.stage_slot_candidate(&grant, &bytes).unwrap();
+            host.inject_runtime_wal_filesystem_fault_for_test(FilesystemWalFaultPlan::fail_next(
+                fault,
+            ))
+            .unwrap();
+            let result = host.tick_once();
+            if !committed {
+                assert!(result.is_err());
+            }
+            if result.is_err() {
+                assert!(host.slot_result(&bound.id).is_none());
+                assert_eq!(host.slot_snapshot(), 1);
+                assert!(host.stage_slot_candidate(&grant, &bytes).is_err());
+            }
+            drop(host);
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", "durable::tick_restarts_at_commit_boundary"])
+                .env("ECHO_SLOT_RECOVERY_CHILD", &path);
+            if committed {
+                child.env("ECHO_SLOT_COMMITTED", "1");
+            }
+            assert!(child.status().unwrap().success(), "{fault:?}");
+        }
+    }
+}

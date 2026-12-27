@@ -20,6 +20,10 @@
 //! same parent for the patch digest; the program's law, written by hand, for
 //! the edge; the profile for the tariff; one-admission-path.md ("Effects in
 //! the Tick, second step") for every disposition.
+//!
+//! For an `attempt` failure arm, compare the live receipt with an independent
+//! unit count. Compare its encoded charge with the one a fresh host reads
+//! from the WAL so a shared pricing error cannot pass by round trip alone.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

@@ -579,11 +579,11 @@ pub use warp_state::{WarpInstance, WarpState};
 pub use witnessed_suffix::{
     derive_witnessed_suffix_shell_digest, evaluate_witnessed_suffix_admission, export_suffix,
     import_suffix, CausalSuffixBundle, ExportSuffixObstruction, ExportSuffixRequest,
-    ImportSuffixRequest, ImportSuffixResult, WitnessedSuffixAdmissionContext,
-    WitnessedSuffixAdmissionOutcome, WitnessedSuffixAdmissionRequest,
-    WitnessedSuffixAdmissionResponse, WitnessedSuffixExportContext,
-    WitnessedSuffixLocalAdmissionPosture, WitnessedSuffixLocalAdmissionPostureError,
-    WitnessedSuffixShell,
+    ImportSuffixRequest, ImportSuffixResult, VerifiedSuffixMapping,
+    WitnessedSuffixAdmissionContext, WitnessedSuffixAdmissionOutcome,
+    WitnessedSuffixAdmissionRequest, WitnessedSuffixAdmissionResponse,
+    WitnessedSuffixExportContext, WitnessedSuffixLocalAdmissionPosture,
+    WitnessedSuffixLocalAdmissionPostureError, WitnessedSuffixShell,
 };
 pub use worldline::{
     ApplyError, AtomWrite, AtomWriteSet, HashTriplet, OutputFrameSet, WorldlineId,

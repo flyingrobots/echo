@@ -282,6 +282,24 @@ These must be settled before the design can be implemented.
 Both are cited as the origin of the vocabulary and the rules. Neither is
 evidence that Echo implements them.
 
+## Minimum retention for a braid shell
+
+Keep the settlement coordinate, target worldline, comparison basis, ordered
+members and verdicts, policy identity, outcome, posture and witness with the
+shell digest. Preserve the records needed to validate the shell by digest.
+For a derived shell with `collapsed_from` or an obstruction with
+`obstructed_from`, also retain the plural parent named by that digest.
+The child can pass digest validation alone. During replay,
+`replay_braid_shell` retrieves and validates the parent and checks that its
+outcome is plural. A missing or nonplural parent yields `InvalidLineageParent`.
+An auditor can check which members received which verdict under the named
+policy. Missing or inconsistent records obstruct that check.
+
+The self-witness checks integrity. It supplies no independent attestation.
+Replaying a judgment neither reruns the source histories nor applies their
+patches. A member reference grants no right to reveal its payload, transport
+its history or rely on the judgment at a different basis.
+
 ## Current implementation
 
 The runtime does not implement this design. It implements the local half.

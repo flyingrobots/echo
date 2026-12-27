@@ -3518,3 +3518,54 @@ fn a_lease_stays_with_the_log_it_locked_when_the_process_changes_directory() {
         );
     }
 }
+
+#[cfg(feature = "trusted_runtime")]
+#[path = "support/slot_fixture.rs"]
+mod slot_fixture;
+#[cfg(feature = "trusted_runtime")]
+#[path = "support/slot_recovery.rs"]
+mod slot_recovery;
+
+#[cfg(feature = "trusted_runtime")]
+fn finish_slot_fixture(root: &Path) {
+    must_ok(fs::remove_dir_all(root));
+}
+
+#[cfg(feature = "trusted_runtime")]
+fn run_slot_recovery(root: &Path, committed: bool) {
+    child_process::run_child_phase(
+        &must_ok(std::env::current_exe()),
+        "recover_slot_in_fresh_process",
+        if committed {
+            "committed"
+        } else {
+            "uncommitted"
+        },
+        "ECHO_SLOT_RECOVERY_ROOT",
+        root.as_os_str(),
+        "ECHO_SLOT_RECOVERY_PHASE",
+        root,
+    );
+    assert!(
+        root.join("recovery-verified").is_file(),
+        "child must run the recovery assertions"
+    );
+}
+
+#[cfg(feature = "trusted_runtime")]
+#[test]
+#[ignore = "invoked by slot_recovery::tick_restarts_at_commit_boundary"]
+fn recover_slot_in_fresh_process() {
+    let root = PathBuf::from(must_some(
+        std::env::var_os("ECHO_SLOT_RECOVERY_ROOT"),
+        "fixture root",
+    ));
+    let phase = must_ok(std::env::var("ECHO_SLOT_RECOVERY_PHASE"));
+    let committed = match phase.as_str() {
+        "committed" => true,
+        "uncommitted" => false,
+        _ => panic!("unexpected phase"),
+    };
+    slot_recovery::check_recovery(&root, committed);
+    must_ok(fs::write(root.join("recovery-verified"), phase));
+}

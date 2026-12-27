@@ -3612,7 +3612,7 @@ fn validate_invocation_schema_bindings(
         (InvocationInputKind::AuthorityFacts, 2),
         (InvocationInputKind::LowerabilityFacts, 1),
         (InvocationInputKind::TargetIr, 2),
-        (InvocationInputKind::Auxiliary, 7),
+        (InvocationInputKind::Auxiliary, 9),
     ] {
         let actual = source
             .invocation_inputs
@@ -3903,6 +3903,8 @@ fn expected_input_domain(input: &InvocationInputDeclaration) -> &'static str {
         InvocationInputKind::TargetIr => "edict.target-ir.artifact/v1",
         InvocationInputKind::Auxiliary => match input.role.as_str() {
             "adapter.echo-operation" => "edict.lawpack-adapter/v1",
+            "collections-slot.package" => "ambyte.collections.artifact/v1",
+            "collections-slot.requirement" => "echo.collections-slot-requirement/v1",
             "exports.echo-operation" => "edict.lawpack-exports/v1",
             "executable-operation-package.echo" => "echo.operation-package/v1",
             "result-projection.echo-operation" => "edict.result-projection.artifact/v1",
@@ -3952,6 +3954,8 @@ const fn invocation_output_kind_name(kind: InvocationOutputKind) -> &'static str
 
 fn expected_schema_root(domain: &str) -> Option<&'static str> {
     match domain {
+        "ambyte.collections.artifact/v1" => Some("echo-slot-candidate"),
+        "echo.collections-slot-requirement/v1" => Some("echo-slot-requirement"),
         "edict.authority-facts/v1" => Some("authority-facts"),
         "edict.core.module/v1" => Some("core-module"),
         "edict.lawpack-adapter/v1" => Some("lawpack-adapter"),

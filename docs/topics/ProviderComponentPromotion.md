@@ -25,7 +25,7 @@ record's field contract. This page owns the contributor workflow.
 > batched promotions. See the
 > [promotion waiting room RFC](../architecture/promotion-waiting-room-rfc.md)
 > and its [decision record, ADR 0027](../adr/0027-promotion-waiting-room.md).
-> It is not implemented. Until its activation gates and acceptance witnesses
+> Queue activation is pending. Until its activation gates and acceptance witnesses
 > pass, the per-PR workflow on this page stays in force and every step below
 > applies unchanged.
 
@@ -315,6 +315,48 @@ flowchart TD
 
 The diagram shows the loop in the procedure below; it omits the ordinary
 review and CI gates every pull request also passes.
+
+## External inputs at queue admission
+
+For a pull request into `promotion-queue`, the Queue inputs job runs the
+base branch's [verifier](../../scripts/admission/verify.ts) and
+[inventory](../../scripts/admission/inventory.ts) against the proposed merge.
+To inspect a committed candidate locally, run
+`node --experimental-strip-types scripts/admission/run.ts .` from the
+trusted checkout with Node 24. Replace the final dot with the candidate
+checkout directory to compare another HEAD. The JSON log names the candidate
+and reports each source, identity, criterion and result. Any refusal exits 1.
+Missing lookups refuse admission, including public API rate limits.
+
+The inventory binds the component scan and root Cargo lockfile. As a
+conservative completeness check it also binds the entire recursive Git tree
+(SHA-256 of NUL-delimited `git ls-tree -rz HEAD` entries excluding the
+inventory, which must separately match the base). Even unrelated tree changes
+require fresh review under this interim policy. A pin edit cannot approve
+itself. Before activation, replace this broad check with an equally complete
+classification of build and witness inputs and protect the workflow itself.
+
+- The C010 host script pins the Ambyte compiler and four earlier Echo
+  providers. The W9 and core-cost witness manifests still spell the renamed
+  Ambyte repository as flyingrobots/amblicit. Verify each exact commit against
+  the current main ref in its canonical repository.
+- The Ambyte contract pair and host fixtures have reviewed SHA-256 values
+  tied to upstream commits, including the former flyingrobots/edict origins.
+  The verifier checks these local bytes and origin ancestry. A named release
+  contract additionally requires a published tag and matching asset digest.
+- The local Wesley generator consumes wesley-core 0.3.0-alpha.4 from crates.io.
+  Cargo.lock records SHA-256
+  `e7c00693d0a53ef708d3965b4d32ab02efd92fb3fabb5231c666d9209d3f32b6`.
+  The inventory reports each external package in every tracked Cargo.lock,
+  including experiments/echo-keep. Git entries retain the source and locked
+  revision even when several packages share one commit.
+  Archive availability and independent checksum verification remain open.
+- Remaining fixture trees (including historical Wesley schemas, compiler
+  captures and the xtask operation corpus) need individual provenance review.
+  Rust 1.96.0, the 1.90.0 Wasm target, the digest-pinned Rust builder,
+  mutable workflow actions and runner packages still lack complete publication
+  evidence. These gaps block every queue admission until resolved. Ordinary
+  pull requests into main keep the existing procedure.
 
 ## Automatic routing
 

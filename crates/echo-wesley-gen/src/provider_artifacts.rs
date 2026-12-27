@@ -57,6 +57,48 @@ const PROVIDER_SCHEMA_SUFFIX: &str = r#"
 ; package bytes. They confer no Echo runtime authority, component installation,
 ; Action admission, scheduler selection, or Tick publication.
 
+; The public slot route carries only candidates and their derived requirement.
+; The components check the support and mutation closures after schema validation.
+echo-slot-requirement = {
+  apiVersion: "ambyte.collections.artifact/v1",
+  semanticsId: "ambyte.collections/v1",
+  semanticsDigest: bstr .size 32,
+  features: ["slot"],
+}
+echo-slot-candidate = {
+  apiVersion: "ambyte.collections.artifact/v1",
+  semantics: { id: "ambyte.collections/v1", digest: sha256-digest },
+  features: ["slot"],
+  kind: "candidate",
+  body: {
+    operation: { sourceCore: resource-ref, intent: tstr },
+    basis: { root: echo-slot-root, snapshot: bstr, evidence: echo-slot-value },
+    limits: {
+      work: uint, scan: uint, results: uint, requests: uint,
+      ownerDepth: uint, groupDepth: uint, contentNodes: uint, contentLinks: uint,
+    },
+    requests: [* echo-slot-request],
+    support: [* echo-slot-fact],
+    mutations: [* echo-slot-mutation],
+    ensures: [],
+    workUsed: uint,
+  },
+}
+echo-slot-root = { targetProfile: resource-ref, world: bstr, root: bstr }
+echo-slot-value = { type: resource-ref, value: any }
+echo-slot-collection = {
+  namespace: resource-ref, root: echo-slot-root,
+  owner: [* { field: tstr, key: echo-slot-value }], field: tstr,
+}
+echo-slot-place = { collection: echo-slot-collection, key: echo-slot-value }
+echo-slot-fact = { kind: "range", subject: echo-slot-collection, evidence: echo-slot-value }
+               / { kind: "slot" / "owner" / "children", subject: echo-slot-place, evidence: echo-slot-value }
+echo-slot-request = { kind: "group", requests: [* echo-slot-request] }
+                  / { kind: "get", place: echo-slot-place }
+                  / echo-slot-mutation
+echo-slot-mutation = { kind: "add" / "replace", place: echo-slot-place, value: echo-slot-value }
+                   / { kind: "remove", place: echo-slot-place }
+
 generated-artifact-profile = {
   apiVersion: "echo.generated-artifact-profile/v1",
   targetProfile: tstr,

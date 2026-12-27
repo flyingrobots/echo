@@ -1370,7 +1370,8 @@ Structural acceptance does not establish source authentication, helper typing,
 capability support, costs or execution. The checked components include the
 independent `core.fold/v1` judgments described above. The generator uses one
 current semantic declaration and the
-package validator requires its exact 32-binding inventory.
+package validator requires its exact 36-binding inventory, including the
+[slot candidate and requirement](../../schemas/edict-provider/package/README.md).
 
 The native lowerer and independent verifier accept exactly one source artifact
 in their existing invocation closure: the legacy `edict-source` byte string
@@ -1399,7 +1400,7 @@ bodies or replace Ambyte's import-graph authentication.
 
 The current semantic declaration includes the source-module input alternative
 and its schema binding. Generation and raw package admission use the same
-current 32-binding inventory, including `source-closure`.
+current 36-binding inventory, including `source-closure`.
 
 Contract-pack admission fixes both byte identities and the input size ceiling
 before parsing; historical and mixed publications reject. This is structural

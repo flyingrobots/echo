@@ -79,6 +79,7 @@ fn only_the_cases_about_authority_to_read_are_skipped() {
             "a_caller_that_may_only_discover_is_told_what_is_there_and_no_content",
             "a_caller_that_may_only_read_content_is_told_of_no_absence",
             "a_caller_that_may_discover_and_read_is_told_both",
+            "a_name_read_without_the_authority_to_discover_gets_one_denial",
         ])
     );
 }

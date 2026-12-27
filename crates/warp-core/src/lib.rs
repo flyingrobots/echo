@@ -74,6 +74,8 @@ mod echo_operation;
 pub mod edict_effects;
 #[cfg(feature = "trusted_runtime")]
 mod effect_package_host;
+#[cfg(feature = "trusted_runtime")]
+pub mod scoped_history;
 // Compile the same data checker without exposing trusted-host helper APIs.
 #[cfg(not(feature = "trusted_runtime"))]
 #[allow(dead_code, unused_imports)]
@@ -101,6 +103,8 @@ mod execution_graph_view;
 pub mod external_action;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod external_action_adapter;
+#[cfg(all(feature = "trusted_runtime", not(target_arch = "wasm32")))]
+pub mod fenced_realm;
 mod footprint;
 /// Footprint enforcement guard for parallel execution.
 ///
@@ -564,22 +568,23 @@ pub use trusted_runtime_host::{
     EchoOperationContextErrorV1, EvidenceCatalogPosture, FalseBasisCommit, GrantedAtomRead,
     GrantedAtomReadError, GrantedDiscoveryError, GrantedNodeDiscovery, GrantedNodePresence,
     HostSessionError, HostSessionId, HostSessionState, LateGrantRefusal, RuntimeWalActivationGap,
-    TrustedRuntimeApp, TrustedRuntimeHost, TrustedRuntimeHostError, TrustedRuntimeHostParts,
-    TrustedRuntimeHostRunReport, TrustedRuntimeWal, TrustedRuntimeWalConfig,
-    TrustedRuntimeWalError, TrustedRuntimeWalRecovery, TrustedRuntimeWalStoreKind, UnfinishedWork,
-    WitnessedCausalAnchorAdmission, DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1,
-    MAX_GRANTED_ATOM_READ_BYTES, MAX_LIVE_HOST_SESSIONS,
+    SlotReceiptEntry, TrustedRuntimeApp, TrustedRuntimeHost, TrustedRuntimeHostError,
+    TrustedRuntimeHostParts, TrustedRuntimeHostRunReport, TrustedRuntimeWal,
+    TrustedRuntimeWalConfig, TrustedRuntimeWalError, TrustedRuntimeWalRecovery,
+    TrustedRuntimeWalStoreKind, UnfinishedWork, WitnessedCausalAnchorAdmission,
+    DEFAULT_BOUNDED_READ_OBSERVATION_CACHE_BYTES_V1, MAX_GRANTED_ATOM_READ_BYTES,
+    MAX_LIVE_HOST_SESSIONS,
 };
 pub use tx::TxId;
 pub use warp_state::{WarpInstance, WarpState};
 pub use witnessed_suffix::{
     derive_witnessed_suffix_shell_digest, evaluate_witnessed_suffix_admission, export_suffix,
     import_suffix, CausalSuffixBundle, ExportSuffixObstruction, ExportSuffixRequest,
-    ImportSuffixRequest, ImportSuffixResult, WitnessedSuffixAdmissionContext,
-    WitnessedSuffixAdmissionOutcome, WitnessedSuffixAdmissionRequest,
-    WitnessedSuffixAdmissionResponse, WitnessedSuffixExportContext,
-    WitnessedSuffixLocalAdmissionPosture, WitnessedSuffixLocalAdmissionPostureError,
-    WitnessedSuffixShell,
+    ImportSuffixRequest, ImportSuffixResult, VerifiedSuffixMapping,
+    WitnessedSuffixAdmissionContext, WitnessedSuffixAdmissionOutcome,
+    WitnessedSuffixAdmissionRequest, WitnessedSuffixAdmissionResponse,
+    WitnessedSuffixExportContext, WitnessedSuffixLocalAdmissionPosture,
+    WitnessedSuffixLocalAdmissionPostureError, WitnessedSuffixShell,
 };
 pub use worldline::{
     ApplyError, AtomWrite, AtomWriteSet, HashTriplet, OutputFrameSet, WorldlineId,

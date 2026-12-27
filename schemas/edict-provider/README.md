@@ -15,8 +15,8 @@ The current source is
 The one current declaration includes both raw source and authenticated source
 closure as distinct invocation inputs, with their owning schema bindings.
 Generation binds these exact bytes to the sole current upstream contract pack.
-The production package inventory is the exact 32-binding set; historical
-publication variants and their 31-binding package path are not admitted.
+The production package requires exactly 36 schema bindings, including the
+[slot candidate and requirement](package/README.md) for the public consumer.
 
 ## Authority
 
@@ -178,11 +178,8 @@ unsupported output-role overclaim remains a typed refusal with neither response
 nor manifest. Independent fresh-store replay and separate host processes
 reproduce all three completed outcomes identically. Both checked components
 remain uninstalled package material; neither they nor the generated
-authority-facts documents are runtime Echo authority. The promoted lowerer is
-533,655 bytes with SHA-256
-`df515cc07804b1ff1f616cbe48b75e6373fd5427bcad3a12141002dfb4a2f5a4`; the
-promoted verifier is 571,432 bytes with SHA-256
-`4311ddde4d0f6acabf4d0c10a693bb2b92dbf9719d094b1adde9c93897d885f5`.
+authority-facts documents are runtime Echo authority. The [promotion record](components/v1/promotion.json)
+binds the exact component, package and manifest digests.
 
 The checked schema/components also support the explicit
 `compiler-produced-bounded-read/v1` configuration with required `maxReads`

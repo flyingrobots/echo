@@ -56,7 +56,7 @@ const fn nibble(byte: u8) -> u8 {
     }
 }
 
-const fn hex32(text: &str) -> [u8; 32] {
+pub(crate) const fn hex32(text: &str) -> [u8; 32] {
     let bytes = text.as_bytes();
     let mut out = [0_u8; 32];
     let mut index = 0;
@@ -311,7 +311,7 @@ pub fn judge_slot_artifact(
     Ok(artifact)
 }
 
-fn budget(limits: &Limits, ceilings: &Limits) -> Result<(), JudgmentError> {
+pub(crate) fn budget(limits: &Limits, ceilings: &Limits) -> Result<(), JudgmentError> {
     let pairs = [
         ("work", limits.work, ceilings.work),
         ("scan", limits.scan, ceilings.scan),

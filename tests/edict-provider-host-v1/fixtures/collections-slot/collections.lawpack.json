@@ -1,0 +1,383 @@
+{
+  "schema": "edict.lawpack-authoring/v1",
+  "id": "ambyte.collections",
+  "version": "1",
+  "acceptedCoreAbi": [
+    "edict.core/v1"
+  ],
+  "dependencies": [],
+  "exportsCoordinate": "ambyte.collections.exports/v1",
+  "exports": {
+    "types": [
+      {
+        "coordinate": "ambyte.collections@1.Field",
+        "definition": "String<max=64,canonical=raw-utf8>"
+      },
+      {
+        "coordinate": "ambyte.collections@1.Key",
+        "definition": "Bytes<max=32>"
+      },
+      {
+        "coordinate": "ambyte.collections@1.Owner",
+        "definition": "Nominal<List<Record<field:String<max=64,canonical=raw-utf8>,key:Bytes<max=32>>,max=4>>"
+      },
+      {
+        "coordinate": "ambyte.collections@1.Place",
+        "definition": "Record<field:ambyte.collections@1.Field,key:ambyte.collections@1.Key,owner:ambyte.collections@1.Owner>"
+      },
+      {
+        "coordinate": "ambyte.collections@1.Payload",
+        "definition": "Bytes<max=256>"
+      },
+      {
+        "coordinate": "ambyte.collections@1.Seen",
+        "definition": "Nominal<Bytes<exact=32>>"
+      },
+      {
+        "coordinate": "ambyte.collections@1.Reading",
+        "definition": "Record<seen:ambyte.collections@1.Seen,value:Option<ambyte.collections@1.Payload>>"
+      },
+      {
+        "coordinate": "ambyte.collections@1.Description",
+        "definition": "Nominal<Record<focus:ambyte.collections@1.Place,permits:List<String<max=8,canonical=raw-utf8>,max=5>>>"
+      },
+      {
+        "coordinate": "ambyte.collections@1.Write",
+        "definition": "Record<place:ambyte.collections@1.Place,seen:ambyte.collections@1.Seen,value:ambyte.collections@1.Payload>"
+      },
+      {
+        "coordinate": "ambyte.collections@1.Removal",
+        "definition": "Record<place:ambyte.collections@1.Place,seen:ambyte.collections@1.Seen>"
+      },
+      {
+        "coordinate": "ambyte.collections@1.Done",
+        "definition": "Record<>"
+      }
+    ],
+    "constants": [],
+    "pureFunctions": [],
+    "effects": [
+      {
+        "coordinate": "ambyte.collections@1.get",
+        "typeParameters": [],
+        "inputType": "ambyte.collections@1.Place",
+        "outputType": "ambyte.collections@1.Reading",
+        "executionClass": "runtime",
+        "effectKindHint": "read",
+        "footprintObligation": "ambyte.collections@1.slotFootprint",
+        "costObligation": "ambyte.collections@1.budget",
+        "effectFailures": {
+          "ownerMissing": {
+            "authorityClass": "domainMappable",
+            "payloadType": "ambyte.collections@1.Place"
+          },
+          "unavailable": {
+            "authorityClass": "resourceFault",
+            "payloadType": "ambyte.collections@1.Place"
+          },
+          "incomplete": {
+            "authorityClass": "resourceFault",
+            "payloadType": "ambyte.collections@1.Place"
+          }
+        },
+        "guardSupport": true
+      },
+      {
+        "coordinate": "ambyte.collections@1.add",
+        "typeParameters": [],
+        "inputType": "ambyte.collections@1.Write",
+        "outputType": "ambyte.collections@1.Done",
+        "executionClass": "runtime",
+        "effectKindHint": "create",
+        "footprintObligation": "ambyte.collections@1.slotFootprint",
+        "costObligation": "ambyte.collections@1.budget",
+        "effectFailures": {
+          "ownerMissing": {
+            "authorityClass": "domainMappable",
+            "payloadType": "ambyte.collections@1.Place"
+          },
+          "alreadyPresent": {
+            "authorityClass": "domainMappable",
+            "payloadType": "ambyte.collections@1.Place"
+          }
+        },
+        "guardSupport": true
+      },
+      {
+        "coordinate": "ambyte.collections@1.replace",
+        "typeParameters": [],
+        "inputType": "ambyte.collections@1.Write",
+        "outputType": "ambyte.collections@1.Done",
+        "executionClass": "runtime",
+        "effectKindHint": "replace",
+        "footprintObligation": "ambyte.collections@1.slotFootprint",
+        "costObligation": "ambyte.collections@1.budget",
+        "effectFailures": {
+          "ownerMissing": {
+            "authorityClass": "domainMappable",
+            "payloadType": "ambyte.collections@1.Place"
+          },
+          "notFound": {
+            "authorityClass": "domainMappable",
+            "payloadType": "ambyte.collections@1.Place"
+          }
+        },
+        "guardSupport": true
+      },
+      {
+        "coordinate": "ambyte.collections@1.remove",
+        "typeParameters": [],
+        "inputType": "ambyte.collections@1.Removal",
+        "outputType": "ambyte.collections@1.Done",
+        "executionClass": "runtime",
+        "effectKindHint": "delete",
+        "footprintObligation": "ambyte.collections@1.slotFootprint",
+        "costObligation": "ambyte.collections@1.budget",
+        "effectFailures": {
+          "ownerMissing": {
+            "authorityClass": "domainMappable",
+            "payloadType": "ambyte.collections@1.Place"
+          },
+          "notFound": {
+            "authorityClass": "domainMappable",
+            "payloadType": "ambyte.collections@1.Place"
+          },
+          "notEmpty": {
+            "authorityClass": "domainMappable",
+            "payloadType": "ambyte.collections@1.Place"
+          }
+        },
+        "guardSupport": true
+      },
+      {
+        "coordinate": "ambyte.collections@1.commit",
+        "typeParameters": [],
+        "inputType": "ambyte.collections@1.Done",
+        "outputType": "ambyte.collections@1.Done",
+        "executionClass": "runtime",
+        "effectKindHint": "custom",
+        "footprintObligation": "ambyte.collections@1.slotFootprint",
+        "costObligation": "ambyte.collections@1.budget",
+        "effectFailures": {
+          "capacity": {
+            "authorityClass": "domainMappable",
+            "payloadType": "ambyte.collections@1.Done"
+          },
+          "ownerSurvival": {
+            "authorityClass": "domainMappable",
+            "payloadType": "ambyte.collections@1.Done"
+          },
+          "duplicateMutation": {
+            "authorityClass": "domainMappable",
+            "payloadType": "ambyte.collections@1.Done"
+          }
+        },
+        "guardSupport": true
+      }
+    ],
+    "obstructions": [
+      {
+        "coordinate": "ambyte.collections@1.OwnerUnavailable",
+        "authorityClass": "resourceFault",
+        "payloadSchema": "ambyte.collections@1.Done"
+      },
+      {
+        "coordinate": "ambyte.collections@1.Unavailable",
+        "authorityClass": "resourceFault",
+        "payloadSchema": "ambyte.collections@1.Done"
+      },
+      {
+        "coordinate": "ambyte.collections@1.Incomplete",
+        "authorityClass": "resourceFault",
+        "payloadSchema": "ambyte.collections@1.Done"
+      },
+      {
+        "coordinate": "ambyte.collections@1.AlreadyPresent",
+        "authorityClass": "domainMappable",
+        "payloadSchema": "ambyte.collections@1.Done"
+      },
+      {
+        "coordinate": "ambyte.collections@1.NotFound",
+        "authorityClass": "domainMappable",
+        "payloadSchema": "ambyte.collections@1.Done"
+      },
+      {
+        "coordinate": "ambyte.collections@1.NotEmpty",
+        "authorityClass": "domainMappable",
+        "payloadSchema": "ambyte.collections@1.Done"
+      },
+      {
+        "coordinate": "ambyte.collections@1.Capacity",
+        "authorityClass": "domainMappable",
+        "payloadSchema": "ambyte.collections@1.Done"
+      },
+      {
+        "coordinate": "ambyte.collections@1.OwnerSurvival",
+        "authorityClass": "domainMappable",
+        "payloadSchema": "ambyte.collections@1.Done"
+      },
+      {
+        "coordinate": "ambyte.collections@1.DuplicateMutation",
+        "authorityClass": "domainMappable",
+        "payloadSchema": "ambyte.collections@1.Done"
+      }
+    ],
+    "operationProfiles": {
+      "ambyte.collections@1.slotOperation": {
+        "opticTemplate": {
+          "opticKind": "affectReintegration",
+          "boundaryKind": "affect",
+          "supportPolicy": "ambyte.collections@1.witnessedSupport",
+          "lossDisposition": "ambyte.collections@1.lossless",
+          "basisTemplate": "ambyte.collections@1.exactHeadBasis",
+          "apertureRequirement": {
+            "kind": "abstractFootprintObligation",
+            "reference": "ambyte.collections@1.slotFootprint"
+          }
+        },
+        "effectPredicate": "ambyte.collections@1.slotEffects"
+      }
+    }
+  },
+  "targetAdapters": [
+    {
+      "coordinate": "ambyte.collections.echo-adapter/v1",
+      "output": "adapter.cbor",
+      "acceptedTargetProfile": {
+        "id": "echo.dpo@2",
+        "digest": "sha256:4e60b1297d4d5e38bb9029d225a7074c9e0a7932792cb8644276cdf7ceeb173c"
+      },
+      "acceptedTargetIr": {
+        "id": "ambyte.collections.artifact/v1",
+        "digest": "sha256:4b1ece5814301afe8f56359a227b41665e5137f53e11f01c2c9a20a98807f0e2"
+      },
+      "operationProfiles": {
+        "ambyte.collections@1.slotOperation": {
+          "core": "continuum.profile.graph-effects/v1",
+          "semanticEffects": [
+            "ambyte.collections@1.get",
+            "ambyte.collections@1.add",
+            "ambyte.collections@1.replace",
+            "ambyte.collections@1.remove",
+            "ambyte.collections@1.commit"
+          ],
+          "budgetObligation": "ambyte.collections@1.budget",
+          "targetConfiguration": {
+            "local": "echo-collections-config"
+          }
+        }
+      },
+      "effectImplementations": {
+        "ambyte.collections@1.get": {
+          "targetIntrinsic": "echo.dpo@2.collections-slot-get",
+          "targetConfiguration": {
+            "local": "echo-collections-config"
+          },
+          "writeClass": "read",
+          "footprintObligation": "ambyte.collections@1.slotFootprint",
+          "costObligation": "ambyte.collections@1.budget",
+          "failureMappings": {
+            "ownerMissing": "ambyte.collections@1.OwnerUnavailable",
+            "unavailable": "ambyte.collections@1.Unavailable",
+            "incomplete": "ambyte.collections@1.Incomplete"
+          }
+        },
+        "ambyte.collections@1.add": {
+          "targetIntrinsic": "echo.dpo@2.collections-slot-add",
+          "targetConfiguration": {
+            "local": "echo-collections-config"
+          },
+          "writeClass": "create",
+          "footprintObligation": "ambyte.collections@1.slotFootprint",
+          "costObligation": "ambyte.collections@1.budget",
+          "failureMappings": {
+            "ownerMissing": "ambyte.collections@1.OwnerUnavailable",
+            "alreadyPresent": "ambyte.collections@1.AlreadyPresent"
+          }
+        },
+        "ambyte.collections@1.replace": {
+          "targetIntrinsic": "echo.dpo@2.collections-slot-replace",
+          "targetConfiguration": {
+            "local": "echo-collections-config"
+          },
+          "writeClass": "replace",
+          "footprintObligation": "ambyte.collections@1.slotFootprint",
+          "costObligation": "ambyte.collections@1.budget",
+          "failureMappings": {
+            "ownerMissing": "ambyte.collections@1.OwnerUnavailable",
+            "notFound": "ambyte.collections@1.NotFound"
+          }
+        },
+        "ambyte.collections@1.remove": {
+          "targetIntrinsic": "echo.dpo@2.collections-slot-remove",
+          "targetConfiguration": {
+            "local": "echo-collections-config"
+          },
+          "writeClass": "delete",
+          "footprintObligation": "ambyte.collections@1.slotFootprint",
+          "costObligation": "ambyte.collections@1.budget",
+          "failureMappings": {
+            "ownerMissing": "ambyte.collections@1.OwnerUnavailable",
+            "notFound": "ambyte.collections@1.NotFound",
+            "notEmpty": "ambyte.collections@1.NotEmpty"
+          }
+        },
+        "ambyte.collections@1.commit": {
+          "targetIntrinsic": "echo.dpo@2.collections-slot-commit",
+          "targetConfiguration": {
+            "local": "echo-collections-config"
+          },
+          "writeClass": "custom",
+          "footprintObligation": "ambyte.collections@1.slotFootprint",
+          "costObligation": "ambyte.collections@1.budget",
+          "failureMappings": {
+            "capacity": "ambyte.collections@1.Capacity",
+            "ownerSurvival": "ambyte.collections@1.OwnerSurvival",
+            "duplicateMutation": "ambyte.collections@1.DuplicateMutation"
+          }
+        }
+      },
+      "budgets": {
+        "ambyte.collections@1.budget": {
+          "maxSteps": 4096,
+          "maxAllocatedBytes": 65536,
+          "maxOutputBytes": 512
+        }
+      }
+    }
+  ],
+  "verifier": {
+    "class": "declarative",
+    "ruleset": {
+      "local": "rules"
+    }
+  },
+  "compatibility": {
+    "id": "ambyte.collections.compatibility/v1",
+    "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "conformanceFixtureCorpus": {
+    "id": "ambyte.collections.fixtures/v1",
+    "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "localResources": [
+    {
+      "name": "echo-collections-config",
+      "coordinate": "ambyte.collections.echo-config/v1",
+      "output": "echo-collections-config.cbor",
+      "value": {
+        "apiVersion": "ambyte.collections.echo-config/v1"
+      }
+    },
+    {
+      "name": "rules",
+      "coordinate": "ambyte.collections.verifier-rules/v1",
+      "output": "verifier-rules.cbor",
+      "value": {
+        "opcodes": {
+          "$edictBytes": "00"
+        }
+      }
+    }
+  ]
+}

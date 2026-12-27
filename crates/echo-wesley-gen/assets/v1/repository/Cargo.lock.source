@@ -1926,11 +1926,13 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "console_error_panic_hook",
+ "echo-file-aperture",
  "echo-registry-api",
  "echo-wasm-abi",
  "js-sys",
  "serde",
  "serde-value",
+ "tempfile",
  "warp-core",
  "wasm-bindgen",
  "web-sys",

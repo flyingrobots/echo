@@ -49,6 +49,9 @@ serde-value = "0.7"
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = false
 
+[[test]]
+name = "file_import"
+required-features = ["engine"]
 
 [lints]
 workspace = true

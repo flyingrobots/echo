@@ -3,6 +3,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Integration test for the echo-wesley-gen CLI (Wesley IR -> Rust code).
 
+#[path = "generation/enums.rs"]
+mod enums;
+
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -2021,9 +2024,10 @@ fn test_generate_no_std_minicbor() {
     assert!(stdout.contains("use alloc::vec::Vec;"));
 
     // Verify minicbor artifacts
-    assert!(stdout.contains("use minicbor::{Encode, Decode};"));
-    assert!(stdout
-        .contains("#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Encode, Decode)]"));
+    let compact = stdout.split_whitespace().collect::<String>();
+    assert!(compact.contains(
+        "#[derive(Debug,Clone,PartialEq,Serialize,Deserialize,minicbor::Encode,minicbor::Decode)]"
+    ));
     assert!(stdout.contains("#[cbor(index_only)]"));
     assert!(stdout.contains("#[n(0u64)]"));
     assert!(stdout.contains("#[n(1u64)]"));

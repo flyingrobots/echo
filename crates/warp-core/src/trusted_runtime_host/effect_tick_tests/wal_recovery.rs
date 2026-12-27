@@ -6,6 +6,8 @@
 //! match the fixed-operation atom-write proof (jedit#420): after durable
 //! acceptance and before the Tick, and after the Tick.
 
+mod c022;
+
 use super::*;
 use crate::echo_operation::{inject_outside_keys_for_test, inject_oversized_patch_for_test};
 

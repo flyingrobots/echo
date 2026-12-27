@@ -19,6 +19,8 @@ use echo_edict_canonical::{
 extern crate self as echo_edict_provider_lowerer;
 mod artifact_binding;
 pub mod collections_slot;
+/** Independent, non-publishing bounded traversal judgment. */
+pub use echo_collections_slot::traversal as collections_traversal;
 #[cfg(target_arch = "wasm32")]
 mod component;
 pub mod effect_contract;

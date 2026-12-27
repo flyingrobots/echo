@@ -152,3 +152,5 @@ impl SlotArtifact {
 }
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
+
+pub use encode::traversal;

@@ -489,6 +489,35 @@ generator `--check` commands alone do not exercise the package corpus pins.
 After the push, `G4 independent build comparison` passes on the new head:
 its two candidates equal the checked-in bytes.
 
+## Exact candidate activation blocker
+
+Keep the waiting-room protocol disabled on both targets. The protection
+inspection on 2026-12-26 found the following effective branch rules.
+
+| Target | Ruleset | Strict required checks | Merge queue |
+| --- | --- | --- | --- |
+| `main` | 9174777 | Off | Absent |
+| `promotion-queue` | 28783412 | Off | Absent |
+
+To repeat the inspection, run `gh api repos/flyingrobots/echo/rules/branches/main`
+and repeat with `promotion-queue` in place of `main`. Inspect
+`parameters.strict_required_status_checks_policy`
+on the `required_status_checks` rule and look for a `merge_queue` rule. At revision `60bc1f2e3`, no workflow
+under `.github/workflows` subscribes to `merge_group`.
+
+Suppose checks pass on a candidate built from base B and head H. If a
+concurrent merge advances B while H stays fixed, these rules do not require
+a fresh result for the new combination. If H changes, even a fresh check on
+the new head alone cannot prove which integrated tree will land.
+
+Before activation, demonstrate on **each** target that the protected merge
+accepts the checked candidate or its proven identical tree. Repeat with a
+concurrent base advance and a head replacement separately. Both must
+invalidate the old authorization at merge time. Retain the checked and landed
+identities and both refusals as evidence for
+[RFC section 9.3](../architecture/promotion-waiting-room-rfc.md#93-review-and-exact-integration-candidate).
+Ordinary PR procedures remain unchanged.
+
 ## Promote the queue
 
 > **Activation is gated.** The owner accepted the revised waiting-room RFC

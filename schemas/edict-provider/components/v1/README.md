@@ -109,8 +109,8 @@ is componentized with `wit-component` 0.251.0.
 The source WIT is the exact 7,392-byte Ambyte contract with SHA-256
 `2971fe44def7e51d5271dfc0f04f3088aa58754cffdc847681a587605aac749e`.
 
-The checked component is 1,457,234 bytes with SHA-256
-`bb7954aa1095c299faeeea7181ac382931c1f51b444b5696dc884595e966d52d`.
+The checked component is 1,457,263 bytes with SHA-256
+`5527bd0ad59376ee9cef9befe00031764c5cf856f6520477957a7835a848ceda`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/lowerer@1.0.0`. Its only imports are the frozen WIT's
@@ -121,9 +121,9 @@ capability imports.
 `verifier.echo-dpo.component.wasm` implements
 `edict:target-provider/verifier@1.0.0`. It uses the same immutable builder,
 authenticated Rust/Cargo identities, frozen WIT bytes, path-remapping law, and
-`wit-component` version recorded above. Its checked component is 1,378,103 bytes
+`wit-component` version recorded above. Its checked component is 1,378,132 bytes
 with SHA-256
-`105a2ae6e00251588bb3de5e979ccdaa355204d8beb553ade9cf4022cb56925b`.
+`c3859ade157cf2c29bc61a1e5583124b64e4f80b1902400ff1d83895a6efe227`.
 Its sole contract attestation is the top-level custom section
 `edict:target-provider-contract` containing
 `edict:target-provider/verifier@1.0.0`. Its only imports are the frozen WIT's
@@ -153,7 +153,12 @@ comparison its shorter operand. The lowerer also links `echo-edict-pure`
 Target IR intent under the `effect-bound-v1` provider schema with the 256 MiB and 2^29-step
 effect ceilings (flyingrobots/echo#1275, #1277), and preparation and the check use the `CERTIFIED_WORK` budget (flyingrobots/echo#1243), and the lowerer refuses an `effectBound` that disagrees with the `ambyte-tariff/3` bound computed in `echo-edict-pure` (flyingrobots/echo#1298, #1299, #1296), and the check reports the spend of reading declared type names (flyingrobots/echo#1239), and `certified_bound` delegates to `checked_bound`, which installation calls (flyingrobots/echo#1262), and the bound prices guard failure payloads and certificate recording types each declared name once (flyingrobots/echo#1307, #1305), and the lowerer refuses a configuration whose `maxAllocatedBytes` is below the judged static allocation bound (flyingrobots/echo#1313), and both admit, type and charge effect arm payloads (flyingrobots/echo#1312), and the verifier refuses a package whose `max_allocated_bytes` is below the judged static allocation bound (flyingrobots/echo#1319), and both refuse an effect arm payload that does not match its obstruction's `payloadSchema` (flyingrobots/echo#1327), and both parse a structural type form their decoders recognize as that form, refuse type text that is neither a recognized structural form nor a `named-ref` (never looking it up as a named type), and the bounded-read lowerer refuses a named `Int` record (flyingrobots/echo#1101), and the lowerer requires a read step's `obstructionFailures` to be the read kind's failure set in ascending bytewise order with no duplicates, as the verifier already did (flyingrobots/echo#1129). Both also run the collections slot judgment at their request boundary (flyingrobots/echo#1455). Both were built from source commit `7066e647` (#1856) by the two G4 candidate jobs of [det-gates run 51567399979](https://github.com/flyingrobots/echo/actions/runs/51567399979); both candidates were byte-identical for each component: lowerer `bb7954aa1095c299faeeea7181ac382931c1f51b444b5696dc884595e966d52d` (1,457,234 bytes), verifier `105a2ae6e00251588bb3de5e979ccdaa355204d8beb553ade9cf4022cb56925b` (1,378,103 bytes).
 
-Historical: the previous component pair, built from echo#1009's source (effect programs
+The two independent builds in [G4 run 52044380383](https://github.com/flyingrobots/echo/actions/runs/52044380383)
+used source commit `a01547116025aeb235179405b3928950d2d6f718`.
+Both pairs compared byte for byte locally before promotion. The traversal
+judgment is available to Rust callers. This build adds no traversal offer.
+
+Historical: an earlier component pair, built from echo#1009's source (effect programs
 call helpers from digest-pinned source modules, merged with main at
 `dc9dcbbf`: echo#1018's refusal reason codes, echo#1002's shared-read cost
 schedule and echo#1008), was independently reproduced by the two G4 candidate

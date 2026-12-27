@@ -518,3 +518,6 @@ fn a_change_at_the_last_snapshot_refuses_model_bound_and_applies_nothing() {
     );
     assert_eq!(store.clone_state(), before);
 }
+
+#[path = "tests/membership.rs"]
+mod membership;

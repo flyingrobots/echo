@@ -366,6 +366,11 @@ fn temp_runtime_wal_dir(label: &str) -> PathBuf {
     temp_runtime_wal_dir_in(&root, label, &TEMP_COUNTER)
 }
 
+fn remove_runtime_wal_dir(root: PathBuf) {
+    assert_eq!(root.parent(), Some(Path::new("target/warp-core-test-tmp")));
+    fs::remove_dir_all(root).expect("test WAL directory should be removable");
+}
+
 fn temp_runtime_wal_dir_in(root: &Path, label: &str, counter: &AtomicU64) -> PathBuf {
     for _ in 0..1024 {
         let unique = counter.fetch_add(1, Ordering::Relaxed);
@@ -929,7 +934,7 @@ fn inverse_intent_and_causal_receipt_history_survive_restart() {
         Err(CausalReceiptHistoryObstruction::CursorScopeMismatch)
     );
 
-    fs::remove_dir_all(wal_root).expect("test WAL directory should be removable");
+    remove_runtime_wal_dir(wal_root);
 }
 
 #[test]
@@ -1110,3 +1115,6 @@ fn serious_external_consumer_fixture_proves_hosted_contract_path() {
         .expect("receipt evidence should retain");
     assert_eq!(receipt_descriptor.byte_len, 29);
 }
+
+#[path = "external_consumer_contract_fixture_tests/scoped_history.rs"]
+mod scoped_history;

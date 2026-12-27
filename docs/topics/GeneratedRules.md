@@ -1794,13 +1794,22 @@ policy budgets, input binding and exact parent evidence. The admitted token
 retains the current invocation, including the absence of an effect anchor.
 Admission does not execute the compiled program or mutate the graph.
 
-Authored-effect Action execution remains unfinished. Scheduler admission and
-Action recovery inspection explicitly refuse that unsupported execution path;
-the direct preparation seam yields an obstruction rather than a fabricated
-successful patch. Fixed-operation Action evaluation and recovery continue to
-use their real anchors. Private mutation execution and whole-parent derivation
-do not enable Action execution. The physical arena, scoped-history admission,
-Tick integration and effect decision recovery remain required.
+For an admitted Edict effect, `TrustedRuntimeHost::dispatch_admitted_effect_v1`
+checks host ownership and repeats admission under the installed Action policy
+before submitting the edit. The admission identity binds the installed operation,
+invocation, policy and basis. Replacing the grant or retiring the authority
+profile invalidates the old admission. Advancing the parent also invalidates it.
+In each case dispatch returns `None` without enqueueing the edit or naming
+a new head.
+
+On success the host submits the exact-head Action and runs one scheduler Tick
+under the same exclusive borrow. The returned submission ID identifies the
+Action. Check `echo_operation_action_outcome_v1` for the committed effect and
+its commit coordinate. A busy scheduler can leave work pending. If the
+Action policy changes, the scheduler must admit a pending edit again under
+the new policy before execution, even when its parent is unchanged. A fresh host
+can recover a completed decision from the WAL after authority changes.
+Bounded reads keep their existing admitted-grant semantics.
 
 ### Runtime-owner package policy admission
 
@@ -1832,10 +1841,14 @@ This method is exposed only on runtime-owner hosts: `TrustedRuntimeHost`
 under the joint `native_rule_bootstrap` and `trusted_runtime` boundary, and
 `EffectPackageHost` under `trusted_runtime`. The restricted
 application handle cannot admit a package. The token has no public constructor
-and is neither an installation nor an invocation grant. Installation uses one evidence type and catalog for every program kind.
-Invocation admission is described above; authored-effect Action execution remains
-unfinished. Package admission does not infer compiler/verifier approval from
-publication identities.
+and is neither an installation nor an invocation grant. Installation uses one
+evidence type and catalog for every program kind. Package admission does not
+infer compiler/verifier approval from publication identities.
+
+After separate invocation admission, `TrustedRuntimeHost` can dispatch an
+Edict effect as an exact-head Action and run one Tick as described above.
+The scheduler decides which Actions compose in that Tick. A submission ID
+alone does not establish that the edit committed.
 
 ### Runtime-owned installation and retained catalog recovery
 
@@ -1902,8 +1915,10 @@ or recipe switch based on the presence of effect installations or Action outcome
 The historical index recipes were removed under the one-current-version policy.
 
 A fresh filesystem-backed host restores all supported program kinds through
-the sole installation collection and rechecks coordinate conflicts. The common
-invocation model and owner grant admission are described above. Installation
-recovery does not establish recovery of an authored-effect decision. Physical
-allocation guarantees, scoped-history admission and authored-effect
-Action/Tick/receipt recovery remain unfinished.
+the sole installation collection and rechecks coordinate conflicts. For a
+completed Edict edit, the host also recovers the recorded Action outcome and
+commit coordinate from the WAL. Lookup by submission ID still works after the
+authority binding changes. Replay does not apply the edit a second time. Restoring the
+package alone provides no evidence that an edit committed.
+
+Physical allocation guarantees and scoped-history admission remain unfinished.

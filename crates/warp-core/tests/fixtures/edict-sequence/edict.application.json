@@ -1,0 +1,42 @@
+{
+  "schema": "edict.application/v1",
+  "coordinate": "consumer.links.program@1",
+  "sources": [
+    "src/Program.edict"
+  ],
+  "lawpacks": [
+    {
+      "manifest": "vendor/effect-graph-read/manifest.cbor",
+      "exports": "vendor/effect-graph-read/exports.cbor",
+      "adapter": "vendor/effect-graph-read/adapter.cbor",
+      "targetConfiguration": "vendor/effect-graph-read/echo-operation-configuration.cbor"
+    }
+  ],
+  "target": {
+    "profile": "echo.dpo@2",
+    "providerPackage": "provider",
+    "pureIntrinsics": {
+      "catalog": "generated/resources/resource.target-intrinsics-3.cbor",
+      "required": [
+        {
+          "coordinate": "echo.dpo@2.contentAddress",
+          "contractVersion": "echo.content-address/v1"
+        },
+        {
+          "coordinate": "echo.dpo@2.contentEdgeId",
+          "contractVersion": "echo.content-address/v1"
+        },
+        {
+          "coordinate": "echo.dpo@2.slotEdgeId",
+          "contractVersion": "echo.content-address/v1"
+        },
+        {
+          "coordinate": "echo.dpo@2.attachmentValueDigest",
+          "contractVersion": "echo.content-address/v1"
+        }
+      ]
+    }
+  },
+  "outputDirectory": "application-output",
+  "coreCostSchedule": "edict.core-cost/v2"
+}

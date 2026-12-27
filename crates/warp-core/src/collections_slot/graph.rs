@@ -352,3 +352,74 @@ impl SlotState for GraphState {
         self.write(meta_node(), "collections-slot/snapshot", version);
     }
 }
+
+impl GraphState {
+    /// Visit each physical edge before deciding whether it is a member.
+    pub(super) fn scan_edges(
+        &self,
+        collection: &SlotCollection,
+        mut visit: impl FnMut(Option<SlotPlace>) -> Result<(), super::traversal::Failure>,
+    ) -> Result<(), super::traversal::Failure> {
+        use super::traversal::Failure;
+        for edge in self.graph.edges_from(&range_node(collection)) {
+            if edge.ty != make_type_id("collections-slot/member") {
+                visit(None)?;
+                continue;
+            }
+            let cell = self
+                .atom(&edge.to)
+                .and_then(Cell::decode)
+                .ok_or(Failure::Incomplete)?;
+            if !cell.present
+                || &cell.place.collection != collection
+                || slot_node(&cell.place) != edge.to
+            {
+                return Err(Failure::Incomplete);
+            }
+            visit(Some(cell.place))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn link_unrelated_for_test(&mut self, owner: &SlotPlace, target: &SlotPlace) {
+        self.link("other", children_node(owner), slot_node(target));
+    }
+
+    pub(super) fn count_children(
+        &self,
+        place: &SlotPlace,
+        remaining: &mut u64,
+    ) -> Result<u64, super::traversal::Failure> {
+        use super::traversal::Failure;
+        let mut count = 0_u64;
+        for edge in self.graph.edges_from(&children_node(place)) {
+            *remaining = remaining.checked_sub(1).ok_or(Failure::LocalFence)?;
+            if edge.ty != make_type_id("collections-slot/child") {
+                continue;
+            }
+            count = count.checked_add(1).ok_or(Failure::Incomplete)?;
+        }
+        Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod traversal_metering {
+    use super::*;
+    use crate::collections_slot::traversal::Failure;
+    #[test]
+    fn unrelated_physical_edge_is_visible_to_the_meter() {
+        let mut graph = GraphState::new(crate::make_warp_id("meter"));
+        let c = SlotCollection::root(vec![1]);
+        graph.link("other", range_node(&c), make_node_id("excluded"));
+        let mut seen = 0;
+        let result = graph.scan_edges(&c, |edge| {
+            assert!(edge.is_none());
+            seen += 1;
+            Err(Failure::LocalFence)
+        });
+        assert_eq!(result, Err(Failure::LocalFence));
+        assert_eq!(seen, 1);
+    }
+}

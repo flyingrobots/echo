@@ -43,7 +43,9 @@ fn source_module_generation_and_package_admission_bind_the_new_source_domain() {
     let admitted =
         admit_provider_package_v1(package.files().to_vec(), package.provider_reference())
             .expect("exact pinned raw package admission");
-    assert_eq!(admitted.manifest().schema_bindings.len(), 34);
+    // The slot candidate and requirement roots join the original 34 bindings.
+    // provider_package verifies their exact domain and root pairs.
+    assert_eq!(admitted.manifest().schema_bindings.len(), 36);
     let binding = admitted
         .manifest()
         .schema_bindings

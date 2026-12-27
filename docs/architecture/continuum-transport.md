@@ -114,6 +114,16 @@ The witness binds the bundle and shell digests, receiver basis and staged
 references. Staging leaves the sender's changes unapplied. Dispatch does
 not establish shared ancestry or invoke the general `import_suffix` evaluator.
 
+The [receiver history test](../../crates/warp-wasm/src/warp_kernel/tests/import_history.rs)
+separates intake from admission. A stale proposal leaves no queued work.
+A valid proposal can return `accepted: true` while the receiver still has
+its original history. Holding the writer dormant keeps that history intact
+even through a scheduler run. Enabling the writer lets the same submission
+produce one local commit. The tick receipt attributes the applied import
+rule to the submission. The patch binds the staged result bytes. A detached
+result can leave the reachable state root unchanged, so comparing visible
+state alone cannot establish whether admission happened.
+
 After a staging tick, an exact retry can name an older basis. The engine
 looks up the committed envelope on the receiving writer and checks its
 local result node before testing freshness. It returns `accepted: false`

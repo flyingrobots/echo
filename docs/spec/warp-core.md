@@ -57,6 +57,37 @@ for recovery across restarts.
 
 Core ids are 32-byte values. Instance-scoped keys combine a warp id with a local node or edge id. Canonical ordering treats ids as raw byte strings.
 
+## Whole membership validation
+
+`SlotStore::validate_membership` checks the flattened point requests of one
+operation against a single snapshot. The host supplies the capacities and
+binds authority, namespace and root independently of the proposal. The
+collection path and storage key identify a place. Payload bytes never supply
+keys or owned edges.
+
+Reads retain authored order and see the original payload. After support
+validation, multiple missing owners yield one unavailable result naming
+the least owner by canonical collection path, field and key. The validator
+checks each mutation against the snapshot and records its effect without
+copying the proposed payload into a write buffer.
+
+Each canonical place permits one mutation. A same-value replacement still
+appears in the plan as `Unchanged`. Every owner must already exist.
+Removing an owner with children at the basis fails even when the proposal
+removes all its children.
+Adding a child while removing its owner also fails. Support checks detect
+a racing owner removal or child insertion.
+
+After checking duplicates and presence, the validator subtracts removals
+from the observed membership count and adds insertions. It compares only
+the final count with the host limit. At capacity, one removal can fund
+one insertion in either order. An invalid destination refuses the entire
+move. Validation returns evidence without publishing a slot commit,
+recording history or enabling a provider profile.
+
+See [the validator](../../crates/warp-core/src/collections_slot/membership.rs)
+and [its tests](../../crates/warp-core/src/collections_slot/tests/membership.rs).
+
 ## Bounded collections traversal
 
 `SlotStore<GraphState>::admit_traversal` takes the compiler reading and

@@ -352,3 +352,9 @@ The Rust API exposes [the shared traversal judgment](../echo-collections-slot/RE
 as `collections_traversal::judge`. It checks a reading and candidate against
 independent source and snapshot inputs. This API does not extend the component
 request route or publish a traversal capability.
+
+## Membership candidates
+
+Use [the shared membership judgment](../echo-collections-slot/README.md#membership-candidates)
+through `collections_membership::judge` to check the resolved Rust plan before
+runtime admission. The published component offer remains slot-only.

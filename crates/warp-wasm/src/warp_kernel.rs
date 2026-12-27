@@ -1175,6 +1175,8 @@ impl TrustedKernelControlPort for WarpKernel {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
+    mod import_history;
+
     use super::*;
     use echo_wasm_abi::{
         kernel_port::{

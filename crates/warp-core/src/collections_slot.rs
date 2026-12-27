@@ -38,6 +38,7 @@ pub const MAX_OWNER_DEPTH: usize = 64;
 
 pub mod binding;
 pub mod graph;
+pub mod membership;
 pub mod traversal;
 
 #[cfg(test)]
@@ -321,6 +322,31 @@ pub fn required_support(requests: &[SlotRequest]) -> BTreeSet<SupportKey> {
 }
 
 impl SlotRequest {
+    // Reads have no write effect. The caller selects a snapshot or a private
+    // overlay and probes children only when removing a present slot.
+    fn checked_effect(
+        &self,
+        current: Option<&[u8]>,
+        has_children: impl FnOnce() -> bool,
+    ) -> Result<Option<SlotEffect>, Refusal> {
+        let refuse = |failure| (failure, SlotSubject::Place(self.place().clone()));
+        let effect = match (self, current) {
+            (Self::Get(_), _) => return Ok(None),
+            (Self::Add(..), Some(_)) => return Err(refuse(SlotFailure::AlreadyPresent)),
+            (Self::Add(..), None) => SlotEffect::Inserted,
+            (Self::Replace(..) | Self::Remove(_), None) => {
+                return Err(refuse(SlotFailure::NotFound))
+            }
+            (Self::Replace(_, value), Some(old)) if value == old => SlotEffect::Unchanged,
+            (Self::Replace(..), Some(_)) => SlotEffect::Replaced,
+            (Self::Remove(_), Some(_)) if has_children() => {
+                return Err(refuse(SlotFailure::NotEmpty))
+            }
+            (Self::Remove(_), Some(_)) => SlotEffect::Removed,
+        };
+        Ok(Some(effect))
+    }
+
     /// The place the request names.
     #[must_use]
     pub const fn place(&self) -> &SlotPlace {
@@ -450,6 +476,8 @@ impl SlotState for MemoryState {
 pub struct SlotStore<S = MemoryState> {
     state: S,
     history: Vec<SlotOutcome>,
+    #[cfg(test)]
+    buffered_bytes: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 /// A refusal before it is recorded.
@@ -473,6 +501,8 @@ impl<S: SlotState> SlotStore<S> {
         Self {
             state,
             history: Vec::new(),
+            #[cfg(test)]
+            buffered_bytes: None,
         }
     }
 
@@ -562,6 +592,25 @@ impl<S: SlotState> SlotStore<S> {
         ),
         Refusal,
     > {
+        Self::check_depth(candidate)?;
+        let mut exclusive = BTreeSet::new();
+        for request in &candidate.requests {
+            if !matches!(request, SlotRequest::Get(_)) && !exclusive.insert(request.place()) {
+                return Err((
+                    SlotFailure::DuplicateMutation,
+                    SlotSubject::Place(request.place().clone()),
+                ));
+            }
+        }
+        self.check_support(candidate)?;
+        let judged = self.execute(&candidate.requests)?;
+        if !judged.2.is_empty() && self.state.snapshot() == u64::MAX {
+            return Err((SlotFailure::ModelBound, SlotSubject::Operation));
+        }
+        Ok(judged)
+    }
+
+    fn check_depth(candidate: &SlotCandidate) -> Result<(), Refusal> {
         if let Some(request) = candidate
             .requests
             .iter()
@@ -572,15 +621,10 @@ impl<S: SlotState> SlotStore<S> {
                 SlotSubject::Place(request.place().clone()),
             ));
         }
-        let mut exclusive = BTreeSet::new();
-        for request in &candidate.requests {
-            if !matches!(request, SlotRequest::Get(_)) && !exclusive.insert(request.place()) {
-                return Err((
-                    SlotFailure::DuplicateMutation,
-                    SlotSubject::Place(request.place().clone()),
-                ));
-            }
-        }
+        Ok(())
+    }
+
+    fn check_support(&self, candidate: &SlotCandidate) -> Result<(), Refusal> {
         let required = required_support(&candidate.requests);
         if let Some(key) = required
             .iter()
@@ -610,11 +654,7 @@ impl<S: SlotState> SlotStore<S> {
         {
             return Err((SlotFailure::Conflict, SlotSubject::Support(key.clone())));
         }
-        let judged = self.execute(&candidate.requests)?;
-        if !judged.2.is_empty() && self.state.snapshot() == u64::MAX {
-            return Err((SlotFailure::ModelBound, SlotSubject::Operation));
-        }
-        Ok(judged)
+        Ok(())
     }
 
     /// The claims, one per required key, none extra and none partial.
@@ -699,31 +739,24 @@ impl<S: SlotState> SlotStore<S> {
             if owner_missing.is_some() {
                 return refuse(SlotFailure::OwnerMissing);
             }
-            let present = self.current(&overlay, place);
-            let present = present.as_ref();
-            let (effect, buffered) = match (request, present) {
-                (SlotRequest::Add(..), Some(_)) => return refuse(SlotFailure::AlreadyPresent),
-                (SlotRequest::Add(_, value), None) => (SlotEffect::Inserted, Some(value.clone())),
-                (SlotRequest::Replace(..) | SlotRequest::Remove(_), None) => {
-                    return refuse(SlotFailure::NotFound)
+            let current = self.current(&overlay, place);
+            if let Some(effect) =
+                request.checked_effect(current.as_deref(), || self.has_children(&overlay, place))?
+            {
+                effects.push((place.clone(), effect));
+                if effect != SlotEffect::Unchanged {
+                    let buffered = match request {
+                        SlotRequest::Add(_, value) | SlotRequest::Replace(_, value) => {
+                            #[cfg(test)]
+                            if let Some(bytes) = &self.buffered_bytes {
+                                bytes.fetch_add(value.len(), std::sync::atomic::Ordering::Relaxed);
+                            }
+                            Some(value.clone())
+                        }
+                        SlotRequest::Remove(_) | SlotRequest::Get(_) => None,
+                    };
+                    overlay.insert(place.clone(), buffered);
                 }
-                (SlotRequest::Replace(_, value), Some(old)) if value == old => {
-                    (SlotEffect::Unchanged, Some(value.clone()))
-                }
-                (SlotRequest::Replace(_, value), Some(_)) => {
-                    (SlotEffect::Replaced, Some(value.clone()))
-                }
-                (SlotRequest::Remove(_), Some(_)) if self.has_children(&overlay, place) => {
-                    return refuse(SlotFailure::NotEmpty)
-                }
-                (SlotRequest::Remove(_) | SlotRequest::Get(_), Some(_)) => {
-                    (SlotEffect::Removed, None)
-                }
-                (SlotRequest::Get(_), None) => (SlotEffect::Unchanged, None),
-            };
-            effects.push((place.clone(), effect));
-            if effect != SlotEffect::Unchanged {
-                overlay.insert(place.clone(), buffered);
             }
         }
         Ok((reads, effects, overlay))

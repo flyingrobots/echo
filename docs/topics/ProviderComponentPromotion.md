@@ -347,7 +347,9 @@ classification of build and witness inputs and protect the workflow itself.
 - The local Wesley generator consumes wesley-core 0.3.0-alpha.4 from crates.io.
   Cargo.lock records SHA-256
   `e7c00693d0a53ef708d3965b4d32ab02efd92fb3fabb5231c666d9209d3f32b6`.
-  The inventory reports registry entries in the workspace and test locks.
+  The inventory reports each external package in every tracked Cargo.lock,
+  including experiments/echo-keep. Git entries retain the source and locked
+  revision even when several packages share one commit.
   Archive availability and independent checksum verification remain open.
 - Remaining fixture trees (including historical Wesley schemas, compiler
   captures and the xtask operation corpus) need individual provenance review.

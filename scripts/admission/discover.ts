@@ -3,7 +3,7 @@
 import type { Input } from "./verify.ts";
 
 // The reviewed tree digest is the completeness guard. Report the actual
-// registry and fixture members too, including files absent from the audit.
+// lockfile and fixture members too, including files absent from the audit.
 export function discover(
   paths: Map<string, string>,
   read: (path: string) => string,
@@ -25,17 +25,19 @@ export function discover(
         identity: "git:" + oid,
       });
     }
-    if (path !== "Cargo.lock" && !/^tests\/[^/]+\/Cargo.lock$/.test(path))
-      continue;
+    if (path !== "Cargo.lock" && !path.endsWith("/Cargo.lock")) continue;
     for (const entry of read(path).split("[[package]]")) {
-      if (!entry.includes('source = "registry+')) continue;
+      const [, source] = /^source = "([^"]+)"/m.exec(entry) ?? [];
+      if (!source) continue;
       const [, name] = /^name = "([^"]+)"/m.exec(entry) ?? [];
       const [, version] = /^version = "([^"]+)"/m.exec(entry) ?? [];
       const [, checksum] = /^checksum = "([a-f0-9]{64})"/m.exec(entry) ?? [];
       members.push({
         kind: "gap",
         source: path + " " + name + "@" + version,
-        identity: checksum ?? "missing checksum",
+        identity: source.startsWith("registry+")
+          ? (checksum ?? "missing checksum")
+          : source,
       });
     }
   }

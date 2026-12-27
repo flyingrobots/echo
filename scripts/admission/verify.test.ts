@@ -134,3 +134,38 @@ test("release lookup requires the named published asset", async () => {
   data.draft = true;
   assert.equal(await asset(source, "v1", "compiler", get), undefined);
 });
+
+test("experimental workspaces count toward registry coverage", () => {
+  const path = "experiments/echo-keep/Cargo.lock";
+  const record = [
+    "[[package]]",
+    'name = "one"',
+    'version = "1"',
+    'source = "registry+example"',
+    'checksum = "' + digest + '"',
+  ].join("\n");
+  assert.deepEqual(
+    discover(new Map([[path, identity]]), () => record, []),
+    [{ kind: "gap", source: path + " one@1", identity: digest }],
+  );
+});
+
+test("each Git package retains the locked source and revision", () => {
+  const path = "tests/host/Cargo.lock";
+  const pin = "git+https://example.org/project?branch=main#" + identity;
+  const records = ["one", "two"].map((name) =>
+    [
+      "[[package]]",
+      `name = "${name}"`,
+      'version = "1"',
+      `source = "${pin}"`,
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    discover(new Map([[path, identity]]), () => records.join("\n"), []),
+    [
+      { kind: "gap", source: path + " one@1", identity: pin },
+      { kind: "gap", source: path + " two@1", identity: pin },
+    ],
+  );
+});

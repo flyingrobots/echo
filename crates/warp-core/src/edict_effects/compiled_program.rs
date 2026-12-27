@@ -299,10 +299,12 @@ impl CompiledProgram {
             certificate,
         )
         .map_err(|_| R::TypingCertificate)?;
-        // flyingrobots/echo#1325: the static allocation bound in bytes, from
-        // the one shared judgment the lowerer and the verifier use. It runs
-        // after the lowering relation, which holds each effect's binding
-        // type equal to its `outputType`, as the bound's effect sites assume.
+        // Runtime installation and the verifier share the static allocation
+        // judgment (flyingrobots/echo#1325). The lowerer computes the bound
+        // independently, with parity checked by shared_bound_tests (#1332).
+        // Installation computes the bound after the lowering relation,
+        // which holds each effect's binding type equal to its `outputType`,
+        // as the bound's effect sites assume.
         // The judgment also refuses a program whose Core evaluation budget
         // it cannot meet; installation still admits that program and meters
         // it at run time, as before (`REFUSED_WHEN_RUN` in the verifier's

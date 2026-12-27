@@ -69,6 +69,24 @@ It is not:
 - a peer mutation command
 - a last-writer-wins delta
 
+## Mapping sender and receiver frontiers
+
+For a suffix from source S at tick 4 addressed to receiver R at tick 9,
+Echo's bundle keeps S4 as its exported endpoint. Continuum's
+`targetFrontier` is R9, taken from the import request's target basis.
+
+Call `ImportSuffixRequest::verify_transport` with independent source history
+and the receiver's local resolution of the requested basis. The adapter
+reconstructs the export with `export_suffix` and compares the entire bundle,
+including the shell and both digests. A nonempty suffix ends at its last
+entry. An empty suffix needs a boundary witness and ends at its base.
+
+The resolved receiver must match the requested worldline, tick and commit
+hash, and the worldline must match the destination. Missing or inconsistent
+evidence yields no mapping. The mapping preserves the original sender bundle
+and exposes the receiver separately. It does not establish shared ancestry,
+normalize claims or authorize admission.
+
 ## Import Law
 
 Import is ordinary admission at a distance.
@@ -83,9 +101,8 @@ transport adapter receives bytes
 -> tick + receipt / witness
 ```
 
-**Current status (#892).** This flow is not wired. Until comparable-basis
-transport is specified ([continuum#80](https://github.com/flyingrobots/continuum/issues/80))
-and the import is dispatched to its explicitly named receiving worldline,
+**Current status (#892).** This flow is not wired. Until dispatch verifies comparable bases
+and routes imports to the explicitly named receiving worldline,
 `dispatch_intent` refuses import intents with `NOT_SUPPORTED` and admits,
 stages and attributes nothing. It never substitutes the kernel's default
 worldline. The library evaluator (`import_suffix`) is unaffected and is not

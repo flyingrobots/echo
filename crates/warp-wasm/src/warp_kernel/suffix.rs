@@ -3,11 +3,13 @@
 
 //! Resolve both sides of an import before it enters the receiver's inbox.
 
-use super::{error_codes, AbiError, WarpKernel};
+use super::{
+    error_codes, make_type_id, AbiError, DispatchResponse, IngressEnvelope, KernelPort, WarpKernel,
+};
 use echo_wasm_abi::kernel_port as abi;
 use warp_core::{
-    ExportSuffixRequest, ImportSuffixRequest, ProvenanceRef, ProvenanceService, ProvenanceStore,
-    WitnessedSuffixExportContext, WorldlineId, WorldlineTick,
+    ExportSuffixRequest, ImportSuffixRequest, NodeId, ProvenanceRef, ProvenanceService,
+    ProvenanceStore, WitnessedSuffixExportContext, WorldlineId, WorldlineTick,
 };
 
 struct RetainedSource<'a>(&'a ProvenanceService);
@@ -54,11 +56,52 @@ fn invalid(message: &str) -> AbiError {
 }
 
 impl WarpKernel {
-    pub(super) fn import_receiver(
+    // A staging tick advances the receiver past the requested basis. Only
+    // exact, already committed ingress with a matching local result may
+    // bypass fresh admission. Do not resubmit the envelope on this path.
+    pub(super) fn retained_import(
         &self,
         request: &abi::ImportSuffixRequest,
-    ) -> Result<WorldlineId, AbiError> {
-        let receiver = Self::to_core_worldline_id(&request.target_worldline_id);
+        envelope: &IngressEnvelope,
+    ) -> Result<Option<DispatchResponse>, AbiError> {
+        let Some(record) = self.runtime.committed_submission_for_envelope(envelope) else {
+            return Ok(None);
+        };
+        let missing = || invalid("missing or inconsistent retained import witness");
+        let state = self
+            .runtime
+            .worldlines()
+            .get(&record.head_key.worldline_id)
+            .ok_or_else(missing)?
+            .state();
+        let graph = state.store(&state.root().warp_id).ok_or_else(missing)?;
+        let result = warp_core::import_suffix_result_node_id(&NodeId(record.ingress_id));
+        let Some(warp_core::AttachmentValue::Atom(atom)) = graph.node_attachment(&result) else {
+            return Err(missing());
+        };
+        let witness: abi::ImportSuffixResult =
+            echo_wasm_abi::decode_cbor(&atom.bytes).map_err(|_| missing())?;
+        if atom.type_id != make_type_id(warp_core::IMPORT_SUFFIX_RESULT_ATTACHMENT_TYPE)
+            || witness.bundle_digest != request.bundle.bundle_digest
+            || witness.admission.source_shell_digest != request.bundle.source_suffix.witness_digest
+            || witness.admission.target_basis != request.target_basis
+        {
+            return Err(missing());
+        }
+        Ok(Some(DispatchResponse {
+            accepted: false,
+            intent_id: record.ingress_id.to_vec(),
+            submission_id: Some(record.submission_id.to_vec()),
+            submission_generation: Some(record.submission_generation.as_u64()),
+            scheduler_status: self.scheduler_status()?,
+        }))
+    }
+
+    pub(super) fn verify_import(
+        &self,
+        request: &abi::ImportSuffixRequest,
+        receiver: WorldlineId,
+    ) -> Result<(), AbiError> {
         let basis_error = || invalid("invalid or stale import target basis");
         let basis = Self::to_core_provenance_ref(request.target_basis.clone())
             .map_err(|_| basis_error())?;
@@ -118,9 +161,9 @@ impl WarpKernel {
         if &canonical.to_abi() != request {
             return Err(unverified());
         }
-        let mapping = canonical
+        canonical
             .verify_transport(&history, tip)
             .ok_or_else(unverified)?;
-        Ok(mapping.target_frontier().worldline_id)
+        Ok(())
     }
 }

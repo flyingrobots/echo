@@ -979,20 +979,30 @@ impl KernelPort for WarpKernel {
             });
         }
 
-        let worldline_id = if op_id == IMPORT_SUFFIX_INTENT_V1_OP_ID {
-            let request = unpack_import_suffix_intent_v1(intent_bytes).map_err(|_| AbiError {
-                code: error_codes::INVALID_INTENT,
-                message: "invalid import suffix intent envelope".into(),
-            })?;
-            self.import_receiver(&request)?
+        let import = if op_id == IMPORT_SUFFIX_INTENT_V1_OP_ID {
+            Some(
+                unpack_import_suffix_intent_v1(intent_bytes).map_err(|_| AbiError {
+                    code: error_codes::INVALID_INTENT,
+                    message: "invalid import suffix intent envelope".into(),
+                })?,
+            )
         } else {
-            self.default_worldline
+            None
         };
+        let worldline_id = import.as_ref().map_or(self.default_worldline, |request| {
+            Self::to_core_worldline_id(&request.target_worldline_id)
+        });
         let envelope = IngressEnvelope::local_intent(
             IngressTarget::DefaultWriter { worldline_id },
             make_intent_kind("echo.intent/eint-v1"),
             intent_bytes.to_vec(),
         );
+        if let Some(request) = import {
+            if let Some(prior) = self.retained_import(&request, &envelope)? {
+                return Ok(prior);
+            }
+            self.verify_import(&request, worldline_id)?;
+        }
         let intent_id = envelope.ingress_id().to_vec();
         match self.runtime.ingest(envelope) {
             Ok(disposition) => {
@@ -2044,6 +2054,61 @@ mod tests {
                 basis_report: None,
             }
         );
+    }
+
+    #[test]
+    fn import_suffix_retry_reuses_staged_outcome_without_new_ingress() {
+        let (mut kernel, receiver, request) = receiving_fixture();
+        let intent = pack_import_suffix_intent_v1(&request).unwrap();
+        let first = kernel.dispatch_intent(&intent).unwrap();
+        assert!(first.accepted);
+        let pending = kernel.dispatch_intent(&intent).unwrap();
+        assert!(!pending.accepted);
+        assert_eq!(pending.submission_id, first.submission_id);
+        start_until_idle(&mut kernel, Some(1));
+        let id = NodeId(first.intent_id.as_slice().try_into().unwrap());
+        let result = warp_core::import_suffix_result_node_id(&id);
+        let retained = |kernel: &WarpKernel| {
+            let state = kernel.runtime.worldlines().get(&receiver).unwrap().state();
+            let graph = state.store(&state.root().warp_id).unwrap();
+            let Some(warp_core::AttachmentValue::Atom(atom)) = graph.node_attachment(&result)
+            else {
+                panic!("missing retained suffix witness")
+            };
+            atom.bytes.clone()
+        };
+        let before = retained(&kernel);
+        let witness: echo_wasm_abi::kernel_port::ImportSuffixResult =
+            echo_wasm_abi::decode_cbor(&before).unwrap();
+        assert_eq!(witness.admission.target_basis, request.target_basis);
+        assert_eq!(witness.bundle_digest, request.bundle.bundle_digest);
+        assert!(matches!(
+            witness.admission.outcome,
+            echo_wasm_abi::kernel_port::WitnessedSuffixAdmissionOutcome::Staged { .. }
+        ));
+        let tip = kernel.provenance.tip_ref(receiver).unwrap();
+        let count = kernel.runtime.witnessed_submission_count();
+        let status = kernel.scheduler_status().unwrap();
+        // A different envelope at the same stale basis cannot borrow the result.
+        let mut changed = request;
+        changed.bundle.bundle_digest[0] ^= 1;
+        let unseen = pack_import_suffix_intent_v1(&changed).unwrap();
+        assert_eq!(
+            kernel.dispatch_intent(&unseen).unwrap_err().code,
+            error_codes::INVALID_INTENT
+        );
+        let retry = kernel.dispatch_intent(&intent).unwrap();
+        assert!(!retry.accepted);
+        assert_eq!(retry.intent_id, first.intent_id);
+        assert_eq!(retry.submission_id, first.submission_id);
+        assert_eq!(retry.submission_generation, first.submission_generation);
+        assert_eq!(retry.scheduler_status, status);
+        assert_eq!(kernel.runtime.witnessed_submission_count(), count);
+        start_until_idle(&mut kernel, Some(1));
+        assert_eq!(kernel.provenance.tip_ref(receiver).unwrap(), tip);
+        assert_eq!(kernel.provenance.len(receiver).unwrap(), 2);
+        assert_eq!(retained(&kernel), before);
+        assert_eq!(kernel.provenance.len(kernel.default_worldline).unwrap(), 0);
     }
 
     #[test]

@@ -260,17 +260,22 @@ fn missing_owner_subject_is_independent_of_request_order() {
 
 #[test]
 fn large_membership_mutations_only_plan_effects() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
     const PAYLOAD_SIZE: usize = 64 * 1024;
-    let store = seeded();
+    let mut store = seeded();
+    let buffered = Arc::new(AtomicUsize::new(0));
+    store.buffered_bytes = Some(Arc::clone(&buffered));
     let snapshot = store.snapshot();
     let add = Add(doc("b"), vec![1; PAYLOAD_SIZE]);
     let replace = Replace(doc("a"), vec![2; PAYLOAD_SIZE]);
     // Calibrate the overlay copy counter against normal slot preparation.
     let candidate = honest(&store, vec![add.clone(), replace.clone()], 8);
-    BUFFERED_BYTES.set(0);
     let (outcome, _) = store.prepare(&candidate);
     receipt(&outcome);
-    assert_eq!(BUFFERED_BYTES.replace(0), 2 * PAYLOAD_SIZE);
+    assert_eq!(buffered.swap(0, Ordering::Relaxed), 2 * PAYLOAD_SIZE);
 
     assert_eq!(
         validate(&store, vec![add, replace], 2).unwrap(),
@@ -279,7 +284,7 @@ fn large_membership_mutations_only_plan_effects() {
             (doc("b"), SlotEffect::Inserted),
         ]
     );
-    assert_eq!(BUFFERED_BYTES.get(), 0);
+    assert_eq!(buffered.load(Ordering::Relaxed), 0);
     assert_eq!(store.snapshot(), snapshot);
     assert_eq!(store.state().value(&doc("a")), Some(value("doc")));
     assert_eq!(store.state().value(&doc("b")), None);

@@ -476,6 +476,8 @@ impl SlotState for MemoryState {
 pub struct SlotStore<S = MemoryState> {
     state: S,
     history: Vec<SlotOutcome>,
+    #[cfg(test)]
+    buffered_bytes: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 /// A refusal before it is recorded.
@@ -499,6 +501,8 @@ impl<S: SlotState> SlotStore<S> {
         Self {
             state,
             history: Vec::new(),
+            #[cfg(test)]
+            buffered_bytes: None,
         }
     }
 
@@ -743,7 +747,11 @@ impl<S: SlotState> SlotStore<S> {
                 if effect != SlotEffect::Unchanged {
                     let buffered = match request {
                         SlotRequest::Add(_, value) | SlotRequest::Replace(_, value) => {
-                            Some(copy_payload(value))
+                            #[cfg(test)]
+                            if let Some(bytes) = &self.buffered_bytes {
+                                bytes.fetch_add(value.len(), std::sync::atomic::Ordering::Relaxed);
+                            }
+                            Some(value.clone())
                         }
                         SlotRequest::Remove(_) | SlotRequest::Get(_) => None,
                     };
@@ -833,15 +841,4 @@ impl SlotStore<MemoryState> {
 
 fn count<T>(items: impl Iterator<Item = T>) -> u64 {
     u64::try_from(items.count()).unwrap_or(u64::MAX)
-}
-
-#[cfg(test)]
-std::thread_local! {
-    static BUFFERED_BYTES: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
-}
-
-fn copy_payload(value: &[u8]) -> Vec<u8> {
-    #[cfg(test)]
-    BUFFERED_BYTES.set(BUFFERED_BYTES.get().saturating_add(value.len()));
-    value.to_vec()
 }

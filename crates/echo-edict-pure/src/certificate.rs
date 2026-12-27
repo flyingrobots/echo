@@ -118,6 +118,9 @@ type SharedFields = std::sync::Arc<[(String, RuntimeType)]>;
 /// the certificate's entry at the same place.
 #[derive(Default)]
 pub struct Recorder {
+    /// Name comparisons made by this checker alone.
+    #[cfg(test)]
+    pub(crate) helper_comparisons: std::cell::Cell<usize>,
     types: Vec<Value>,
     interned: BTreeMap<Vec<u8>, u64>,
     /// Record field lists already interned, by allocation: a part shared by
@@ -427,7 +430,13 @@ impl Recorder {
     ) -> Option<(Vec<&RuntimeType>, &RuntimeType)> {
         let check = self.check.as_ref()?;
         let (helper, params, result) = check.helpers.get(position)?;
-        if !helper_name_matches(helper, name) {
+        let matches_name = |actual: &str| {
+            #[cfg(test)]
+            self.helper_comparisons
+                .set(self.helper_comparisons.get() + 1);
+            actual == name
+        };
+        if !matches_name(helper) {
             return None;
         }
         let ty = |at: &u64| check.types.get(usize::try_from(*at).ok()?);
@@ -1140,15 +1149,4 @@ fn leaf_value(leaf: Leaf) -> Value {
             Value::Array(path.into_iter().map(|at| int(at as u64)).collect()),
         ])
     })
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static HELPER_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-fn helper_name_matches(actual: &str, expected: &str) -> bool {
-    #[cfg(test)]
-    HELPER_COMPARISONS.set(HELPER_COMPARISONS.get() + 1);
-    actual == expected
 }

@@ -975,7 +975,6 @@ impl<'a> Scope<'a> {
 #[cfg(test)]
 mod helper_tests {
     use super::*;
-    use crate::certificate::HELPER_COMPARISONS;
 
     fn compare(count: usize, reverse: bool) -> Result<usize, Error> {
         let helpers: BTreeMap<_, _> = (0..count)
@@ -1004,9 +1003,8 @@ mod helper_tests {
         }
         let bytes = encode(&recorder.finish(vec![], rows)).map_err(|_| Error::InvalidArtifact)?;
         let checker = Recorder::checking(&bytes)?;
-        HELPER_COMPARISONS.set(0);
         check_helpers(&checker, &helpers)?;
-        Ok(HELPER_COMPARISONS.get())
+        Ok(checker.helper_comparisons.get())
     }
 
     #[test]

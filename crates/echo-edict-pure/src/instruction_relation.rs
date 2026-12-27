@@ -46,7 +46,7 @@ pub fn validate<'a>(
 ///
 /// `work` replaces the runtime's node budget ([`MAX_PROGRAM_NODES`]) for
 /// this recording pass. The lowerer records under its own host work limit;
-/// Echo checks the certificate in one linear pass (C020 T6) and does not
+/// Echo checks the certificate in one judgment pass (C020 T6) and does not
 /// repeat this judgment at that budget.
 ///
 /// # Errors
@@ -257,12 +257,26 @@ pub fn check<'a>(
         Some(std::sync::Arc::clone(&certified)),
     )?;
     let recorder = recorder.take();
-    if recorder.certified_helper_count() != scope.helpers.len() {
+    check_helpers(&recorder, &scope.helpers)?;
+    let work = recorder.finish_check()?;
+    Ok(Checked {
+        work,
+        nodes: CERTIFIED_WORK - scope.parser.remaining,
+        declared_nodes,
+        helpers: scope.helpers,
+        schedule: scope.schedule,
+        types: certified,
+    })
+}
+
+fn check_helpers(recorder: &Recorder, helpers: &BTreeMap<String, Helper>) -> Result<(), Error> {
+    if recorder.certified_helper_count() != helpers.len() {
         return Err(Error::InvalidArtifact);
     }
-    for (name, helper) in &scope.helpers {
+    // Recording emits rows in the same BTreeMap order.
+    for (position, (name, helper)) in helpers.iter().enumerate() {
         let (params, result) = recorder
-            .certified_helper(name)
+            .certified_helper(position, name)
             .ok_or(Error::InvalidArtifact)?;
         if params.len() != helper.params.len()
             || params
@@ -274,15 +288,7 @@ pub fn check<'a>(
             return Err(Error::InvalidArtifact);
         }
     }
-    let work = recorder.finish_check()?;
-    Ok(Checked {
-        work,
-        nodes: CERTIFIED_WORK - scope.parser.remaining,
-        declared_nodes,
-        helpers: scope.helpers,
-        schedule: scope.schedule,
-        types: certified,
-    })
+    Ok(())
 }
 
 /// Where a recorded judgment writes its certificate, and the intent's name.
@@ -963,5 +969,53 @@ impl<'a> Scope<'a> {
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+    use crate::certificate::HELPER_COMPARISONS;
+
+    fn compare(count: usize, reverse: bool) -> Result<usize, Error> {
+        let helpers: BTreeMap<_, _> = (0..count)
+            .map(|i| {
+                (
+                    format!("helper{i}"),
+                    Helper {
+                        source_owned: true,
+                        fold_capability: false,
+                        params: vec![],
+                        bindings: vec![],
+                        result: Expr::Constant(Value::Bool(true), None),
+                        ty: RuntimeType::Bool,
+                    },
+                )
+            })
+            .collect();
+        let mut recorder = Recorder::default();
+        let ty = recorder.intern(&RuntimeType::Bool);
+        let mut rows: Vec<_> = helpers
+            .keys()
+            .map(|name| (name.clone(), vec![], ty))
+            .collect();
+        if reverse {
+            rows.reverse();
+        }
+        let bytes = encode(&recorder.finish(vec![], rows)).map_err(|_| Error::InvalidArtifact)?;
+        let checker = Recorder::checking(&bytes)?;
+        HELPER_COMPARISONS.set(0);
+        check_helpers(&checker, &helpers)?;
+        Ok(HELPER_COMPARISONS.get())
+    }
+
+    #[test]
+    fn one_name_comparison_per_helper() {
+        assert_eq!([compare(16, false), compare(32, false)], [Ok(16), Ok(32)]);
+    }
+
+    #[test]
+    fn reordered_helper_rows_are_invalid() {
+        assert_eq!(compare(2, true), Err(Error::InvalidArtifact));
     }
 }

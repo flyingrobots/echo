@@ -418,11 +418,18 @@ impl Recorder {
         Some(body.rounds.iter().map(|(bound, _)| *bound).collect())
     }
 
-    /// The certified signature of helper `name` (check mode only).
+    /// The signature at the expected position in helper name order (check mode only).
     #[must_use]
-    pub fn certified_helper(&self, name: &str) -> Option<(Vec<&RuntimeType>, &RuntimeType)> {
+    pub fn certified_helper(
+        &self,
+        position: usize,
+        name: &str,
+    ) -> Option<(Vec<&RuntimeType>, &RuntimeType)> {
         let check = self.check.as_ref()?;
-        let (_, params, result) = check.helpers.iter().find(|(helper, ..)| helper == name)?;
+        let (helper, params, result) = check.helpers.get(position)?;
+        if !helper_name_matches(helper, name) {
+            return None;
+        }
         let ty = |at: &u64| check.types.get(usize::try_from(*at).ok()?);
         Some((
             params.iter().map(ty).collect::<Option<Vec<_>>>()?,
@@ -1133,4 +1140,15 @@ fn leaf_value(leaf: Leaf) -> Value {
             Value::Array(path.into_iter().map(|at| int(at as u64)).collect()),
         ])
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HELPER_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn helper_name_matches(actual: &str, expected: &str) -> bool {
+    #[cfg(test)]
+    HELPER_COMPARISONS.set(HELPER_COMPARISONS.get() + 1);
+    actual == expected
 }

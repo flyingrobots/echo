@@ -12,9 +12,14 @@ pub(super) fn golden(name: &str) -> V {
     let line = VECTORS
         .lines()
         .find(|line| line.split(' ').next() == Some(name))
-        .expect("vector is present");
-    let bytes = hex::decode(line.split(' ').nth(1).expect("bytes")).expect("hex");
-    decode_canonical_cbor_v1(&bytes).expect("canonical")
+        .unwrap_or_else(|| panic!("missing vector is present"));
+    let bytes = hex::decode(
+        line.split(' ')
+            .nth(1)
+            .unwrap_or_else(|| panic!("missing bytes")),
+    )
+    .unwrap_or_else(|err| panic!("hex: {err:?}"));
+    decode_canonical_cbor_v1(&bytes).unwrap_or_else(|err| panic!("canonical: {err:?}"))
 }
 
 pub(super) fn text(value: &str) -> V {
@@ -81,7 +86,7 @@ pub(super) fn owner_value() -> V {
     let owner = support
         .iter()
         .find(|fact| *get(fact, "kind") == text("owner"))
-        .expect("owner fact");
+        .unwrap_or_else(|| panic!("missing owner fact"));
     get(get(owner, "subject"), "key").clone()
 }
 
@@ -107,8 +112,9 @@ pub(super) fn echo_candidate(basis: u64) -> V {
 }
 
 pub(super) fn decode(value: &V) -> SlotArtifact {
-    let bytes = encode_canonical_cbor_v1(value).expect("encodes");
-    SlotArtifact::decode(&bytes, bytes.len()).expect("valid slot artifact")
+    let bytes = encode_canonical_cbor_v1(value).unwrap_or_else(|err| panic!("encodes: {err:?}"));
+    SlotArtifact::decode(&bytes, bytes.len())
+        .unwrap_or_else(|err| panic!("valid slot artifact: {err:?}"))
 }
 
 pub(super) fn wire_candidate(artifact: &SlotArtifact) -> &echo_collections_slot::Candidate {
@@ -130,8 +136,14 @@ pub(super) fn binding(artifact: &SlotArtifact) -> SlotBinding {
         place.collection.namespace.clone(),
         candidate.basis.root.clone(),
     );
-    let lines = binding.collection(&place.collection).expect("lines binds");
-    let docs = lines.owner().expect("owned").collection().clone();
+    let lines = binding
+        .collection(&place.collection)
+        .unwrap_or_else(|err| panic!("lines binds: {err:?}"));
+    let docs = lines
+        .owner()
+        .unwrap_or_else(|| panic!("missing owned"))
+        .collection()
+        .clone();
     binding.grant(lines);
     binding.grant(docs);
     binding

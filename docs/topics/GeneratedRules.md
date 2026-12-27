@@ -1794,13 +1794,20 @@ policy budgets, input binding and exact parent evidence. The admitted token
 retains the current invocation, including the absence of an effect anchor.
 Admission does not execute the compiled program or mutate the graph.
 
-Authored-effect Action execution remains unfinished. Scheduler admission and
-Action recovery inspection explicitly refuse that unsupported execution path;
-the direct preparation seam yields an obstruction rather than a fabricated
-successful patch. Fixed-operation Action evaluation and recovery continue to
-use their real anchors. Private mutation execution and whole-parent derivation
-do not enable Action execution. The physical arena, scoped-history admission,
-Tick integration and effect decision recovery remain required.
+For an admitted Edict effect, `TrustedRuntimeHost::dispatch_admitted_effect_v1`
+checks host ownership and repeats admission under the installed Action policy
+before submitting the edit. The admission identity binds the installed operation,
+invocation, policy and basis. Replacing the grant or retiring the authority
+profile invalidates the old admission. Advancing the parent also invalidates it.
+In each case dispatch returns `None` without enqueueing the edit or naming
+a new head.
+
+On success the host submits the exact-head Action and runs one scheduler Tick
+under the same exclusive borrow. The returned submission ID identifies the
+Action. Check `echo_operation_action_outcome_v1` for the committed effect and
+its commit coordinate. A busy scheduler can leave work pending. A fresh host
+can recover a completed decision from the WAL after authority changes.
+Bounded reads keep their existing admitted-grant semantics.
 
 ### Runtime-owner package policy admission
 

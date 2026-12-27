@@ -1859,6 +1859,49 @@ impl TrustedRuntimeHost {
             .admit_invocation(policy, canonical_invocation_bytes)
     }
 
+    /// Rechecks a host-admitted Edict effect and runs one scheduler Tick.
+    ///
+    /// Returns `None` before ingress if the admission belongs to another host,
+    /// is not an edit, or no longer matches the installed policy, operation
+    /// and exact parent. No replacement head is disclosed.
+    ///
+    /// A submission ID acknowledges dispatch. Check
+    /// [`Self::echo_operation_action_outcome_v1`] for a committed effect.
+    /// The Tick may also service other pending work.
+    ///
+    /// # Errors
+    ///
+    /// Returns encoding, submission or Tick errors. After submission a Tick
+    /// error may leave a durable intent pending.
+    pub fn dispatch_admitted_effect_v1(
+        &mut self,
+        admitted: AdmittedEchoOperationInvocation,
+    ) -> Result<Option<Hash>, TrustedRuntimeHostError> {
+        let Some(policy) = self.echo_operation_action_admission_policy else {
+            return Ok(None);
+        };
+        if !admitted.is_edict_effect()
+            || !admitted.is_owned_by(&self.echo_operation_evaluation_authority)
+        {
+            return Ok(None);
+        }
+        let bytes = admitted.invocation().to_canonical_bytes()?;
+        let Ok(current) = self.admit_echo_operation_invocation(&policy, &bytes) else {
+            return Ok(None);
+        };
+        if current.admission_id() != admitted.admission_id() {
+            return Ok(None);
+        }
+        let key = current.evaluation_basis().writer_head();
+        let envelope = crate::echo_operation::echo_operation_action_envelope_v1(
+            crate::IngressTarget::ExactHead { key },
+            bytes,
+        )?;
+        let submission = self.app().submit_intent_with_runtime_wal_ack(envelope)?;
+        self.tick_once()?;
+        Ok(Some(submission.submission_id))
+    }
+
     /// Transitional host-only seam for evaluating one admitted operation
     /// without mutating the parent state.
     ///

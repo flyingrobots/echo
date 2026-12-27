@@ -403,3 +403,38 @@ fn a_stored_cell_that_does_not_decode_reads_as_absent() {
     assert_eq!(state.value(&place), None);
     assert_eq!(state.snapshot(), 1);
 }
+
+#[test]
+fn a_racing_child_or_owner_invalidates_the_other_membership_candidate() {
+    use super::membership::MembershipError;
+    let capacities = authority().into_iter().map(|c| (c, 1)).collect();
+    for parent_first in [true, false] {
+        let mut store = graph_store();
+        let seed = honest(&store, 0, vec![add(doc("a"), "a")], 0);
+        assert!(matches!(store.admit(&seed), SlotOutcome::Admitted(_)));
+        let remove = honest(
+            &store,
+            store.snapshot(),
+            vec![SlotRequest::Remove(doc("a"))],
+            1,
+        );
+        let add_child = honest(&store, store.snapshot(), vec![add(line("a", "x"), "x")], 2);
+        let (winner, stale, key) = if parent_first {
+            (remove, add_child, SupportKey::Owner(doc("a")))
+        } else {
+            (add_child, remove, SupportKey::Children(doc("a")))
+        };
+        store.validate_membership(&stale, &capacities).unwrap();
+        store.validate_membership(&winner, &capacities).unwrap();
+        assert!(matches!(store.admit(&winner), SlotOutcome::Admitted(_)));
+        let snapshot = store.snapshot();
+        assert_eq!(
+            store.validate_membership(&stale, &capacities),
+            Err(MembershipError::Slot(
+                SlotFailure::Conflict,
+                SlotSubject::Support(key)
+            ))
+        );
+        assert_eq!(store.snapshot(), snapshot);
+    }
+}

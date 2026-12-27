@@ -13,6 +13,7 @@ std-fs crates/warp-core/src/wsc/view.rs native WSC file-open helper pending extr
 std-fs crates/warp-core/src/causal_wal/log_directory.rs the open directory of the native WAL filesystem adapter, same boundary as causal_wal.rs.
 std-fs crates/warp-core/src/causal_wal_tests.rs WAL filesystem fixture I/O only.
 std-fs crates/warp-core/src/causal_wal_tests/damaged_log_tests.rs cfg(test) module only; writes, damages and reads its own log directories.
+std-fs crates/warp-core/src/causal_wal_tests/lease_scratch_tests.rs cfg(test) module only; writes and reads its own log directories and moves their lock files.
 std-fs crates/warp-core/src/causal_wal_tests/short_log_tests.rs cfg(test) module only; writes, cuts and reads its own log directories.
 std-env crates/warp-core/tests/causal_wal_hardening_tests.rs WAL independent-process fixture environment handoff only.
 std-fs crates/warp-core/tests/causal_wal_hardening_tests.rs WAL filesystem fixture I/O only.

@@ -1,0 +1,16 @@
+package consumer.links.program@1;
+use lawpack consumer.links@1 digest "sha256:98417bc4f4eda367388448185df583eaf9c780d149bf8b0168b5bd8eb345177a" as fx;
+type Input = { release: Bytes<exact=32>, anchor: Bytes<exact=32>, read: fx.EdgeQuery, edgeId: Bytes<exact=32>, fromId: Bytes<exact=32> };
+intent request(input: Input) returns Input
+  profile fx.graphEffects
+  basis input.anchor
+  budget <= fx.budget
+{
+  let observed: fx.Edges = fx.outgoing(input.read)
+    else {
+      sourceMissing(query) => fx.SourceMissing,
+      edgeBound(query) => fx.EdgeBoundExceeded,
+      scanBound(query) => fx.ScanBoundExceeded,
+    };
+  return input;
+}

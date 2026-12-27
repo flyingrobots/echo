@@ -1,0 +1,21 @@
+package consumer.links.program@1;
+use lawpack consumer.links@1 digest "sha256:98417bc4f4eda367388448185df583eaf9c780d149bf8b0168b5bd8eb345177a" as fx;
+type Input = { release: Bytes<exact=32>, anchor: Bytes<exact=32>, read: fx.EdgeQuery, edgeId: Bytes<exact=32>, fromId: Bytes<exact=32> };
+type Observation = { event: Input, result: Bytes<exact=32> };
+type Order = { event: Input, target: Bytes<exact=32> };
+type Outcome = { event: Input, destination: Bytes<exact=32> };
+intent repeatWrite(input: Outcome) returns Outcome
+  profile fx.graphEffects
+  basis input.event.anchor
+  budget <= fx.budget
+{
+  let observed: fx.Edges = fx.outgoing(input.event.read)
+    else {
+      sourceMissing(query) => fx.SourceMissing,
+      edgeBound(query) => fx.EdgeBoundExceeded,
+      scanBound(query) => fx.ScanBoundExceeded,
+    };
+  let write: fx.EdgeWrite = { warpId: input.event.read.warpId, edgeId: input.event.edgeId, fromId: input.event.fromId, toId: input.destination, edgeType: input.event.read.edgeType };
+  let linked: fx.Written = fx.ensureEdge(write);
+  return { event: input.event, destination: input.destination };
+}

@@ -28,6 +28,8 @@ mod observation_cache;
 mod observed_context;
 mod retained_strands;
 mod scheduler_pass;
+mod slot_tick;
+pub use slot_tick::SlotReceiptEntry;
 mod unfinished_work;
 
 pub use granted_read::{
@@ -228,6 +230,9 @@ impl From<EffectPackageHostError> for TrustedRuntimeHostError {
 /// Error returned by the trusted runtime WAL adapter.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TrustedRuntimeWalError {
+    /// The slot request, authority or recovered decision was inconsistent.
+    #[error("invalid or inconsistent slot transaction")]
+    InvalidSlotTransaction,
     /// Retained operation contexts could not be validated.
     #[error("trusted runtime WAL context error: {0}")]
     OperationContext(#[from] EchoOperationContextErrorV1),
@@ -804,6 +809,9 @@ fn recover_action_attempts(
             continue;
         }
         if transaction.commit.transaction_kind != WalTransactionKind::SchedulerTick {
+            continue;
+        }
+        if slot_tick::is_slot(transaction) {
             continue;
         }
         if let Some(record) = action_attempt_from_transaction(transaction)? {
@@ -1582,6 +1590,18 @@ impl TrustedRuntimeHost {
         {
             self.echo_operation_bounded_read_grant = None;
         }
+        // An aborted unit can leave an edit ticketed at the same parent.
+        // Withdraw its ticket so the next Tick admits the pending submission
+        // under the new policy. C009 reads retain their admitted grant.
+        if self.echo_operation_action_admission_policy != Some(policy) {
+            self.admitted_echo_operation_actions.retain(|id, admitted| {
+                if admitted.is_edict_effect() {
+                    self.runtime.withdraw_pending_ticketed_ingress(id);
+                    return false;
+                }
+                true
+            });
+        }
         self.echo_operation_action_admission_policy = Some(policy);
         // A wait holds only under the policy Step A passed under.
         self.echo_operation_actions_awaiting_bounded_read_grant
@@ -1605,10 +1625,7 @@ impl TrustedRuntimeHost {
             return Err(EchoBoundedReadAdmissionPairMismatchV1);
         }
         self.echo_operation_bounded_read_grant = Some(grant);
-        self.echo_operation_action_admission_policy = Some(policy);
-        self.echo_operation_actions_awaiting_bounded_read_grant
-            .clear();
-        self.requeue_obstructed_echo_operation_actions_v1();
+        self.install_echo_operation_action_admission_policy_v1(policy);
         Ok(())
     }
 
@@ -1859,6 +1876,49 @@ impl TrustedRuntimeHost {
     ) -> Result<AdmittedEchoOperationInvocation, EchoOperationInvocationAdmissionError> {
         self.effect_package_route()
             .admit_invocation(policy, canonical_invocation_bytes)
+    }
+
+    /// Rechecks a host-admitted Edict effect and runs one scheduler Tick.
+    ///
+    /// Returns `None` before ingress if the admission belongs to another host,
+    /// is not an edit, or no longer matches the installed policy, operation
+    /// and exact parent. No replacement head is disclosed.
+    ///
+    /// A submission ID acknowledges dispatch. Check
+    /// [`Self::echo_operation_action_outcome_v1`] for a committed effect.
+    /// The Tick may also service other pending work.
+    ///
+    /// # Errors
+    ///
+    /// Returns encoding, submission or Tick errors. After submission a Tick
+    /// error may leave a durable intent pending.
+    pub fn dispatch_admitted_effect_v1(
+        &mut self,
+        admitted: AdmittedEchoOperationInvocation,
+    ) -> Result<Option<Hash>, TrustedRuntimeHostError> {
+        let Some(policy) = self.echo_operation_action_admission_policy else {
+            return Ok(None);
+        };
+        if !admitted.is_edict_effect()
+            || !admitted.is_owned_by(&self.echo_operation_evaluation_authority)
+        {
+            return Ok(None);
+        }
+        let bytes = admitted.invocation().to_canonical_bytes()?;
+        let Ok(current) = self.admit_echo_operation_invocation(&policy, &bytes) else {
+            return Ok(None);
+        };
+        if current.admission_id() != admitted.admission_id() {
+            return Ok(None);
+        }
+        let key = current.evaluation_basis().writer_head();
+        let envelope = crate::echo_operation::echo_operation_action_envelope_v1(
+            crate::IngressTarget::ExactHead { key },
+            bytes,
+        )?;
+        let submission = self.app().submit_intent_with_runtime_wal_ack(envelope)?;
+        self.tick_once()?;
+        Ok(Some(submission.submission_id))
     }
 
     /// Transitional host-only seam for evaluating one admitted operation
@@ -2848,12 +2908,19 @@ impl TrustedRuntimeHost {
     }
 
     /// Runs one scheduler-owned pass.
+    /// A pending slot candidate takes this pass exclusively. Its decision is
+    /// available through [`Self::slot_result`] and produces no worldline steps.
     ///
     /// # Errors
     ///
     /// Returns a runtime error if the scheduler pass fails.
     pub fn tick_once(&mut self) -> Result<Vec<StepRecord>, TrustedRuntimeHostError> {
         self.scheduler_passes.count_one();
+        if let Some(wal) = self.runtime_wal.as_mut() {
+            if wal.commit_pending_slot()? {
+                return Ok(Vec::new());
+            }
+        }
         // Rollback uses markers and journals: the admitted-Action map is bounded
         // by pending work, and nothing here copies committed history.
         let admitted_actions_before = self.admitted_echo_operation_actions.clone();
@@ -3175,6 +3242,12 @@ impl TrustedRuntimeHost {
                     max_scheduler_passes,
                 });
             }
+            // A successful slot pass consumes the entire pass without emitting
+            // a worldline step. Ordinary inbox work has not been visited yet.
+            let slot_pass = self
+                .runtime_wal
+                .as_ref()
+                .is_some_and(|wal| wal.slots.pending_pass());
             let action_posture_before = self.echo_operation_action_scheduler_posture_v1();
             let steps = self.tick_once()?;
             let action_admission_progressed =
@@ -3189,7 +3262,8 @@ impl TrustedRuntimeHost {
                     crate::echo_operation::echo_operation_action_intent_kind_v1(),
                 )
             });
-            if steps.is_empty() && !action_admission_progressed && !partition_deferred {
+            if !slot_pass && steps.is_empty() && !action_admission_progressed && !partition_deferred
+            {
                 return Ok(report);
             }
             report.committed_steps += steps.len();
@@ -3569,6 +3643,7 @@ struct InMemoryTickMark {
 /// Minimal trusted-runtime WAL adapter for ACK-boundary integration tests.
 #[derive(Debug)]
 pub struct TrustedRuntimeWal {
+    slots: slot_tick::Slots,
     // Derived from a validated committed prefix; None after any uncertain append.
     operation_context_index: Option<(Hash, observed_context::Contexts)>,
     store: TrustedRuntimeWalStore,
@@ -3664,6 +3739,7 @@ impl TrustedRuntimeWal {
         let writer_epoch = writer_epoch.epoch_id;
         let durability_mode = store.durability_mode();
         Ok(Self {
+            slots: slot_tick::Slots::recover(&recovery_report)?,
             operation_context_index: Some((
                 recovered_cursor.previous_committed_transaction_digest,
                 contexts,
@@ -3929,6 +4005,7 @@ impl TrustedRuntimeWal {
     fn in_memory_rollback_snapshot(&self) -> Option<Self> {
         Some(Self {
             store: TrustedRuntimeWalStore::InMemory(self.store.cloned_in_memory_store()?),
+            slots: self.slots.clone(),
             operation_context_index: self.operation_context_index.clone(),
             evidence_catalog: self.evidence_catalog.clone(),
             evidence_catalog_posture: self.evidence_catalog_posture.clone(),
@@ -4012,6 +4089,7 @@ impl TrustedRuntimeWal {
             return Err(WalStoreError::Io("injected read failure".to_owned()).into());
         }
         let report = self.read_log()?;
+        slot_tick::Slots::recover(&report)?;
         let bounded_read_grants =
             observed_context::Contexts::from_recovery(&report)?.bounded_read_grants();
         let echo_operation_action_positions = recover_echo_operation_action_positions(&report)?;
@@ -5440,6 +5518,7 @@ impl TrustedRuntimeWalCursor {
                     cursor.submission_frontier_digest =
                         submission_frontier_digest(cursor.submission_frontier_digest, record);
                 }
+                WalTransactionKind::SchedulerTick if slot_tick::is_slot(transaction) => {}
                 WalTransactionKind::SchedulerTick if is_action_attempt_transaction(transaction) => {
                     let payload = &transaction.frames[0].payload.canonical_bytes;
                     let after = action_attempt_frontier_digest(
@@ -7361,6 +7440,7 @@ fn recover_runtime_state_delta_material(
         }
         if transaction.commit.transaction_kind != WalTransactionKind::SchedulerTick
             || is_action_attempt_transaction(transaction)
+            || slot_tick::is_slot(transaction)
         {
             continue;
         }
@@ -9329,6 +9409,9 @@ fn recover_echo_operation_action_positions(
     let mut positions = BTreeMap::new();
     for (position, transaction) in report.transactions.iter().enumerate() {
         if transaction.commit.transaction_kind != WalTransactionKind::SchedulerTick {
+            continue;
+        }
+        if slot_tick::is_slot(transaction) {
             continue;
         }
         if let Some(record) = action_attempt_from_transaction(transaction)? {

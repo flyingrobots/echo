@@ -1941,6 +1941,27 @@ impl WorldlineRuntime {
         &self.heads
     }
 
+    /// Returns the locally committed submission of this exact envelope on
+    /// its current writer. Pending, inherited and uncorroborated submissions
+    /// are not hits. A miss does not establish that admission is safe.
+    #[must_use]
+    pub fn committed_submission_for_envelope(
+        &self,
+        envelope: &IngressEnvelope,
+    ) -> Option<&IntentSubmissionRecord> {
+        let head = self.resolve_target(envelope.target()).ok()?;
+        self.check_admission_coverage(head.worldline_id).ok()?;
+        let ingress = envelope.ingress_id();
+        let id = self.submission_by_target.get(&(head, ingress))?;
+        let state = self.worldlines.get(&head.worldline_id)?.state();
+        if !state.contains_committed_ingress(&head, &ingress)
+            || self.witnessed_submission_envelope(id)? != envelope
+        {
+            return None;
+        }
+        self.witnessed_submission(id)
+    }
+
     /// Returns a witnessed submission by content-addressed submission id.
     #[must_use]
     pub fn witnessed_submission(&self, submission_id: &Hash) -> Option<&IntentSubmissionRecord> {

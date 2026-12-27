@@ -157,3 +157,116 @@ fn the_compiler_built_link_commits_and_recovers() {
     fresh.tick_once().expect("an idle Tick runs");
     assert_eq!(links(&fresh), 1, "never applied twice");
 }
+
+/// Dispatch the very same compiler-produced edit across each authority
+/// transition. The witness observes public outcomes and exact bases only.
+#[derive(Clone, Copy, Debug)]
+enum Intervention {
+    None,
+    ReplaceGrant,
+    RetireBinding,
+    AdvanceBasis,
+}
+
+fn replace_binding(host: &mut TrustedRuntimeHost) {
+    host.install_echo_operation_action_admission_policy_v1(
+        EchoOperationInvocationAdmissionPolicy::new([0x61; 32], GRANT, budget()),
+    );
+}
+
+fn intervene(
+    host: &mut TrustedRuntimeHost,
+    head: WriterHeadKey,
+    installed: &InstalledEchoOperation,
+    change: Intervention,
+) {
+    match change {
+        Intervention::None => {}
+        Intervention::ReplaceGrant => host.install_echo_operation_action_admission_policy_v1(
+            EchoOperationInvocationAdmissionPolicy::new(authority(), [0x62; 32], budget()),
+        ),
+        Intervention::RetireBinding => replace_binding(host),
+        Intervention::AdvanceBasis => {
+            let other = invocation_with_steps(host, head, installed, 16_383);
+            let envelope =
+                echo_operation_action_envelope_v1(IngressTarget::ExactHead { key: head }, other)
+                    .expect("canonical competing edit");
+            let winner = host
+                .app()
+                .submit_intent_with_runtime_wal_ack(envelope)
+                .unwrap();
+            host.tick_once().unwrap();
+            assert!(matches!(
+                effect_outcome(host, &winner.submission_id).arm(),
+                EchoOperationEffectArmV1::Committed { .. }
+            ));
+        }
+    }
+}
+
+#[test]
+fn public_edit_dispatch_checks_authority_at_commit() {
+    let (source, key, package) = compiler_host(None);
+    let frozen = invocation(&source, key, &package);
+    for change in [
+        Intervention::None,
+        Intervention::ReplaceGrant,
+        Intervention::RetireBinding,
+        Intervention::AdvanceBasis,
+    ] {
+        let dir = wal_dir("edit-authority");
+        let wal = || TrustedRuntimeWalConfig::filesystem(dir.path());
+        let (mut host, head, installed) = compiler_host(Some(wal()));
+        let admitted = host
+            .admit_echo_operation_invocation(&invocation_policy(), &frozen)
+            .expect("the same frozen edit is initially admissible");
+        intervene(&mut host, head, &installed, change);
+        let before = host
+            .echo_operation_evaluation_basis_v1(head, application_basis())
+            .unwrap();
+        let dispatched = host
+            .dispatch_admitted_effect_v1(admitted)
+            .expect("dispatch completes");
+        let after = host
+            .echo_operation_evaluation_basis_v1(head, application_basis())
+            .unwrap();
+        let commitment = if matches!(change, Intervention::None) {
+            let submission = dispatched.expect("current authority permits the edit");
+            let outcome = effect_outcome(&host, &submission);
+            assert!(matches!(
+                outcome.arm(),
+                EchoOperationEffectArmV1::Committed { .. }
+            ));
+            let Some(EchoOperationActionCoordinateV1::Commit(commit)) = outcome.coordinate() else {
+                panic!("missing edit commitment");
+            };
+            assert_eq!(commit.commit_id(), after.commit_id());
+            assert_ne!(after.commit_id(), before.commit_id());
+            assert_eq!(after.worldline_tick().as_u64(), 1);
+            replace_binding(&mut host);
+            Some((submission, outcome))
+        } else {
+            assert_eq!(dispatched, None, "no winning head for {change:?}");
+            assert_eq!(before, after, "zero edit effects for {change:?}");
+            None
+        };
+        drop(host);
+
+        let (mut fresh, recovered_head) = bare_host(None);
+        assert_eq!(recovered_head, head);
+        if commitment.is_some() {
+            replace_binding(&mut fresh);
+        }
+        fresh.enable_runtime_wal(wal()).expect("cold replay");
+        if let Some((submission, outcome)) = commitment {
+            assert_eq!(effect_outcome(&fresh, &submission), outcome);
+        }
+        fresh.tick_once().expect("no delayed edit after replay");
+        assert_eq!(
+            fresh
+                .echo_operation_evaluation_basis_v1(head, application_basis())
+                .unwrap(),
+            after
+        );
+    }
+}

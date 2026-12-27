@@ -188,3 +188,5 @@ pub(crate) fn outcome_artifact(semantics_digest: [u8; 32], value: &Outcome) -> R
     ]);
     Ok(encode_canonical_cbor_v1(&artifact)?)
 }
+
+pub mod traversal;

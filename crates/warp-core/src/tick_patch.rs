@@ -1138,6 +1138,55 @@ fn patch_digest_input_v2(
 trait DigestSink {
     fn update(&mut self, bytes: &[u8]);
 }
+/// Bind every instance and store, including disconnected records that the
+/// reachable snapshot deliberately omits. Tags delimit entries in the ordered
+/// maps. Attachment and portal encodings are shared with the patch digest.
+#[cfg(all(feature = "trusted_runtime", not(target_arch = "wasm32")))]
+pub(crate) fn realm_graph_digest(state: &WarpState, root: &NodeKey) -> ContentHash {
+    let mut h = StagedHasher::for_input_len(DIGEST_STAGE_BYTES);
+    h.update(b"echo:realm-graph:v1\0");
+    h.update(&root.warp_id.0);
+    h.update(&root.local_id.0);
+    for (id, instance) in state.iter_instances() {
+        h.update(&[1]);
+        h.update(&id.0);
+        h.update(&instance.warp_id.0);
+        h.update(&instance.root_node.0);
+        encode_attachment_key_opt(&mut h, instance.parent.as_ref());
+    }
+    for (id, store) in state.iter_stores() {
+        h.update(&[2]);
+        h.update(&id.0);
+        h.update(&store.warp_id().0);
+        for (node, record) in store.iter_nodes() {
+            h.update(&[3]);
+            h.update(&node.0);
+            h.update(&record.ty.0);
+        }
+        for (source, edges) in store.iter_edges() {
+            h.update(&[4]);
+            h.update(&source.0);
+            h.update(&(edges.len() as u64).to_le_bytes());
+            for edge in edges {
+                h.update(&edge.id.0);
+                h.update(&edge.from.0);
+                h.update(&edge.to.0);
+                h.update(&edge.ty.0);
+            }
+        }
+        for (node, value) in store.iter_node_attachments() {
+            h.update(&[5]);
+            h.update(&node.0);
+            encode_attachment_value(&mut h, value);
+        }
+        for (edge, value) in store.iter_edge_attachments() {
+            h.update(&[6]);
+            h.update(&edge.0);
+            encode_attachment_value(&mut h, value);
+        }
+    }
+    h.finalize()
+}
 
 /// Adds up the length of the digest's input without copying it.
 struct ByteCount(usize);

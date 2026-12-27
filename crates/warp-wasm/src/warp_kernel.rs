@@ -9,6 +9,10 @@
 
 use std::fmt;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod file_import;
+mod suffix;
+
 use echo_wasm_abi::kernel_port::{
     error_codes, AbiError, AttachmentDescentPolicy as AbiAttachmentDescentPolicy,
     AttachmentKey as AbiAttachmentKey, AttachmentOwnerRef as AbiAttachmentOwnerRef,
@@ -960,8 +964,12 @@ impl WarpKernel {
     }
 }
 
-impl KernelPort for WarpKernel {
-    fn dispatch_intent(&mut self, intent_bytes: &[u8]) -> Result<DispatchResponse, AbiError> {
+impl WarpKernel {
+    fn dispatch_with_occurrence(
+        &mut self,
+        intent_bytes: &[u8],
+        occurrence: Option<warp_core::IngressOccurrence>,
+    ) -> Result<DispatchResponse, AbiError> {
         let (op_id, _vars) = unpack_intent_v1(intent_bytes).map_err(|e| AbiError {
             code: error_codes::INVALID_INTENT,
             message: format!(
@@ -977,41 +985,38 @@ impl KernelPort for WarpKernel {
             });
         }
 
-        let intent_id = IngressEnvelope::local_intent(
-            IngressTarget::DefaultWriter {
-                worldline_id: self.default_worldline,
-            },
-            make_intent_kind("echo.intent/eint-v1"),
-            intent_bytes.to_vec(),
-        )
-        .ingress_id()
-        .to_vec();
-
-        if op_id == IMPORT_SUFFIX_INTENT_V1_OP_ID {
-            unpack_import_suffix_intent_v1(intent_bytes).map_err(|_| AbiError {
-                code: error_codes::INVALID_INTENT,
-                message: "invalid import suffix intent envelope".into(),
-            })?;
-            // Import must be judged at the request's receiving worldline and a
-            // comparable basis that transport establishes. Until that exists
-            // (flyingrobots/continuum#80), refuse instead of staging the
-            // import against this kernel's default worldline.
-            return Err(AbiError {
-                code: error_codes::NOT_SUPPORTED,
-                message: "witnessed suffix import is not supported until comparable-basis \
-                          transport exists; nothing was admitted"
-                    .into(),
-            });
+        let import = if op_id == IMPORT_SUFFIX_INTENT_V1_OP_ID {
+            Some(
+                unpack_import_suffix_intent_v1(intent_bytes).map_err(|_| AbiError {
+                    code: error_codes::INVALID_INTENT,
+                    message: "invalid import suffix intent envelope".into(),
+                })?,
+            )
+        } else {
+            None
+        };
+        let worldline_id = import.as_ref().map_or(self.default_worldline, |request| {
+            Self::to_core_worldline_id(&request.target_worldline_id)
+        });
+        let target = IngressTarget::DefaultWriter { worldline_id };
+        let kind = make_intent_kind("echo.intent/eint-v1");
+        let envelope = match occurrence {
+            Some(read) => IngressEnvelope::occurred_intent(
+                target,
+                kind,
+                intent_bytes.to_vec(),
+                Vec::new(),
+                read,
+            ),
+            None => IngressEnvelope::local_intent(target, kind, intent_bytes.to_vec()),
+        };
+        if let Some(request) = import {
+            if let Some(prior) = self.retained_import(&request, &envelope)? {
+                return Ok(prior);
+            }
+            self.verify_import(&request, worldline_id)?;
         }
-
-        let envelope = IngressEnvelope::local_intent(
-            IngressTarget::DefaultWriter {
-                worldline_id: self.default_worldline,
-            },
-            make_intent_kind("echo.intent/eint-v1"),
-            intent_bytes.to_vec(),
-        );
-
+        let intent_id = envelope.ingress_id().to_vec();
         match self.runtime.ingest(envelope) {
             Ok(disposition) => {
                 let accepted = matches!(disposition, IngressDisposition::Accepted { .. });
@@ -1048,6 +1053,12 @@ impl KernelPort for WarpKernel {
                 message: e.to_string(),
             }),
         }
+    }
+}
+
+impl KernelPort for WarpKernel {
+    fn dispatch_intent(&mut self, intent_bytes: &[u8]) -> Result<DispatchResponse, AbiError> {
+        self.dispatch_with_occurrence(intent_bytes, None)
     }
 
     fn current_optic_coordinate(
@@ -1183,6 +1194,10 @@ impl TrustedKernelControlPort for WarpKernel {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
+    #[cfg(not(target_arch = "wasm32"))]
+    mod file_import;
+    mod import_history;
+
     use super::*;
     use echo_wasm_abi::{
         kernel_port::{
@@ -1974,15 +1989,256 @@ mod tests {
         );
     }
 
+    fn receiving_fixture() -> (WarpKernel, WorldlineId, AbiImportSuffixRequest) {
+        receiving_fixture_with_endpoint(|end| end)
+    }
+
+    fn receiving_fixture_with_endpoint(
+        endpoint: impl FnOnce(ProvenanceRef) -> ProvenanceRef,
+    ) -> (WarpKernel, WorldlineId, AbiImportSuffixRequest) {
+        let mut kernel = WarpKernel::new().unwrap();
+        let receiver = wl(42);
+        let state = WorldlineState::try_from(kernel.engine.state().clone()).unwrap();
+        kernel
+            .provenance
+            .register_worldline(receiver, &state)
+            .unwrap();
+        kernel.runtime.register_worldline(receiver, state).unwrap();
+        register_head(&mut kernel.runtime, receiver, "receiver");
+        kernel
+            .runtime
+            .ingest(IngressEnvelope::local_intent(
+                IngressTarget::DefaultWriter {
+                    worldline_id: receiver,
+                },
+                make_intent_kind("echo.intent/eint-v1"),
+                pack_intent_v1(1, b"shared base").unwrap(),
+            ))
+            .unwrap();
+        start_until_idle(&mut kernel, Some(1));
+        let basis = kernel.provenance.tip_ref(receiver).unwrap().unwrap();
+        let source = wl(43);
+        let state = WorldlineState::try_from(kernel.engine.state().clone()).unwrap();
+        kernel
+            .provenance
+            .register_worldline(source, &state)
+            .unwrap();
+        kernel.runtime.register_worldline(source, state).unwrap();
+        register_head(&mut kernel.runtime, source, "sender");
+        for payload in [b"shared base".as_slice(), b"peer change"] {
+            kernel
+                .runtime
+                .ingest(IngressEnvelope::local_intent(
+                    IngressTarget::DefaultWriter {
+                        worldline_id: source,
+                    },
+                    make_intent_kind("echo.intent/eint-v1"),
+                    pack_intent_v1(1, payload).unwrap(),
+                ))
+                .unwrap();
+            start_until_idle(&mut kernel, Some(1));
+        }
+        let base = kernel.provenance.entry(source, wt(0)).unwrap().as_ref();
+        let end = endpoint(kernel.provenance.tip_ref(source).unwrap().unwrap());
+        let bundle = warp_core::CausalSuffixBundle::new(
+            base,
+            end,
+            warp_core::WitnessedSuffixShell {
+                source_worldline_id: source,
+                source_suffix_start_tick: wt(1),
+                source_suffix_end_tick: Some(wt(1)),
+                source_entries: vec![end],
+                boundary_witness: Some(base),
+                witness_digest: [0; 32],
+                basis_report: None,
+            },
+        );
+        let request = warp_core::ImportSuffixRequest {
+            bundle,
+            target_worldline_id: receiver,
+            target_basis: basis,
+            basis_report: None,
+        }
+        .to_abi();
+        (kernel, receiver, request)
+    }
+
     #[test]
-    fn import_suffix_dispatch_fails_closed_until_transport_exists() {
+    fn import_suffix_stages_at_receiver_with_witness() {
+        let (mut kernel, receiver, request) = receiving_fixture();
+        let intent = pack_import_suffix_intent_v1(&request).unwrap();
+        let response = kernel.dispatch_intent(&intent).unwrap();
+        assert!(response.accepted);
+        let id = IngressEnvelope::local_intent(
+            IngressTarget::DefaultWriter {
+                worldline_id: receiver,
+            },
+            make_intent_kind("echo.intent/eint-v1"),
+            intent,
+        )
+        .ingress_id();
+        assert_eq!(response.intent_id, id);
+        start_until_idle(&mut kernel, Some(1));
+        assert_eq!(kernel.provenance.len(kernel.default_worldline).unwrap(), 0);
+        assert_eq!(kernel.provenance.len(receiver).unwrap(), 2);
+        let state = kernel.runtime.worldlines().get(&receiver).unwrap().state();
+        let store = state.store(&state.root().warp_id).unwrap();
+        let result = warp_core::import_suffix_result_node_id(&NodeId(id));
+        let Some(warp_core::AttachmentValue::Atom(atom)) = store.node_attachment(&result) else {
+            panic!("missing receiver witness")
+        };
+        let witness: echo_wasm_abi::kernel_port::ImportSuffixResult =
+            echo_wasm_abi::decode_cbor(&atom.bytes).unwrap();
+        assert_eq!(witness.bundle_digest, request.bundle.bundle_digest);
+        assert_eq!(witness.admission.target_basis, request.target_basis);
+        assert_eq!(
+            witness.admission.source_shell_digest,
+            request.bundle.source_suffix.witness_digest
+        );
+        assert_eq!(
+            witness.admission.outcome,
+            echo_wasm_abi::kernel_port::WitnessedSuffixAdmissionOutcome::Staged {
+                staged_refs: request.bundle.source_suffix.source_entries,
+                basis_report: None,
+            }
+        );
+    }
+
+    #[test]
+    fn import_suffix_retry_reuses_staged_outcome_without_new_ingress() {
+        let (mut kernel, receiver, request) = receiving_fixture();
+        let intent = pack_import_suffix_intent_v1(&request).unwrap();
+        let first = kernel.dispatch_intent(&intent).unwrap();
+        assert!(first.accepted);
+        let pending = kernel.dispatch_intent(&intent).unwrap();
+        assert!(!pending.accepted);
+        assert_eq!(pending.submission_id, first.submission_id);
+        start_until_idle(&mut kernel, Some(1));
+        let id = NodeId(first.intent_id.as_slice().try_into().unwrap());
+        let result = warp_core::import_suffix_result_node_id(&id);
+        let retained = |kernel: &WarpKernel| {
+            let state = kernel.runtime.worldlines().get(&receiver).unwrap().state();
+            let graph = state.store(&state.root().warp_id).unwrap();
+            let Some(warp_core::AttachmentValue::Atom(atom)) = graph.node_attachment(&result)
+            else {
+                panic!("missing retained suffix witness")
+            };
+            atom.bytes.clone()
+        };
+        let before = retained(&kernel);
+        let witness: echo_wasm_abi::kernel_port::ImportSuffixResult =
+            echo_wasm_abi::decode_cbor(&before).unwrap();
+        assert_eq!(witness.admission.target_basis, request.target_basis);
+        assert_eq!(witness.bundle_digest, request.bundle.bundle_digest);
+        assert!(matches!(
+            witness.admission.outcome,
+            echo_wasm_abi::kernel_port::WitnessedSuffixAdmissionOutcome::Staged { .. }
+        ));
+        let tip = kernel.provenance.tip_ref(receiver).unwrap();
+        let count = kernel.runtime.witnessed_submission_count();
+        let status = kernel.scheduler_status().unwrap();
+        // A different envelope at the same stale basis cannot borrow the result.
+        let mut changed = request;
+        changed.bundle.bundle_digest[0] ^= 1;
+        let unseen = pack_import_suffix_intent_v1(&changed).unwrap();
+        assert_eq!(
+            kernel.dispatch_intent(&unseen).unwrap_err().code,
+            error_codes::INVALID_INTENT
+        );
+        let retry = kernel.dispatch_intent(&intent).unwrap();
+        assert!(!retry.accepted);
+        assert_eq!(retry.intent_id, first.intent_id);
+        assert_eq!(retry.submission_id, first.submission_id);
+        assert_eq!(retry.submission_generation, first.submission_generation);
+        assert_eq!(retry.scheduler_status, status);
+        assert_eq!(kernel.runtime.witnessed_submission_count(), count);
+        start_until_idle(&mut kernel, Some(1));
+        assert_eq!(kernel.provenance.tip_ref(receiver).unwrap(), tip);
+        assert_eq!(kernel.provenance.len(receiver).unwrap(), 2);
+        assert_eq!(retained(&kernel), before);
+        assert_eq!(kernel.provenance.len(kernel.default_worldline).unwrap(), 0);
+    }
+
+    #[test]
+    fn import_suffix_rejects_rehashed_claim_without_source_evidence() {
+        // Recompute both digests over a false endpoint. Only independent
+        // sender history distinguishes this claim from a genuine export.
+        let (mut kernel, receiver, request) = receiving_fixture_with_endpoint(|mut end| {
+            end.commit_hash[0] ^= 1;
+            end
+        });
+        let before = kernel.provenance.tip_ref(receiver).unwrap();
+        let intent = pack_import_suffix_intent_v1(&request).unwrap();
+        assert_eq!(
+            kernel.dispatch_intent(&intent).unwrap_err().code,
+            error_codes::INVALID_INTENT
+        );
+        start_until_idle(&mut kernel, Some(1));
+        assert_eq!(kernel.provenance.tip_ref(receiver).unwrap(), before);
+    }
+
+    #[test]
+    fn import_suffix_rejects_tampering_at_a_valid_receiver() {
+        let (mut kernel, receiver, mut request) = receiving_fixture();
+        let before = kernel.provenance.tip_ref(receiver).unwrap();
+        request.bundle.source_suffix.source_entries[0].commit_hash[0] ^= 1;
+        let intent = pack_import_suffix_intent_v1(&request).unwrap();
+        assert_eq!(
+            kernel.dispatch_intent(&intent).unwrap_err().code,
+            error_codes::INVALID_INTENT
+        );
+        start_until_idle(&mut kernel, Some(1));
+        assert_eq!(kernel.provenance.tip_ref(receiver).unwrap(), before);
+    }
+
+    #[test]
+    fn import_suffix_rejects_a_former_receiver_tip() {
+        let (mut kernel, receiver, request) = receiving_fixture();
+        let intent = pack_import_suffix_intent_v1(&request).unwrap();
+        kernel
+            .runtime
+            .ingest(IngressEnvelope::local_intent(
+                IngressTarget::DefaultWriter {
+                    worldline_id: receiver,
+                },
+                make_intent_kind("echo.intent/eint-v1"),
+                pack_intent_v1(1, b"advance receiver").unwrap(),
+            ))
+            .unwrap();
+        start_until_idle(&mut kernel, Some(1));
+        assert_eq!(kernel.provenance.len(receiver).unwrap(), 2);
+        let before = kernel.provenance.tip_ref(receiver).unwrap();
+        assert_eq!(
+            kernel.dispatch_intent(&intent).unwrap_err().code,
+            error_codes::INVALID_INTENT
+        );
+        start_until_idle(&mut kernel, Some(1));
+        assert_eq!(kernel.provenance.tip_ref(receiver).unwrap(), before);
+    }
+
+    #[test]
+    fn import_suffix_stale_basis_preserves_receiver() {
+        let (mut kernel, receiver, mut request) = receiving_fixture();
+        let before = kernel.provenance.tip_ref(receiver).unwrap();
+        request.target_basis.commit_hash[0] ^= 1;
+        let intent = pack_import_suffix_intent_v1(&request).unwrap();
+        let err = kernel.dispatch_intent(&intent).unwrap_err();
+        assert_eq!(err.code, error_codes::INVALID_INTENT);
+        assert!(err.message.contains("target basis"));
+        start_until_idle(&mut kernel, Some(1));
+        assert_eq!(kernel.provenance.tip_ref(receiver).unwrap(), before);
+        assert_eq!(kernel.provenance.len(kernel.default_worldline).unwrap(), 0);
+    }
+
+    #[test]
+    fn import_suffix_dispatch_rejects_unverified_shell() {
         let mut kernel = WarpKernel::new().unwrap();
         let request = sample_import_suffix_request(&kernel);
         let intent = pack_import_suffix_intent_v1(&request).unwrap();
         let head_before = kernel.current_head().unwrap();
 
         let refusal = kernel.dispatch_intent(&intent).unwrap_err();
-        assert_eq!(refusal.code, error_codes::NOT_SUPPORTED);
+        assert_eq!(refusal.code, error_codes::INVALID_INTENT);
 
         // Nothing was admitted: no ingress to run, no tick, no staged result.
         start_until_idle(&mut kernel, Some(1));

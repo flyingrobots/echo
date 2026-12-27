@@ -287,7 +287,11 @@ evidence that Echo implements them.
 Keep the settlement coordinate, target worldline, comparison basis, ordered
 members and verdicts, policy identity, outcome, posture and witness with the
 shell digest. Preserve the records needed to validate the shell by digest.
-`replay_braid_shell` reproduces the recorded judgment from those records.
+For a derived shell with `collapsed_from` or an obstruction with
+`obstructed_from`, also retain the plural parent named by that digest.
+The child can pass digest validation alone. During replay,
+`replay_braid_shell` retrieves and validates the parent and checks that its
+outcome is plural. A missing or nonplural parent yields `InvalidLineageParent`.
 An auditor can check which members received which verdict under the named
 policy. Missing or inconsistent records obstruct that check.
 

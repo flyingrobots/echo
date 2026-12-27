@@ -6,6 +6,8 @@
 //! match the fixed-operation atom-write proof (jedit#420): after durable
 //! acceptance and before the Tick, and after the Tick.
 
+mod c022;
+
 use super::*;
 use crate::echo_operation::{inject_outside_keys_for_test, inject_oversized_patch_for_test};
 
@@ -17,6 +19,14 @@ pub(super) struct WalDir(std::path::PathBuf);
 impl WalDir {
     pub(super) fn path(&self) -> &std::path::Path {
         &self.0
+    }
+
+    fn seed_single_segment(&self, epochs: &[u8], segment: &[u8]) {
+        let segments = self.path().join("segments");
+        std::fs::create_dir(&segments).unwrap();
+        std::fs::File::create_new(self.path().join("writer-epoch.lock")).unwrap();
+        std::fs::write(self.path().join("writer-epochs.ecwal"), epochs).unwrap();
+        std::fs::write(segments.join("segment-00000000000000000001.ecwal"), segment).unwrap();
     }
 }
 

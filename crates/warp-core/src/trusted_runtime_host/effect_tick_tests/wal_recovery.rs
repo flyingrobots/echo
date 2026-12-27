@@ -21,6 +21,10 @@ impl WalDir {
         &self.0
     }
 
+    fn single_segment_bytes(&self) -> Vec<u8> {
+        std::fs::read(segment(self.path())).expect("the WAL segment reads")
+    }
+
     fn seed_single_segment(&self, epochs: &[u8], segment: &[u8]) {
         let segments = self.path().join("segments");
         std::fs::create_dir(&segments).unwrap();

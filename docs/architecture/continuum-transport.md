@@ -101,12 +101,25 @@ transport adapter receives bytes
 -> tick + receipt / witness
 ```
 
-**Current status (#892).** This flow is not wired. Until dispatch verifies comparable bases
-and routes imports to the explicitly named receiving worldline,
-`dispatch_intent` refuses import intents with `NOT_SUPPORTED` and admits,
-stages and attributes nothing. It never substitutes the kernel's default
-worldline. The library evaluator (`import_suffix`) is unaffected and is not
-reachable from dispatch.
+**Receiver staging (#1149).** The engine-backed WASM kernel accepts a plain
+import proposal when it can reconstruct the sender's contiguous suffix from
+independently retained provenance, with the sender base as boundary witness.
+For a new proposal, the receiver basis must equal the named receiver's tip
+at dispatch. Missing history, inconsistent digests, self-import, settlement
+reports and stale bases return `INVALID_INTENT` before ingress.
+
+The receiver's default writer processes the intent. Its tick records a
+`Staged` result attached to the result node derived from the ingress ID.
+The witness binds the bundle and shell digests, receiver basis and staged
+references. Staging leaves the sender's changes unapplied. Dispatch does
+not establish shared ancestry or invoke the general `import_suffix` evaluator.
+
+After a staging tick, an exact retry can name an older basis. The engine
+looks up the committed envelope on the receiving writer and checks its
+local result node before testing freshness. It returns `accepted: false`
+with the original intent ID, submission ID and generation. The intent ID
+still names the same staged result. The retry queues no work. A different
+envelope cannot reuse that result, even at the same target basis.
 
 The runtime must:
 

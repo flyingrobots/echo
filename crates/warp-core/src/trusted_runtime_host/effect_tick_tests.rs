@@ -784,7 +784,7 @@ fn an_admitted_effect_commits_in_one_tick() {
     let retained =
         retain_action_outcome_v1(submission, ingress, &outcome, None).expect("the outcome writes");
     assert_eq!(&retained[..8], b"EOACT004");
-    assert_eq!(retained[72], 11, "tag 11");
+    assert_eq!(retained[72], 12, "tag 12");
     let (recovered_submission, recovered_ingress, recovered, _) =
         recover_action_outcome_v1(&retained).expect("the outcome reads");
     assert_eq!(
@@ -904,7 +904,7 @@ fn a_deferred_effect_on_an_old_parent_is_refused_stale() {
         },
         "the deferred effect is refused stale"
     );
-    assert_eq!(result.charge().units(), 0, "it is never evaluated");
+    assert_eq!(result.charge().units(), Some(0), "it is never evaluated");
     let after = host
         .echo_operation_evaluation_basis_v1(head, application_basis())
         .expect("basis");
@@ -1010,12 +1010,12 @@ fn a_committed_effect_records_its_tariff_charge() {
     host.tick_once().expect("the Tick runs");
     let result = effect_outcome(&host, &submission);
     assert_eq!(result.charge().tariff(), "ambyte-tariff/3");
-    assert_eq!(result.charge().units(), tariff);
+    assert_eq!(result.charge().units(), Some(tariff));
 }
 
 /// A tariff/3 charge that overflowed `u64` is above every ceiling: the
-/// effect is refused as over budget, and its units are the saturated
-/// reading, never a smaller made-up charge (echo#1263).
+/// effect is refused as over budget, and the receipt omits units
+/// on overflow (echo#1379).
 #[test]
 fn an_overflowed_tariff_charge_refuses_the_effect_as_over_budget() {
     let crate::echo_operation::effect_tick::EffectTickResultV1::Refused { arm, units, .. } =
@@ -1029,7 +1029,7 @@ fn an_overflowed_tariff_charge_refuses_the_effect_as_over_budget() {
     else {
         panic!("an overflow is refused");
     };
-    assert_eq!(units, u64::MAX);
+    assert_eq!(units, None);
     let EchoOperationEffectArmV1::EvaluationRefused(refusal) = arm else {
         panic!("an evaluation refusal: {arm:?}");
     };
@@ -1361,7 +1361,7 @@ fn a_staged_then_failed_effect_is_terminal_and_publishes_nothing() {
         "the authored failure is terminal: {failed:?}"
     );
     assert_eq!(failed.charge().tariff(), TARIFF);
-    assert_eq!(failed.charge().units(), charge, "the frame's charge");
+    assert_eq!(failed.charge().units(), Some(charge), "the frame's charge");
     let EchoOperationEffectArmV1::EvaluationRefused(refusal) = failed.arm() else {
         unreachable!("matched above");
     };

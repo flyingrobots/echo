@@ -479,7 +479,7 @@ fn a_stale_effect_in_an_abort_keeps_its_exact_charge() {
     ));
     // The writer's stale charge, before it is used as the reference: no
     // units, at the invocation's tariff.
-    assert_eq!(outcome.charge().units(), 0);
+    assert_eq!(outcome.charge().units(), Some(0));
     assert_eq!(outcome.charge().tariff(), TARIFF);
     let recovery = host
         .runtime_wal()
@@ -490,7 +490,7 @@ fn a_stale_effect_in_an_abort_keeps_its_exact_charge() {
         .validate_action_attempts_for_test(&host)
         .expect("the untouched abort record is accepted");
     let forgeries: [fn(&mut crate::EchoOperationEffectResultV1); 2] = [
-        |result| result.charge.units += 1,
+        |result| result.charge.units = result.charge.units.map(|n| n + 1),
         |result| result.charge.tariff = "ambyte-tariff/2".to_owned(),
     ];
     for forge in forgeries {
@@ -889,7 +889,7 @@ fn an_effect_refusal_in_a_no_commit_attempt_recovers() {
         .validate_action_attempts_for_test(&host)
         .expect("the untouched attempt record is accepted");
     let forgeries: [fn(&mut crate::EchoOperationEffectResultV1); 3] = [
-        |result| result.charge.units += 1,
+        |result| result.charge.units = result.charge.units.map(|n| n + 1),
         |result| {
             result.arm = EchoOperationEffectArmV1::RefusedOutsideKeys {
                 detail: "forged".to_owned(),

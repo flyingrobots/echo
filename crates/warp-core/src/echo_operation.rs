@@ -58,7 +58,7 @@ mod effect_outcome;
 #[cfg(feature = "trusted_runtime")]
 pub(crate) use effect_outcome::EchoOperationEffectAdmissionV1;
 pub use effect_outcome::{
-    EchoOperationEffectArmV1, EchoOperationEffectChargeV1, EchoOperationEffectDerivationKindV1,
+    EchoOperationEffectArmV1, EchoOperationEffectChargeV2, EchoOperationEffectDerivationKindV1,
     EchoOperationEffectDerivationRefusalV1, EchoOperationEffectEvaluationRefusalV1,
     EchoOperationEffectEvaluationStageV1, EchoOperationEffectFailedObservationV1,
     EchoOperationEffectResultV1,
@@ -7247,7 +7247,7 @@ pub enum EchoOperationActionOutcomeV1 {
     /// `RefusedViolation` (ruling C016 Table 66, tag 9): the Action violated
     /// and its unit aborted (O10), with no commit.
     Violated(Box<EchoOperationViolationResultV1>),
-    /// An effect Action's terminal result (`EOACT004` tag 11; #1258).
+    /// An effect Action's terminal result (`EOACT004` tag 12; #1258).
     Effect(Box<EchoOperationEffectResultV1>),
 }
 
@@ -9168,7 +9168,7 @@ pub(crate) enum EchoOperationNoCommitDecisionV1 {
     /// An aperture stop under an abort: pending, nothing recorded (tag 0,
     /// cause 3).
     ApertureStopAborted,
-    /// An effect's terminal arm, kept in a unit that made no commit (tag 11).
+    /// An effect's terminal arm, kept in a unit that made no commit (tag 12).
     Effect(Box<EchoOperationEffectResultV1>),
     /// A member deferred under D3 by a reservation it does not commit
     /// against: an effect never evaluated, or a fixed operation blocked by a

@@ -791,7 +791,7 @@ pub(crate) enum TerminalArmV1 {
         invocation_id: Hash,
         violation: EchoOperationViolationV1,
     },
-    /// Tag 11: an effect's terminal arm (#1258), with no coordinate.
+    /// Tag 12: an effect's terminal arm (#1258), with no coordinate.
     Effect(Box<EchoOperationEffectResultV1>),
 }
 

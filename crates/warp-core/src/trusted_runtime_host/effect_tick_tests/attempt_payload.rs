@@ -55,7 +55,7 @@ fn inverted_range_charges_attempt_failure_across_recovery() {
     };
     assert!(refusal.detail().contains("fx.RangeInverted"), "{refusal:?}");
     assert_eq!(live.charge().tariff(), TARIFF);
-    assert_eq!(live.charge().units(), FAILURE_UNITS);
+    assert_eq!(live.charge().units(), Some(FAILURE_UNITS));
     // Canonical CBOR for { at: 11 } distinguishes this arm from a bare refusal.
     assert!(
         refusal.detail().contains("payload: [161, 98, 97, 116, 11]"),
@@ -72,9 +72,10 @@ fn inverted_range_charges_attempt_failure_across_recovery() {
     let recovered = effect_outcome(&fresh, &submission);
     let after = encoded_arm(&recovered);
     assert_eq!(after, before);
-    // Tag 11 ends in the tariff string and its little-endian unit count.
+    assert_eq!(after.first(), Some(&12), "terminal effect tag");
     let mut charge = (TARIFF.len() as u64).to_le_bytes().to_vec();
     charge.extend_from_slice(TARIFF.as_bytes());
+    charge.push(0); // Exact units follow the tariff.
     charge.extend_from_slice(&FAILURE_UNITS.to_le_bytes());
     assert!(after.ends_with(&charge), "recovered charge encoding");
 }
